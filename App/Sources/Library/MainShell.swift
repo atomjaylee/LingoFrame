@@ -54,7 +54,10 @@ struct MainShell: View {
     }
 
     private var chromeScale: Double { min(1, max(0.8, viewport.width / 1440)) }
-    private var cinematicHome: Bool { section == .home && path.isEmpty && model.tmdb != nil }
+    private var usesDarkChrome: Bool {
+        if case .detail = path.last { return true }
+        return section == .home && path.isEmpty && model.tmdb != nil
+    }
     private var sidebarAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.12) }
 
     var body: some View {
@@ -69,8 +72,8 @@ struct MainShell: View {
             .environment(\.contentLeadingInset, inset)
 
             Sidebar(section: section, select: select)
-                .environment(\.colorScheme, cinematicHome ? .dark : colorScheme)
-                .foregroundStyle(cinematicHome ? .white : theme.colors.ink.color)
+                .environment(\.colorScheme, usesDarkChrome ? .dark : colorScheme)
+                .foregroundStyle(usesDarkChrome ? .white : theme.colors.ink.color)
                 .frame(width: RexChrome.sidebarWidth, height: max(viewport.height / chromeScale - RexChrome.sidebarInset * 2, 0))
                 .scaleEffect(chromeScale, anchor: .topLeading)
                 .frame(width: RexChrome.sidebarWidth * chromeScale,
@@ -86,7 +89,7 @@ struct MainShell: View {
             WindowChromeControls(window: window, collapsed: collapsed) {
                 collapsed.toggle()
             }
-            .environment(\.colorScheme, cinematicHome ? .dark : colorScheme)
+            .environment(\.colorScheme, usesDarkChrome ? .dark : colorScheme)
             .scaleEffect(chromeScale, anchor: .topLeading)
             .padding(.leading, 20 * chromeScale)
             .padding(.top, 10 * chromeScale)

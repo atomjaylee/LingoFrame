@@ -11,9 +11,9 @@ public enum RexChrome {
     public static let glowWine = ColorToken(light: "#f3dde0", dark: "#5a2431")
     public static let glowInk = ColorToken(light: "#ecebef", dark: "#232325")
     public static let windowBase = ColorToken(light: "#f3eef3", dark: "#3a2a3a")
-    /// 浮动侧边栏：半透明深底，背景色透上来。
-    public static let sidebarFill = ColorToken(light: "rgba(255,255,255,0.55)", dark: "rgba(40,32,38,0.52)")
-    public static let sidebarStroke = ColorToken(light: "rgba(0,0,0,0.08)", dark: "rgba(255,255,255,0.10)")
+    /// 只给旧系统的磨砂层补少量明暗，保留背后剧照本身的色调。
+    public static let sidebarFill = ColorToken(light: "rgba(255,255,255,0.14)", dark: "rgba(0,0,0,0.08)")
+    public static let sidebarStroke = ColorToken(light: "rgba(0,0,0,0.07)", dark: "rgba(255,255,255,0.12)")
     public static let rowSelected = ColorToken(light: "rgba(0,0,0,0.07)", dark: "rgba(255,255,255,0.10)")
     public static let inkTertiary = ColorToken(light: "rgba(0,0,0,0.45)", dark: "rgba(255,255,255,0.45)")
     public static let separator = ColorToken(light: "rgba(0,0,0,0.08)", dark: "rgba(255,255,255,0.08)")
@@ -46,13 +46,17 @@ extension View {
         }
     }
 
-    /// 浮动侧边栏：磨砂 + 半透明底 + 1 点细边，圆角 14。
+    /// 侧栏使用系统玻璃材质，旧系统回退到磨砂背景。
+    @ViewBuilder
     public func rexSidebarPanel() -> some View {
         let shape = RoundedRectangle(cornerRadius: RexChrome.sidebarRadius, style: .continuous)
-        return self
-            .background(RexChrome.sidebarFill.color, in: shape)
-            .background(.ultraThinMaterial, in: shape)
-            .overlay(shape.strokeBorder(RexChrome.sidebarStroke.color, lineWidth: 1))
+        if #available(macOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(RexChrome.sidebarFill.color, in: shape)
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(RexChrome.sidebarStroke.color, lineWidth: 0.5))
+        }
     }
 }
 
