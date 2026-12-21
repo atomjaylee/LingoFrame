@@ -14,6 +14,7 @@ struct ItemDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var info: TMDBTitle?
+    @State private var backdropTint: ArtworkColor?
     @State private var full: EmbyItem?
     @State private var seasons: [EmbyItem] = []
     @State private var seasonID: String?
@@ -50,6 +51,10 @@ struct ItemDetailView: View {
             ?? emby.flatMap { client?.imageURL(for: $0, type: .backdrop, maxWidth: 4096) }
     }
 
+    private var detailBackground: Color {
+        backdropTint?.pageTint(dark: true) ?? RexChrome.detailBase.color
+    }
+
     var body: some View {
         GeometryReader { geo in
             ScrollViewReader { proxy in
@@ -73,7 +78,7 @@ struct ItemDetailView: View {
                 #endif
             }
         }
-        .background(RexChrome.detailBase.color.ignoresSafeArea())
+        .background(detailBackground.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
         .overlay(alignment: .bottom) {
             if let errorMessage { ErrorBanner(message: errorMessage) { self.errorMessage = nil } }
@@ -95,7 +100,7 @@ struct ItemDetailView: View {
         let motionEnabled = !reduceMotion
         return ZStack(alignment: .bottomLeading) {
             // 仅让背景延伸到剧集和资源区背后，文字、按钮及下方内容的位置不变。
-            HeroBackdrop(url: backdropURL, fadeTo: RexChrome.detailBase.color)
+            HeroBackdrop(url: backdropURL, fadeTo: detailBackground, onTintChange: { backdropTint = $0 })
                 .frame(height: height * 1.32)
                 .visualEffect { background, geometry in
                     let distance = abs(geometry.frame(in: .scrollView(axis: .vertical)).minY)

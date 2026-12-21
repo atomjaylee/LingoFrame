@@ -141,6 +141,31 @@ public actor ImagePipeline {
         return decoded
     }
 
+    /// 从已解码的剧照取主色。按色相聚合，避免黑边、白色背景和少量鲜艳点缀带偏底色。
+    public func dominantColor(in image: DecodedImage) -> ArtworkColor? {
+        let side = 24
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image.cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var hues = Array(repeating: (sum: SIMD3<Double>.zero, weight: 0.0), count: 12)
+        for i in stride(from: 0, to: side * side * 4, by: 4) where pixels[i + 3] > 200 {
+            let rgb = SIMD3(Double(pixels[i]), Double(pixels[i + 1]), Double(pixels[i + 2])) / 255
+            let chroma = rgb.max() - rgb.min()
+            guard chroma > 0.06 else { continue }
+            let hue = NSColor(srgbRed: rgb.x, green: rgb.y, blue: rgb.z, alpha: 1).hueComponent
+            let index = Int((hue * 12).rounded()) % 12
+            let weight = min(chroma, 0.35)
+            hues[index].sum += rgb * weight
+            hues[index].weight += weight
+        }
+        guard let dominant = hues.max(by: { $0.weight < $1.weight }), dominant.weight > 1 else { return nil }
+        let rgb = dominant.sum / dominant.weight
+        return ArtworkColor(red: rgb.x, green: rgb.y, blue: rgb.z)
+    }
+
     /// 图片的平均色。先解码成 24px 的小图再缩成 1 个像素，开销可以忽略；结果按地址缓存。
     public func averageColor(for url: URL) async -> ArtworkColor? {
         if let cached = colors[url] { return cached }

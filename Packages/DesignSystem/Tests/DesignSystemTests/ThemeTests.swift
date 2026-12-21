@@ -31,6 +31,28 @@ import Testing
     #expect(h > 0.05 && h < 0.12)
 }
 
+@Test func backdropTintPicksTheMainHueAndIgnoresNeutralAreas() async throws {
+    let context = try #require(CGContext(data: nil, width: 24, height: 24, bitsPerComponent: 8, bytesPerRow: 96,
+                                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setFillColor(gray: 0.8, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+    let neutral = DecodedImage(cgImage: try #require(context.makeImage()))
+    #expect(await ImagePipeline.shared.dominantColor(in: neutral) == nil)
+
+    context.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 10, height: 24))
+    context.setFillColor(red: 1, green: 0.4, blue: 0, alpha: 1)
+    context.fill(CGRect(x: 10, y: 0, width: 2, height: 24))
+    let cool = DecodedImage(cgImage: try #require(context.makeImage()))
+    let blue = try #require(await ImagePipeline.shared.dominantColor(in: cool))
+    #expect(blue.blue > blue.red && blue.blue > blue.green)
+
+    context.fill(CGRect(x: 10, y: 0, width: 14, height: 24))
+    let warm = DecodedImage(cgImage: try #require(context.makeImage()))
+    let orange = try #require(await ImagePipeline.shared.dominantColor(in: warm))
+    #expect(orange.red > orange.green && orange.green > orange.blue)
+}
+
 @MainActor
 @Test func storeRemembersAppearance() throws {
     let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
