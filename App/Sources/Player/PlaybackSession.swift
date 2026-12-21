@@ -159,6 +159,7 @@ final class PlaybackSession {
             engine.beginStartupMeasurement(context: "本地文件")
             errorMessage = nil
             localURL = url
+            subtitleNote = "本地视频暂不支持逐句学习，请从资源库打开带字幕的影片"
             do {
                 try await engine.load(url: url)
             } catch {
