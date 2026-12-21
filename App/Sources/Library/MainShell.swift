@@ -74,8 +74,7 @@ struct MainShell: View {
             Sidebar(section: section, select: select)
                 .environment(\.colorScheme, usesDarkChrome ? .dark : colorScheme)
                 .foregroundStyle(usesDarkChrome ? .white : theme.colors.ink.color)
-                .frame(width: RexChrome.sidebarWidth, height: max(viewport.height / chromeScale - RexChrome.sidebarInset * 2, 0))
-                .scaleEffect(chromeScale, anchor: .topLeading)
+                // 仅调整侧栏占用的空间，菜单文字、图标和点击区域保持原尺寸。
                 .frame(width: RexChrome.sidebarWidth * chromeScale,
                        height: max(viewport.height - RexChrome.sidebarInset * 2 * chromeScale, 0), alignment: .topLeading)
                 .padding(RexChrome.sidebarInset * chromeScale)
@@ -416,7 +415,7 @@ private struct Sidebar: View {
     }
 
     private func groupLabel(_ text: String) -> some View {
-        Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(RexChrome.inkTertiary.color)
+        Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(.primary.opacity(0.68))
             .padding(.horizontal, 10)
             .padding(.top, 4)
             .padding(.bottom, 6)
@@ -434,7 +433,7 @@ private struct Sidebar: View {
             Text(title)
             Spacer()
             if let trailing {
-                Text(trailing).font(.system(size: 12, weight: .medium)).foregroundStyle(RexChrome.inkTertiary.color)
+                Text(trailing).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.68))
             }
         }
         .font(.system(size: 15, weight: .semibold))

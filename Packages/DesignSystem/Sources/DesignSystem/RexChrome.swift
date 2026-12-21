@@ -11,16 +11,16 @@ public enum RexChrome {
     public static let glowWine = ColorToken(light: "#f3dde0", dark: "#5a2431")
     public static let glowInk = ColorToken(light: "#ecebef", dark: "#232325")
     public static let windowBase = ColorToken(light: "#f3eef3", dark: "#3a2a3a")
-    /// 只给旧系统的磨砂层补少量明暗，保留背后剧照本身的色调。
+    /// 侧栏只补少量明暗，保留背后剧照本身的色调。
     public static let sidebarFill = ColorToken(light: "rgba(255,255,255,0.14)", dark: "rgba(0,0,0,0.08)")
-    public static let sidebarStroke = ColorToken(light: "rgba(0,0,0,0.07)", dark: "rgba(255,255,255,0.12)")
+    public static let sidebarStroke = ColorToken(light: "rgba(0,0,0,0.05)", dark: "rgba(255,255,255,0.08)")
     public static let rowSelected = ColorToken(light: "rgba(0,0,0,0.07)", dark: "rgba(255,255,255,0.10)")
     public static let inkTertiary = ColorToken(light: "rgba(0,0,0,0.45)", dark: "rgba(255,255,255,0.45)")
     public static let separator = ColorToken(light: "rgba(0,0,0,0.08)", dark: "rgba(255,255,255,0.08)")
     /// 资源库卡片描边和填充。
     public static let cardStroke = ColorToken(light: "rgba(0,0,0,0.14)", dark: "rgba(255,255,255,0.20)")
     public static let cardFill = ColorToken(light: "rgba(255,255,255,0.45)", dark: "rgba(255,255,255,0.04)")
-    /// 详情页下半部分的底色（大图渐隐到这里）。
+    /// 详情页没有可用剧照或主色时的底色。
     public static let detailBase = ColorToken(light: "#23272d", dark: "#23272d")
     /// 对话框底色。
     public static let sheet = ColorToken(light: "#ffffff", dark: "#232323")
@@ -46,15 +46,24 @@ extension View {
         }
     }
 
-    /// 侧栏使用系统玻璃材质，旧系统回退到磨砂背景。
-    @ViewBuilder
+    /// 只调整背景的透明度，不让文字和选中状态跟着变淡。
     public func rexSidebarPanel() -> some View {
+        background { SidebarMaterial() }
+    }
+}
+
+private struct SidebarMaterial: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: RexChrome.sidebarRadius, style: .continuous)
-        if #available(macOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
+        if reduceTransparency {
+            shape.fill(.regularMaterial)
+        } else if #available(macOS 26.0, *) {
+            shape.fill(RexChrome.sidebarFill.color).glassEffect(.clear, in: shape)
         } else {
-            self.background(RexChrome.sidebarFill.color, in: shape)
-                .background(.ultraThinMaterial, in: shape)
+            shape.fill(.ultraThinMaterial).opacity(0.62)
+                .overlay(shape.fill(RexChrome.sidebarFill.color))
                 .overlay(shape.strokeBorder(RexChrome.sidebarStroke.color, lineWidth: 0.5))
         }
     }
