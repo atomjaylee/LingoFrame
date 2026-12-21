@@ -48,6 +48,11 @@ struct MainShell: View {
     @State private var viewport = CGSize(width: 1440, height: 900)
     @AppStorage("sidebar.collapsed") private var collapsed = false
 
+    #if DEBUG
+    /// 详情页调试默认条目，启动时不再重复填写 Emby 条目编号。
+    private static let defaultDebugDetailItemID = "3fa4cef89973d108eeea1dc27833fc7d"
+    #endif
+
     private var inset: Double {
         (collapsed ? 128 : RexChrome.contentLeading - 12) * chromeScale
     }
@@ -154,10 +159,10 @@ struct MainShell: View {
     }
 
     /// 开发版：启动参数 -debugRoute 直接打开某个页面，方便在没有界面操作的环境里截图检查。
-    /// 例如 -debugRoute detail:<条目ID>、tmdb:tv:2316、library、server、grid、library:add、library:emby、settings、series[:序号]、movie[:序号]、play:<条目ID>。
+    /// 例如 -debugRoute detail[:条目ID]、tmdb:tv:2316、library、server、grid、library:add、library:emby、settings、series[:序号]、movie[:序号]、play:<条目ID>。详情页省略编号时使用默认调试条目。
     private func openDebugRoute() async {
         #if DEBUG
-        guard let route = UserDefaults.standard.string(forKey: "debugRoute") else { return }
+        let route = UserDefaults.standard.string(forKey: "debugRoute") ?? "detail"
         let parts = route.split(separator: ":").map(String.init)
         let server = model.servers.first
         switch parts.first {
@@ -176,7 +181,8 @@ struct MainShell: View {
             try? await Task.sleep(for: .seconds(1))
             openSettings()
         case "detail":
-            if let server, parts.count > 1, let item = try? await server.client.item(parts[1]) {
+            let itemID = parts.dropFirst().first ?? Self.defaultDebugDetailItemID
+            if let server, let item = try? await server.client.item(itemID) {
                 path.append(Route.detail(DetailTarget(tmdb: item.tmdbRef, serverID: server.id, item: item)))
             }
         case "series", "movie":
