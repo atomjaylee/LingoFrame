@@ -34,9 +34,14 @@ enum PlayerCommands {
     /// 执行命令；返回 false 表示这个命令播放器不处理（按键交还给系统）。
     /// 没有字幕时，「上一句 / 下一句 / 重播」退化为后退、前进 5 秒。
     @MainActor
-    static func perform(_ command: CommandID, session: PlaybackSession, window: NSWindow?) -> Bool {
+    static func perform(_ command: CommandID, session: PlaybackSession, study: StudyLibrary, window: NSWindow?) -> Bool {
         switch command {
         case .togglePlay, .continueProgram: session.togglePlay()
+        case .saveSentence:
+            guard session.isLearningPanelVisible, session.subtitleMode != .off,
+                  let index = session.activeLine ?? session.primaryCues.indices.first,
+                  session.primaryCues.indices.contains(index) else { return false }
+            session.toggleSentence(session.primaryCues[index], in: study)
         case .previousSentence: session.previousSentence()
         case .replaySentence: session.replaySentence()
         case .nextSentence: session.nextSentence()

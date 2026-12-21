@@ -78,6 +78,7 @@ struct PlayerWindow: View {
     let request: PlayRequest?
     let requestRevision: UInt64
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @State private var session: PlaybackSession?
 
     var body: some View {
@@ -104,6 +105,9 @@ struct PlayerWindow: View {
             }
             session = s
             model.activeSession = s
+            if case .study = request {
+                openWindow(id: WorkspaceWindows.floatingPanel, value: PanelIDs.transcript)
+            }
             await s.start(request, prepared: prepared)
         }
         .onDisappear {
@@ -117,7 +121,7 @@ struct PlayerWindow: View {
 private extension PlayRequest {
     var serverID: String? {
         switch self {
-        case .emby(let serverID, _, _): serverID
+        case .emby(let serverID, _, _), .study(let serverID, _, _): serverID
         case .local: nil
         }
     }
@@ -168,7 +172,7 @@ private struct PlayerScreen: View {
                 }
                 guard let command = model.bindings.command(for: chord) else { return false }
                 poke()
-                return PlayerCommands.perform(command, session: session, window: window)
+                return PlayerCommands.perform(command, session: session, study: model.study, window: window)
             }
         }
         .onDisappear { keyMonitor.stop() }
@@ -226,13 +230,13 @@ private struct PlayerScreen: View {
                 .gesture(TapGesture(count: 2).onEnded {
                     poke()
                     if let command = model.bindings.command(for: Gesture(.doubleClick), on: .video) {
-                        _ = PlayerCommands.perform(command, session: session, window: window)
+                        _ = PlayerCommands.perform(command, session: session, study: model.study, window: window)
                     }
                 })
                 .simultaneousGesture(TapGesture().onEnded {
                     poke()
                     if let command = model.bindings.command(for: Gesture(.click), on: .video) {
-                        _ = PlayerCommands.perform(command, session: session, window: window)
+                        _ = PlayerCommands.perform(command, session: session, study: model.study, window: window)
                     }
                 })
             BitmapSubtitleOverlay(engine: session.engine)

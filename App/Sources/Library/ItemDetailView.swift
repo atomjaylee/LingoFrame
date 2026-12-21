@@ -166,6 +166,15 @@ struct ItemDetailView: View {
         if let emby {
             let target = emby.isPlayable ? emby : nextEpisode
             if let target {
+                if let serverID {
+                    let source = target.studySource(serverID: serverID)
+                    let added = model.study.courses.contains { $0.id == source.id }
+                    Button { model.study.toggleCourse(source) } label: {
+                        Image(systemName: added ? "book.fill" : "book")
+                    }
+                    .help(added ? "移出在学" : "加入在学")
+                    .accessibilityLabel(added ? "移出在学" : "加入在学")
+                }
                 Button { play(target, resume: false) } label: { Image(systemName: "arrow.counterclockwise") }
                     .help(emby.isPlayable ? "从头播放" : "这一集从头播放").accessibilityLabel("从头播放")
                 Button { Task { await setPlayed(!target.isPlayed, target) } } label: {

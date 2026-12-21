@@ -102,6 +102,7 @@ final class AppModel {
     let layoutStore: LayoutStore
     let panels = PanelRegistry()
     let recommendations = RecommendationStore()
+    let study: StudyLibrary
     let libraryStore = LibraryStore()
     /// 快捷键表：学习层的默认绑定 + 播放器专用绑定。以后用户自定义的绑定追加在最后。
     let bindings = Bindings.defaults.overlaid(with: PlayerCommands.extraBindings)
@@ -133,6 +134,7 @@ final class AppModel {
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ELEnglish", isDirectory: true)
+        study = StudyLibrary(file: support.appendingPathComponent("Learning/study.json"))
         layoutStore = LayoutStore(directory: support.appendingPathComponent("Layouts", isDirectory: true))
 
         let defaults = UserDefaults.standard
@@ -169,8 +171,11 @@ final class AppModel {
         DebugTools.install()
         #endif
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
-                                               queue: .main) { [layoutStore] _ in
-            MainActor.assumeIsolated { layoutStore.flush() }
+                                               queue: .main) { [layoutStore, study] _ in
+            MainActor.assumeIsolated {
+                layoutStore.flush()
+                study.flush()
+            }
         }
         NotificationCenter.default.addObserver(forName: PlaybackSession.watchProgressDidChange, object: nil,
                                                queue: .main) { [weak self] _ in

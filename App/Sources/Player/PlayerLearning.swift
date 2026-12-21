@@ -72,6 +72,7 @@ private struct SubtitleWord: View {
     let color: Color
     @Binding var lookup: WordLookup?
     let identity: WordLookup
+    let save: () -> Void
     let action: () -> Void
     @State private var isHovered = false
 
@@ -88,10 +89,12 @@ private struct SubtitleWord: View {
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .hoverTransition(value: isHovered)
-            .onTapGesture(perform: action)
+            .gesture(TapGesture().modifiers(.option).onEnded { save() }
+                .exclusively(before: TapGesture().onEnded { action() }))
+            .accessibilityAction(named: "加入生词本", save)
             .clickablePointer()
             .popover(isPresented: Binding(get: { isSelected }, set: { if !$0 { lookup = nil } })) {
-                LookupCard(lookup: identity) { lookup = nil }
+                LookupCard(lookup: identity, save: save) { lookup = nil }
                     .environment(\.colorScheme, .dark)
             }
     }
@@ -155,7 +158,9 @@ struct WordLookup: Equatable {
 
 /// 查词卡片：单词、朗读、系统词典里的释义，以及这句原文。
 struct LookupCard: View {
+    @Environment(AppModel.self) private var model
     let lookup: WordLookup
+    let save: (() -> Void)?
     let close: () -> Void
     @State private var definition: String?
     @State private var speaker = AVSpeechSynthesizer()
@@ -174,7 +179,7 @@ struct LookupCard: View {
                     .accessibilityLabel("朗读")
                 Button(action: close) { Image(systemName: "xmark") }
                     .buttonStyle(RexIconButtonStyle(diameter: 36))
-                    .accessibilityLabel("关闭并继续播放")
+                    .accessibilityLabel("关闭词典")
             }
             Group {
                 if let definition {
@@ -190,7 +195,16 @@ struct LookupCard: View {
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            Button("继续播放", action: close).buttonStyle(RexChipStyle(isSelected: true))
+            HStack {
+                if let save {
+                    let saved = model.study.hasWord(lookup.word)
+                    Button(saved ? "已加入生词本" : "加入生词本", action: save)
+                        .buttonStyle(RexChipStyle(isSelected: true))
+                        .disabled(saved)
+                }
+                Spacer()
+                Button(save == nil ? "关闭" : "继续播放", action: close).buttonStyle(RexChipStyle(isSelected: true))
+            }
         }
         .padding(16)
         .frame(width: 360)
@@ -214,6 +228,7 @@ struct LookupCard: View {
 
 /// 字幕学习窗口：布局对应设计稿 Player 画板的字幕栏，字幕列表跟随播放，常用操作固定在底部。
 struct LearningPanel: View {
+    @Environment(AppModel.self) private var model
     @Bindable var session: PlaybackSession
     let hide: () -> Void
 
@@ -248,7 +263,24 @@ struct LearningPanel: View {
         .background(.ultraThinMaterial)
         .modifier(SubtitleTranslation(session: session))
         .onAppear { session.setLearningPanelVisible(true) }
-        .onDisappear { session.setLearningPanelVisible(false) }
+        .onDisappear {
+            session.setLearningPanelVisible(false)
+            model.study.flush()
+        }
+        .task(id: session.studySource?.id) {
+            guard let source = session.studySource else { return }
+            // 同一次学习中手动移出在学后，只计时，不重新加入。
+            var autoEnroll = !model.study.courses.contains { $0.id == source.id }
+            while !Task.isCancelled {
+                let playing = session.isStudying
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, session.isLearningPanelVisible, session.studySource?.id == source.id else { return }
+                if playing, session.isStudying {
+                    model.study.recordSecond(source, position: session.engine.absoluteTime, autoEnroll: autoEnroll)
+                    autoEnroll = false
+                }
+            }
+        }
     }
 
     private var header: some View {
@@ -437,7 +469,25 @@ private struct StudyControls: View {
     }
 }
 
+extension PlaybackSession {
+    fileprivate var isStudying: Bool {
+        isLearningPanelVisible && subtitleMode != .off && engine.state == .playing && !engine.isWaitingForMedia
+    }
+
+    var studySource: StudySource? {
+        guard let serverID, let item else { return nil }
+        return item.studySource(serverID: serverID)
+    }
+
+    func toggleSentence(_ cue: SubtitleCue, in study: StudyLibrary) {
+        guard let source = studySource else { return }
+        study.toggleSentence(source: source, cue: cue, translation: translation(for: cue))
+        flash(study.sentence(source: source, cue: cue) == nil ? "已取消收藏" : "已收藏句子")
+    }
+}
+
 private struct TranscriptList: View {
+    @Environment(AppModel.self) private var model
     let session: PlaybackSession
     let currentLine: Int?
     @State private var lookup: WordLookup?
@@ -489,6 +539,12 @@ private struct TranscriptList: View {
         }
     }
 
+    private func saveWord(_ word: String, cue: SubtitleCue) {
+        guard !word.isEmpty, let source = session.studySource else { return }
+        model.study.saveWord(word, source: source, cue: cue, translation: session.translation(for: cue))
+        session.flash("已加入生词本")
+    }
+
     /// 一行：时间 + 英文，双语时译文排在英文下面；行高随内容，整句都显示。
     private func row(_ i: Int, _ cue: SubtitleCue) -> some View {
         let isCurrent = i == currentLine
@@ -507,7 +563,9 @@ private struct TranscriptList: View {
                     ForEach(Array(SubtitleText.words(cue.text).enumerated()), id: \.offset) { index, word in
                         let bare = SubtitleText.bare(word)
                         let identity = WordLookup(word: bare, sentence: cue.text, line: i, index: index)
-                        SubtitleWord(word: word, color: color, lookup: $lookup, identity: identity) {
+                        SubtitleWord(word: word, color: color, lookup: $lookup, identity: identity, save: {
+                            saveWord(bare, cue: cue)
+                        }) {
                             guard !bare.isEmpty else { return }
                             resumeAfterLookup = session.engine.state == .playing
                             session.engine.pause()
@@ -527,6 +585,18 @@ private struct TranscriptList: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let source = session.studySource {
+                let saved = model.study.sentence(source: source, cue: cue) != nil
+                Button { session.toggleSentence(cue, in: model.study) } label: {
+                    Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                        .foregroundStyle(saved ? amber : .white.opacity(0.45))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ClickablePlainButtonStyle())
+                .help(saved ? "取消收藏" : "收藏句子（F 收藏当前句）")
+                .accessibilityLabel(saved ? "取消收藏" : "收藏句子")
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)

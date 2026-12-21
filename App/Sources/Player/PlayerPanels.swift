@@ -34,6 +34,7 @@ private struct TranscriptFloatingPanel: View {
                 LearningPanel(session: session) {
                     dismissWindow(id: WorkspaceWindows.floatingPanel, value: PanelIDs.transcript)
                 }
+                .id(ObjectIdentifier(session))
                 .background(WindowAccessor { configure($0, session: session) })
             } else {
                 NoSessionView()
@@ -70,8 +71,8 @@ private struct TranscriptFloatingPanel: View {
               let visible = player.screen?.visibleFrame else { return }
         positioned = true
         keyMonitor.start(window: panel) { chord in
-            guard let command = model.bindings.command(for: chord) else { return false }
-            return PlayerCommands.perform(command, session: session,
+            guard let session = model.activeSession, let command = model.bindings.command(for: chord) else { return false }
+            return PlayerCommands.perform(command, session: session, study: model.study,
                                           window: command == PlayerCommands.closeWindow ? panel : player)
         }
         panel.setContentSize(NSSize(width: 340, height: min(720, visible.height)))

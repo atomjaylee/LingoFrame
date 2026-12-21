@@ -30,7 +30,7 @@ enum ShellSection: Hashable {
     case home
     case library
     case search
-    case comingSoon(String)
+    case study(StudySection)
 }
 
 /// 主窗口：内容铺满整个窗口，左侧浮着一块 Rex 风格的半透明侧边栏，离窗口边缘 10 点。
@@ -136,7 +136,7 @@ struct MainShell: View {
         case .home: HomeView(openLibraryPage: { select(.library) }, windowHeight: viewport.height)
         case .library: LibraryPage()
         case .search: SearchView()
-        case .comingSoon(let title): ComingSoonView(title: title)
+        case .study(let page): StudyPage(page: page) { select(.search) }.id(page)
         }
     }
 
@@ -389,10 +389,9 @@ private struct Sidebar: View {
             divider
 
             groupLabel("学习")
-            row("在学", icon: "play.rectangle", isSelected: section == .comingSoon("在学")) { select(.comingSoon("在学")) }
-            row("生词本", icon: "book.closed", isSelected: section == .comingSoon("生词本")) { select(.comingSoon("生词本")) }
-            row("收藏的句子", icon: "text.quote", isSelected: section == .comingSoon("收藏的句子")) { select(.comingSoon("收藏的句子")) }
-            row("学习日历", icon: "calendar", isSelected: section == .comingSoon("学习日历")) { select(.comingSoon("学习日历")) }
+            ForEach(StudySection.allCases, id: \.self) { page in
+                row(page.rawValue, icon: page.icon, isSelected: section == .study(page)) { select(.study(page)) }
+            }
 
             Spacer(minLength: 16)
             SettingsLink { rowLabel("设置", icon: "gearshape", isSelected: false, trailing: nil) }
@@ -442,17 +441,6 @@ private struct Sidebar: View {
 }
 
 // MARK: - 通用小组件
-
-struct ComingSoonView: View {
-    let title: String
-    @Environment(\.contentLeadingInset) private var inset
-
-    var body: some View {
-        ContentUnavailableView(title, systemImage: "sparkles", description: Text("学习功能正在开发中，接入字幕剧本后开放。"))
-            .padding(.leading, inset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
 
 struct ErrorBanner: View {
     @Environment(\.theme) private var theme

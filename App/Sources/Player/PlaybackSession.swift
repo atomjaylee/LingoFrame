@@ -11,6 +11,7 @@ import PlaybackKit
 enum PlayRequest: Codable, Hashable {
     case emby(serverID: String, itemID: String, resume: Bool)
     case local(URL)
+    case study(serverID: String, itemID: String, position: Double?)
 }
 
 private actor SubtitleCueCache {
@@ -164,6 +165,8 @@ final class PlaybackSession {
                 guard generation == loadGeneration else { return }
                 errorMessage = error.localizedDescription
             }
+        case .study(_, let id, let position):
+            await play(itemID: id, resume: true, studyPosition: position)
         case .emby(_, let id, let resume):
             if let prepared, prepared.item.id == id {
                 await play(prepared: prepared, resume: resume)
@@ -177,8 +180,8 @@ final class PlaybackSession {
         if let lastRequest { await start(lastRequest) }
     }
 
-    func play(itemID: String, resume: Bool) async {
-        if let preparedNext, preparedNext.item.id == itemID {
+    func play(itemID: String, resume: Bool, studyPosition: Double? = nil) async {
+        if studyPosition == nil, let preparedNext, preparedNext.item.id == itemID {
             self.preparedNext = nil
             nextPreparationTask?.cancel()
             nextPreparationTask = nil
@@ -195,7 +198,11 @@ final class PlaybackSession {
         engine.beginStartupMeasurement(context: "Emby 冷启动")
         errorMessage = nil
         if let serverID {
-            lastRequest = .emby(serverID: serverID, itemID: itemID, resume: resume)
+            lastRequest = if let studyPosition {
+                .study(serverID: serverID, itemID: itemID, position: studyPosition)
+            } else {
+                .emby(serverID: serverID, itemID: itemID, resume: resume)
+            }
         }
         let t0 = ContinuousClock.now
         func mark(_ step: String) {
@@ -211,7 +218,7 @@ final class PlaybackSession {
             guard generation == loadGeneration else { return }
             mark("条目与播放信息")
             self.item = item
-            let start = resume ? item.resumePositionSeconds : nil
+            let start = studyPosition ?? (resume ? item.resumePositionSeconds : nil)
             let stream = try client.resolveOriginalStream(itemID: itemID, info: info)
             self.stream = stream
             loadSubtitles(source: stream.mediaSource)
