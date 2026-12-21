@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 import Testing
 @testable import PlaybackKit
@@ -197,15 +198,43 @@ struct NativePlayerEngineTests {
         #expect(engine.presentationSize == CGSize(width: 640, height: 360))
         #expect(engine.diagnostics().startupStage == "首帧已显示")
         #expect(engine.diagnostics().startupMilliseconds ?? 0 > 0)
-        let surface = host.subviews.first
-
-        for size in [CGSize(width: 1_280, height: 720), CGSize(width: 800, height: 450),
-                     CGSize(width: 1_920, height: 1_080)] {
-            window.setContentSize(size)
-            host.layoutSubtreeIfNeeded()
-            #expect(host.subviews.first === surface)
-            #expect(engine.state == .paused)
+        func videoLayer(in layer: CALayer) -> CALayer? {
+            if layer is AVPlayerLayer || layer is AVSampleBufferDisplayLayer { return layer }
+            for child in layer.sublayers ?? [] {
+                if let found = videoLayer(in: child) { return found }
+            }
+            return nil
         }
+        let root = try #require(host.layer)
+        let originalView = try #require(host.subviews.first)
+        let surface = try #require(videoLayer(in: root))
+        let canvas = surface.bounds.size
+        #expect(canvas.width > 0 && canvas.height > 0)
+
+        // 反复改变窗口尺寸，视频层保持原画布，只有最终显示区域跟随窗口。
+        for playing in [false, true] {
+            if playing {
+                engine.play()
+                try await waitUntil { engine.state == .playing }
+            }
+            for i in 0..<32 {
+                let width = CGFloat(720 + abs(i % 16 - 8) * 80)
+                let videoHeight = width * 9 / 16
+                let size = CGSize(width: width, height: videoHeight + (i % 2 == 0 ? 0 : 70))
+                window.setContentSize(size)
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(12))
+                #expect(videoLayer(in: root) === surface)
+                #expect(surface.bounds.size == canvas)
+                if let player = surface as? AVPlayerLayer { #expect(player.isReadyForDisplay) }
+                let displayed = surface.convert(surface.bounds, to: root)
+                #expect(abs(displayed.width - size.width) <= 1 && abs(displayed.height - videoHeight) <= 1)
+                #expect(abs(displayed.midX - size.width / 2) <= 1 && abs(displayed.midY - size.height / 2) <= 1)
+                #expect(engine.state == (playing ? .playing : .paused))
+            }
+        }
+        engine.pause()
+        try await waitUntil { engine.state == .paused }
 
         await engine.seek(to: 1.5, exact: true)
         #expect(abs(engine.currentTime - 1.5) < 0.5)
@@ -215,7 +244,8 @@ struct NativePlayerEngineTests {
 
         try await engine.load(url: hevc, autoplay: false)
         try await waitUntil { engine.state == .paused && engine.videoDescription?.contains("HEVC") == true }
-        #expect(host.subviews.first === surface)
+        #expect(host.subviews.first === originalView)
+        #expect(videoLayer(in: root) != nil)
         #expect(engine.diagnostics().playbackType?.contains("Apple") == true)
     }
 

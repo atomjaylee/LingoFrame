@@ -251,6 +251,11 @@ private struct PlayerScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             if let window, note.object as? NSWindow === window { model.activeSession = session }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification)) { note in
+            guard let window, note.object as? NSWindow === window else { return }
+            mouseInside = window.contentLayoutRect.contains(window.mouseLocationOutsideOfEventStream)
+            scheduleHide(after: 1.1)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
             menuTracking = true
             hideTask?.cancel()
@@ -358,6 +363,8 @@ private struct PlayerScreen: View {
         .animation(.easeOut(duration: 0.15), value: session.seekFeedback)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
+            // 拖动边缘时鼠标反复跨过窗口边界，保持控制栏和上下渐变的可见状态。
+            guard window?.inLiveResize != true else { return }
             switch phase {
             case .active:
                 mouseInside = true
@@ -405,7 +412,7 @@ private struct PlayerScreen: View {
         hideTask?.cancel()
         hideTask = Task {
             try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, !isScrubbing, !menuTracking, !showsEpisodes else { return }
+            guard !Task.isCancelled, window?.inLiveResize != true, !isScrubbing, !menuTracking, !showsEpisodes else { return }
             if mouseInside {
                 guard session.engine.state == .playing, !overControls else { return }
                 controlsVisible = false
