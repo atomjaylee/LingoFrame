@@ -5,6 +5,49 @@ public enum VideoWindowSizing {
     public static let minimum = CGSize(width: 720, height: 332)
     public static let panelGap: CGFloat = 8
 
+    /// 按下鼠标时确定拖动的边，整次缩放都以起始尺寸为基准。
+    public struct Drag {
+        private enum Handle { case side, topOrBottom, corner }
+        private var handle: Handle?
+        public let start: CGSize
+
+        public init(start: CGSize, pointer: CGPoint?) {
+            self.start = start
+            guard let pointer else { return }
+            let nearSide = min(pointer.x, start.width - pointer.x) <= 22
+            let nearEnd = min(pointer.y, start.height - pointer.y) <= 22
+            switch (nearSide, nearEnd) {
+            case (true, false): handle = .side
+            case (false, true): handle = .topOrBottom
+            default: handle = .corner
+            }
+        }
+
+        public mutating func size(for proposed: CGSize, video: CGSize, screen: CGSize) -> CGSize {
+            guard video.width > 0, video.height > 0 else { return proposed }
+            let ratio = video.width / video.height
+            let minWidth = max(minimum.width, ceil(minimum.height * ratio))
+            let maxWidth = min(screen.width, floor(screen.height * ratio))
+            guard minWidth <= maxWidth else { return proposed }
+            let dx = proposed.width - start.width
+            let dy = proposed.height - start.height
+            // 系统接管拖动时可能没有按下事件，用第一次有效位移判断单边或边角。
+            if handle == nil, max(abs(dx), abs(dy)) >= 2 {
+                if dy == 0 { handle = .side }
+                else if dx == 0 { handle = .topOrBottom }
+                else { handle = .corner }
+            }
+            let change: CGFloat = switch handle ?? .corner {
+            case .side: dx
+            case .topOrBottom: dy * ratio
+            // 将两个方向的位移投影到画面对角线上，避免斜拖时在宽、高之间反复切换。
+            case .corner: (dx * ratio + dy) * ratio / (ratio * ratio + 1)
+            }
+            let width = min(maxWidth, max(minWidth, (start.width + change).rounded()))
+            return CGSize(width: width, height: (width / ratio).rounded())
+        }
+    }
+
     public static func frame(for video: CGSize, in visible: CGRect, preferredWidth: CGFloat = 0,
                              previous: CGRect? = nil, panelWidth: CGFloat = 0) -> CGRect {
         guard video.width > 0, video.height > 0, !visible.isEmpty else { return .zero }

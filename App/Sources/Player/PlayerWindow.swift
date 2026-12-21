@@ -14,7 +14,7 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     private var videoSize = CGSize.zero
     private weak var studyPanel: NSWindow?
     private var frameBeforeStudy: CGRect?
-    private var widthBeforeResize: CGFloat?
+    private var resizeDrag: VideoWindowSizing.Drag?
     private weak var model: AppModel?
 
     func show(model: AppModel) {
@@ -90,18 +90,28 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
 
     // 只记录用户拖动的宽度，自动适配、面板让位和全屏切换都不覆盖偏好。
     func windowWillStartLiveResize(_ notification: Notification) {
-        widthBeforeResize = window?.frame.width
+        guard let window else { return }
+        // 拖动开始通知可能晚于鼠标移动，必须使用触发事件的位置，不能重新读取实时指针。
+        let down = window.currentEvent
+        let pointer = down?.type == .leftMouseDown ? down?.locationInWindow : nil
+        resizeDrag = VideoWindowSizing.Drag(start: window.frame.size, pointer: pointer)
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard let screen = sender.screen, !sender.styleMask.contains(.fullScreen) else { return frameSize }
+        return resizeDrag?.size(for: frameSize, video: videoSize, screen: screen.visibleFrame.size) ?? frameSize
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
-        defer { widthBeforeResize = nil }
-        guard let window, let widthBeforeResize, abs(window.frame.width - widthBeforeResize) > 1,
+        defer { resizeDrag = nil }
+        guard let window, let resizeDrag, abs(window.frame.width - resizeDrag.start.width) > 1,
               !window.styleMask.contains(.fullScreen) else { return }
         if videoSize.width > 0, let screen = window.screen,
            window.minSize.width * videoSize.height / videoSize.width > screen.visibleFrame.height { return }
         UserDefaults.standard.set(window.frame.width, forKey: widthKey)
         frameBeforeStudy = nil
-        layout()
+        // 普通窗口松手时直接保留系统给出的尺寸，不再取整后重设一遍。
+        if studyPanel != nil { layout() }
     }
 
     func windowDidExitFullScreen(_ notification: Notification) { layout() }
@@ -117,21 +127,8 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
         closing.contentViewController = nil
         studyPanel = nil
         frameBeforeStudy = nil
-        widthBeforeResize = nil
+        resizeDrag = nil
         videoSize = .zero
-    }
-
-    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        guard videoSize != .zero, !sender.styleMask.contains(.fullScreen) else { return frameSize }
-        let ratio = videoSize.width / videoSize.height
-        if let screen = sender.screen, sender.minSize.width / ratio > screen.visibleFrame.height {
-            return frameSize
-        }
-        let current = sender.frame.size
-        if abs(frameSize.width - current.width) >= abs(frameSize.height - current.height) {
-            return NSSize(width: frameSize.width, height: frameSize.width / ratio)
-        }
-        return NSSize(width: frameSize.height * ratio, height: frameSize.height)
     }
 }
 

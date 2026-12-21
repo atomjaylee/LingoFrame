@@ -18,6 +18,48 @@ private let uhd = CGSize(width: 3840, height: 2160)
             == CGSize(width: 1206, height: 505))
 }
 
+@Test func cornerDragNeverReversesOrDependsOnIntermediateFrames() {
+    let start = CGSize(width: 1094, height: 615)
+    for corner in [CGPoint.zero, CGPoint(x: 1094, y: 0), CGPoint(x: 0, y: 615), CGPoint(x: 1094, y: 615)] {
+        var drag = VideoWindowSizing.Drag(start: start, pointer: corner)
+        for slope in [0.0, 0.25, 0.75, 1.0, 1.4] {
+            var previous = start
+            for i in 1...120 {
+                let requested = CGSize(width: start.width + Double(i), height: start.height + Double(i) * slope)
+                let next = drag.size(for: requested, video: uhd, screen: desktop.size)
+                #expect(next.width >= previous.width && next.width - previous.width <= 2)
+                #expect(abs(next.height - next.width * 9 / 16) <= 0.5)
+                previous = next
+            }
+            #expect(drag.size(for: start, video: uhd, screen: desktop.size) == start)
+        }
+    }
+}
+
+@Test func playerResizeHonorsStraightEdgesAndLimits() {
+    let start = CGSize(width: 960, height: 540)
+    var right = VideoWindowSizing.Drag(start: start, pointer: CGPoint(x: 960, y: 200))
+    var bottom = VideoWindowSizing.Drag(start: start, pointer: CGPoint(x: 480, y: 0))
+    #expect(right.size(for: CGSize(width: 1280, height: 540), video: uhd, screen: desktop.size) == CGSize(width: 1280, height: 720))
+    #expect(bottom.size(for: CGSize(width: 960, height: 450), video: uhd, screen: desktop.size) == CGSize(width: 800, height: 450))
+    #expect(right.size(for: CGSize(width: 550, height: 520), video: uhd, screen: desktop.size) == CGSize(width: 720, height: 405))
+    let portrait = CGSize(width: 1080, height: 1920)
+    #expect(right.size(for: start, video: portrait, screen: desktop.size) == start)
+}
+
+@Test func systemDragInfersTheHandleOnlyOnce() {
+    let start = CGSize(width: 960, height: 540)
+    var bottom = VideoWindowSizing.Drag(start: start, pointer: nil)
+    _ = bottom.size(for: start, video: uhd, screen: desktop.size)
+    _ = bottom.size(for: CGSize(width: 960, height: 552), video: uhd, screen: desktop.size)
+    #expect(bottom.size(for: CGSize(width: 981, height: 630), video: uhd, screen: desktop.size) == CGSize(width: 1120, height: 630))
+    var corner = VideoWindowSizing.Drag(start: start, pointer: nil)
+    let end = CGSize(width: 1040, height: 600)
+    #expect(corner.size(for: end, video: uhd, screen: desktop.size).width == 1046)
+    _ = corner.size(for: CGSize(width: 980, height: 540), video: uhd, screen: desktop.size)
+    #expect(corner.size(for: end, video: uhd, screen: desktop.size).width == 1046)
+}
+
 @Test func playerRemembersManualWidthAndFitsSmallerDisplays() {
     #expect(VideoWindowSizing.frame(for: uhd, in: desktop, preferredWidth: 992).size == CGSize(width: 992, height: 558))
     let small = CGRect(x: -1280, y: 25, width: 1280, height: 695)
