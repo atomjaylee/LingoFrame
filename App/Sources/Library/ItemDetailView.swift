@@ -143,11 +143,13 @@ struct ItemDetailView: View {
     private func playbackButton(_ item: EmbyItem) -> some View {
         let progress = min(max(item.progress ?? (item.isPlayed ? 1 : 0), 0), 1)
         let percentage = Int(progress * 100)
+        let title = item.isPlayed || progress >= 1 ? "再次播放" : progress > 0 ? "继续播放" : "开始播放"
+        let subtitle = item.isPlayed || progress >= 1 ? "已看完" : progress > 0 ? "已观看 \(percentage)%" : "从头开始"
         return Button { play(item, resume: true) } label: {
-            PillLabel("播放")
-                .padding(.horizontal, 18)
+            DetailPlaybackLabel(title: title, subtitle: subtitle)
         }
         .buttonStyle(DetailPlaybackButtonStyle(progress: progress))
+        .accessibilityLabel(title)
         .accessibilityValue("已播放 \(percentage)%")
     }
 
@@ -386,29 +388,58 @@ struct ItemDetailView: View {
     }
 }
 
-/// 播放按钮本身作为进度条，填充只表达已播放比例，点击仍从保存的位置继续播放。
-/// 它是详情页唯一的主按钮：实心主按钮色打底，已播放部分用琥珀橙实色铺满，文字两种底色上都清晰。
+/// 详情页主播放按钮的内容，明确告诉用户点击后会继续、开始或重播。
+private struct DetailPlaybackLabel: View {
+    let title: String
+    let subtitle: String
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Image(systemName: "play.fill")
+                .font(.system(size: 13, weight: .bold))
+                .frame(width: 32, height: 32)
+                .background(theme.colors.accentAmber.color, in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                Text(subtitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .opacity(0.62)
+            }
+        }
+    }
+}
+
+/// 主按钮保持高对比度，观看进度用底部短线表达，避免整块颜色像加载状态。
 private struct DetailPlaybackButtonStyle: ButtonStyle {
     let progress: Double
     @Environment(\.theme) private var theme
 
     func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         configuration.label
-            .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(theme.colors.onButtonPrimary.color)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(height: 45)
-            .background {
-                GeometryReader { geometry in
-                    theme.colors.accentAmber.color
-                        .frame(width: geometry.size.width * progress, height: geometry.size.height)
+            .padding(.horizontal, 17)
+            .frame(minWidth: 220, alignment: .leading)
+            .frame(height: 60, alignment: .leading)
+            .background(theme.colors.buttonPrimary.color, in: shape)
+            .overlay(alignment: .bottom) {
+                if progress > 0 {
+                    GeometryReader { geometry in
+                        Capsule()
+                            .fill(theme.colors.accentAmber.color)
+                            .frame(width: max(8, (geometry.size.width - 24) * progress), height: 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                    }
+                    .frame(height: 4)
+                    .padding(.bottom, 8)
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
             }
-            .background(theme.colors.buttonPrimary.color)
-            .clipShape(Capsule())
+            .clipShape(shape)
             .opacity(configuration.isPressed ? 0.85 : 1)
-            .contentShape(Capsule())
+            .contentShape(shape)
             .clickablePointer()
             .animation(.easeOut(duration: 0.2), value: progress)
     }
