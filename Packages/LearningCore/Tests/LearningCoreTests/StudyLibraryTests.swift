@@ -1,0 +1,74 @@
+import Foundation
+import Testing
+@testable import LearningCore
+
+@MainActor
+@Test func studyLibraryKeepsSourcesSeparateAndRestoresProgress() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("study.json")
+    let library = StudyLibrary(file: url)
+    let a = StudySource(serverID: "Home", itemID: "1", title: "A")
+    let b = StudySource(serverID: "Ora", itemID: "1", title: "B")
+    let day = Calendar.current.startOfDay(for: .now)
+    let yesterday = try #require(Calendar.current.date(byAdding: .day, value: -1, to: day))
+    library.toggleCourse(a)
+    #expect(library.days.isEmpty)
+    library.recordSecond(a, position: 14, date: yesterday)
+    library.recordSecond(a, position: 90, date: day)
+    library.recordSecond(b, position: 3, date: day)
+    library.recordSecond(a, position: 7, date: day)
+    library.flush()
+    let restored = StudyLibrary(file: url)
+    #expect(restored.courses.map(\.source) == [a, b])
+    #expect(restored.courses.first?.position == 7)
+    #expect(restored.days[day]?.seconds == 3)
+    #expect(restored.days[yesterday]?.seconds == 1)
+    restored.toggleCourse(a)
+    restored.recordSecond(a, position: 8, date: day, autoEnroll: false)
+    #expect(restored.courses.map(\.source) == [b])
+    #expect(restored.days[day]?.seconds == 4)
+    #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
+}
+
+@MainActor
+@Test func studyNotesKeepContextAndAllowReview() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("study.json")
+    let library = StudyLibrary(file: url)
+    let a = StudySource(serverID: "Home", itemID: "1", title: "A")
+    let b = StudySource(serverID: "Ora", itemID: "1", title: "B")
+    let cue = SubtitleCue(range: TimeRange(startMs: 1500, endMs: 3000), text: "Come home.")
+    library.saveWord("Home", source: a, cue: cue, translation: "回家。")
+    library.saveWord("home", source: b, cue: cue, translation: nil)
+    let word = try #require(library.words.first)
+    #expect(library.words.count == 1)
+    #expect(word.source == a)
+    library.toggleMastery(word)
+    library.toggleSentence(source: a, cue: cue, translation: "回家。")
+    library.toggleSentence(source: b, cue: cue, translation: nil)
+    #expect(library.sentences.count == 2)
+    library.toggleSentence(source: b, cue: cue, translation: nil)
+    library.toggleCourse(a)
+    let restored = StudyLibrary(file: url)
+    #expect(restored.words.first?.mastered == true)
+    #expect(restored.sentences.count == 1)
+    #expect(restored.sentences.first?.translation == "回家。")
+    #expect(restored.words.first?.cue.range.start.seconds == 1.5)
+    restored.remove(word)
+    #expect(StudyLibrary(file: url).words.isEmpty)
+    #expect(restored.sentences.count == 1)
+}
+
+@MainActor
+@Test func damagedStudyFileIsNotOverwritten() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let data = Data("broken".utf8)
+    try data.write(to: url)
+    let library = StudyLibrary(file: url)
+    library.toggleCourse(StudySource(serverID: "Home", itemID: "1", title: "A"))
+    #expect(library.errorMessage != nil)
+    #expect(try Data(contentsOf: url) == data)
+}
