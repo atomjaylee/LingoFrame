@@ -146,7 +146,21 @@ struct HeroBackdrop: View {
                 GeometryReader { geometry in
                     ZStack(alignment: .topLeading) {
                         if let artwork {
-                            focusedImage(artwork.cgImage, in: geometry.size)
+                            let image = focusedImage(artwork.cgImage, in: geometry.size)
+                                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                                .clipped()
+                            image
+                                .overlay {
+                                    // 复用原图和裁切焦点，磨砂只作用于详情页背景。
+                                    if fadeTo != nil {
+                                        image.blur(radius: 24, opaque: true)
+                                            .mask(LinearGradient(stops: [
+                                                .init(color: .clear, location: 0.30),
+                                                .init(color: .black.opacity(0.3), location: 0.44),
+                                                .init(color: .black, location: 0.61)
+                                            ], startPoint: .top, endPoint: .bottom))
+                                    }
+                                }
                                 .id(artworkURL)
                                 .transition(.opacity)
                         }
@@ -156,16 +170,28 @@ struct HeroBackdrop: View {
             }
             .clipped()
             .overlay {
-                LinearGradient(stops: [.init(color: .black.opacity(0.25), location: 0),
-                                       .init(color: .clear, location: 0.2),
-                                       .init(color: .clear, location: 0.38),
-                                       .init(color: (fadeTo ?? .black).opacity(fadeTo == nil ? 0.5 : 0.75), location: 0.66),
-                                       .init(color: (fadeTo ?? .black).opacity(fadeTo == nil ? 0.8 : 1), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .overlay {
                 LinearGradient(stops: [.init(color: .black.opacity(0.45), location: 0), .init(color: .clear, location: 0.45)],
                                startPoint: .leading, endPoint: .trailing)
+            }
+            .overlay {
+                // 最后一层盖住左侧暗角，滚动放大后底边也与详情页底色完全一致。
+                if let fadeTo {
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.22), location: 0),
+                        .init(color: .clear, location: 0.18),
+                        .init(color: fadeTo.opacity(0.10), location: 0.32),
+                        .init(color: fadeTo.opacity(0.56), location: 0.54),
+                        .init(color: fadeTo.opacity(0.78), location: 0.73),
+                        .init(color: fadeTo, location: 0.97)
+                    ], startPoint: .top, endPoint: .bottom)
+                } else {
+                    LinearGradient(stops: [.init(color: .black.opacity(0.25), location: 0),
+                                           .init(color: .clear, location: 0.2),
+                                           .init(color: .clear, location: 0.38),
+                                           .init(color: .black.opacity(0.5), location: 0.66),
+                                           .init(color: .black.opacity(0.8), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
             }
             .accessibilityHidden(true)
             .task(id: url) {

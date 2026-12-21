@@ -94,11 +94,16 @@ struct ItemDetailView: View {
     private func hero(height: Double, width: Double) -> some View {
         let motionEnabled = !reduceMotion
         return ZStack(alignment: .bottomLeading) {
-            HeroBackdrop(url: backdropURL, fadeTo: emby == nil ? nil : RexChrome.detailBase.color)
+            // 仅让背景延伸到剧集和资源区背后，文字、按钮及下方内容的位置不变。
+            HeroBackdrop(url: backdropURL, fadeTo: RexChrome.detailBase.color)
+                .frame(height: height * 1.32)
                 .visualEffect { background, geometry in
                     let distance = abs(geometry.frame(in: .scrollView(axis: .vertical)).minY)
                     return background.scaleEffect(motionEnabled ? 1 + min(distance / 350, 1) * 0.05 : 1)
                 }
+                .clipped()
+                .frame(height: height, alignment: .top)
+                .allowsHitTesting(false)
             HeroInfoPanel(title: info, fallbackTitle: emby?.displayName ?? "",
                           chineseName: info?.chineseNameBelowLogo,
                           meta: HeroMeta.parts(info, isSeries: isSeries, fallbackYear: emby?.productionYear,
@@ -116,7 +121,6 @@ struct ItemDetailView: View {
             .padding(.bottom, 30)
         }
         .frame(height: height)
-        .clipped()
     }
 
     @ViewBuilder private var primaryButton: some View {
