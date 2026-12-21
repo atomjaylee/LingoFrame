@@ -43,6 +43,7 @@ struct MainShell: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var section: ShellSection = .home
+    @State private var studyState = StudyPageState()
     @State private var path: [Route] = []
     @State private var window: NSWindow?
     @State private var viewport = CGSize(width: 1440, height: 900)
@@ -136,7 +137,9 @@ struct MainShell: View {
         case .home: HomeView(openLibraryPage: { select(.library) }, windowHeight: viewport.height)
         case .library: LibraryPage()
         case .search: SearchView()
-        case .study(let page): StudyPage(page: page) { select(.search) }.id(page)
+        case .study(let page):
+            StudyPage(page: page, state: studyState, searchLibrary: { select(.search) },
+                      show: { select(.study($0)) })
         }
     }
 

@@ -72,3 +72,28 @@ import Testing
     #expect(library.errorMessage != nil)
     #expect(try Data(contentsOf: url) == data)
 }
+
+@MainActor
+@Test func studyUndoPreservesOrderAndMasteryWithoutDuplicates() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("study.json")
+    let library = StudyLibrary(file: url)
+    let source = StudySource(serverID: "Home", itemID: "1", title: "A")
+    let cue = SubtitleCue(range: TimeRange(startMs: 1000, endMs: 2500), text: "Come home.")
+    library.saveWord("Come", source: source, cue: cue, translation: nil)
+    try library.toggleMastery(#require(library.words.first))
+    library.saveWord("home", source: source, cue: cue, translation: nil)
+    let note = try #require(library.words.last)
+    library.remove(note)
+    library.restore(note)
+    library.restore(note)
+    library.toggleSentence(source: source, cue: cue, translation: "回家。")
+    let sentence = try #require(library.sentences.first)
+    library.remove(sentence)
+    library.restore(sentence)
+    let restored = StudyLibrary(file: url)
+    #expect(restored.words.compactMap(\.word) == ["home", "Come"])
+    #expect(restored.words.last?.mastered == true)
+    #expect(restored.sentences.first?.id == sentence.id)
+}

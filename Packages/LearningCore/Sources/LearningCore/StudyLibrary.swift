@@ -141,6 +141,20 @@ public final class StudyLibrary {
         persist()
     }
 
+    /// 撤销时保留原时间、例句和掌握状态，避免重复加入已在播放器重新收藏的内容。
+    public func restore(_ note: StudyNote) {
+        if let word = note.word {
+            guard !hasWord(word) else { return }
+            let index = words.firstIndex { $0.date < note.date } ?? words.endIndex
+            words.insert(note, at: index)
+        } else {
+            guard sentence(source: note.source, cue: note.cue) == nil else { return }
+            let index = sentences.firstIndex { $0.date < note.date } ?? sentences.endIndex
+            sentences.insert(note, at: index)
+        }
+        persist()
+    }
+
     public func flush() {
         if pendingSeconds > 0 { persist() }
     }
