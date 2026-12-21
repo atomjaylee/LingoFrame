@@ -286,3 +286,94 @@ private typealias Response = StubProtocol.Response
     #expect(EmbyClient.streamExtension(of: try source("MKV", "/data/a.mp4")) == "mkv")
     #expect(EmbyClient.streamExtension(of: try source(nil, nil)) == nil)
 }
+
+@Test func isoReportsRealDurationAndRepairsFalseCompletion() async throws {
+    let host = "disc-report.test"
+    let session = StubProtocol.session(host: host) { request, body in
+        if request.httpMethod == "GET" {
+            return .json(#"{"Id":"d","UserData":{"Played":true,"PlaybackPositionTicks":0,"PlayCount":3,"IsFavorite":true,"Rating":8}}"#)
+        }
+        let json = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        if request.url?.path == "/Users/u1/Items/d/UserData" {
+            #expect(json?["Played"] as? Bool == false)
+            #expect(json?["IsFavorite"] as? Bool == true)
+            #expect(json?["PlayCount"] as? Int == 3)
+            #expect(json?["Rating"] as? Int == 8)
+            #expect(json?["PlayedPercentage"] as? Double == 25)
+            return .json("", status: 403)
+        }
+        #expect(json?["RunTimeTicks"] as? Int == 72_000_000_000)
+        #expect(json?["PositionTicks"] as? Int == 18_000_000_000)
+        return .json("", status: 204)
+    }
+    let client = EmbyClient(account: account(host: host), identity: identity, session: session)
+    let info = try EmbyCoding.decoder.decode(PlaybackInfoResponse.self, from: Data(
+        #"{"MediaSources":[{"Id":"src","Container":"strm","Path":"https://media.test/a.ISO?x=1"}]}"#.utf8))
+    let stream = try client.resolveOriginalStream(itemID: "d", info: info)
+    #expect(stream.isDisc)
+    let report = PlaybackReport(itemId: "d", mediaSourceId: "src", playSessionId: "s", positionSeconds: 1800,
+                                isPaused: false, playMethod: .directPlay, durationSeconds: 7200)
+    defer { client.clearDiscProgress("d") }
+    client.saveDiscProgress(report, stream: stream)
+    try await client.reportPlaybackStart(report)
+    try await client.reportPlaybackProgress(report)
+    // 模拟服务器拒绝修正，重建客户端后仍应能从本机续播。
+    await #expect(throws: EmbyError.unauthorized) { try await client.reportPlaybackStopped(report) }
+    let reopened = EmbyClient(account: client.account, identity: identity, session: session)
+    let item = try await reopened.item("d")
+    #expect(!item.isPlayed)
+    #expect(item.resumePositionSeconds == 1800)
+    #expect(item.progress == 0.25)
+    #expect(item.userData?.isFavorite == true)
+    var other = client.account
+    other.userID = "other"
+    let separate = EmbyClient(account: other, identity: identity, session: session)
+    #expect(try await separate.item("d").isPlayed)
+    client.saveDiscProgress(report, stream: stream, ended: true)
+    #expect(try await reopened.item("d").resumePositionSeconds == nil)
+}
+
+@Test func missingDiscAppearsOnceInContinueWatchingUntilExplicitlyMarked() async throws {
+    let host = "disc-resume.test"
+    let session = StubProtocol.session(host: host) { request, _ in
+        switch request.url!.path {
+        case "/Users/u1/Items/Resume", "/Shows/NextUp": return .json(#"{"Items":[]}"#)
+        case "/Users/u1/Items": return .json(#"{"Items":[{"Id":"d","Type":"Movie","UserData":{"Played":true}}]}"#)
+        case "/Users/u1/PlayedItems/d": return .json("", status: 204)
+        default: return .json("", status: 400)
+        }
+    }
+    let client = EmbyClient(account: account(host: host), identity: identity, session: session)
+    let info = try EmbyCoding.decoder.decode(PlaybackInfoResponse.self, from: Data(
+        #"{"MediaSources":[{"Id":"src","Container":"iso"},{"Id":"file","Container":"mkv"}]}"#.utf8))
+    let stream = try client.resolveOriginalStream(itemID: "d", info: info)
+    let report = PlaybackReport(itemId: "d", mediaSourceId: "src", playSessionId: "s", positionSeconds: 12.5,
+                                isPaused: true, playMethod: .directPlay, durationSeconds: 6000)
+    defer { client.clearDiscProgress("d") }
+    client.saveDiscProgress(report, stream: stream)
+    let resume = await client.continueWatching()
+    #expect(resume.map(\.item.id) == ["d"])
+    #expect(resume.first?.item.resumePositionSeconds == 12.5)
+    try await client.setPlayed(true, itemID: "d")
+    #expect(await client.continueWatching().isEmpty)
+    let ordinary = try client.resolveOriginalStream(itemID: "d", info: info, mediaSourceID: "file")
+    client.saveDiscProgress(report, stream: ordinary)
+    #expect(await client.continueWatching().isEmpty)
+}
+
+@Test func discBackupRespectsLaterProgressFromOtherPlayers() throws {
+    let saved = DiscProgress(sourceID: "src", position: Ticks.from(seconds: 450), duration: Ticks.from(seconds: 1800),
+                             savedAt: try Date("2026-12-21T08:00:00Z", strategy: .iso8601))
+    var item = EmbyItem(id: "d", name: nil, type: "Movie")
+    item.userData = UserItemData(lastPlayedDate: "2026-12-21T08:00:03.2345678Z",
+                                 playbackPositionTicks: Ticks.from(seconds: 200), played: false)
+    #expect(saved.applying(to: item).resumePositionSeconds == 200)
+    #expect(saved.applying(to: item).runTimeTicks == saved.duration)
+    item.userData?.lastPlayedDate = "2026-12-21T07:59:00Z"
+    #expect(saved.applying(to: item).resumePositionSeconds == 450)
+    item.userData = UserItemData(lastPlayedDate: "2026-12-21T09:00:00Z", playbackPositionTicks: 0, played: true)
+    #expect(saved.applying(to: item).isPlayed)
+    item.userData = nil
+    item.mediaSources = [MediaSourceInfo(id: "another")]
+    #expect(saved.applying(to: item).resumePositionSeconds == nil)
+}

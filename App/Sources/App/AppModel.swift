@@ -171,8 +171,9 @@ final class AppModel {
         DebugTools.install()
         #endif
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
-                                               queue: .main) { [layoutStore, study] _ in
+                                               queue: .main) { [weak self, layoutStore, study] _ in
             MainActor.assumeIsolated {
+                self?.activeSession?.close()
                 layoutStore.flush()
                 study.flush()
             }

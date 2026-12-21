@@ -101,7 +101,7 @@ public struct EmbyClient: Sendable {
     }
 
     private var user: String { "Users/\(account.userID)" }
-    static let listFields = "PrimaryImageAspectRatio,ProductionYear,Overview,PremiereDate,RunTimeTicks,Genres,OfficialRating,CommunityRating,ProviderIds"
+    static let listFields = "PrimaryImageAspectRatio,ProductionYear,Overview,PremiereDate,RunTimeTicks,Genres,OfficialRating,CommunityRating,ProviderIds,UserDataLastPlayedDate"
 
     // MARK: 用户与媒体库
 
@@ -117,10 +117,24 @@ public struct EmbyClient: Sendable {
 
     public func resumeItems(limit: Int = 24) async throws -> [EmbyItem] {
         let page: ItemsPage = try await transport.get("\(user)/Items/Resume", [
-            "Limit": "\(limit)", "MediaTypes": "Video", "Fields": Self.listFields + ",UserDataLastPlayedDate",
+            "Limit": "\(limit)", "MediaTypes": "Video", "Fields": Self.listFields,
             "EnableUserData": "true", "ImageTypeLimit": "1", "EnableImageTypes": "Primary,Backdrop,Thumb",
         ])
-        return page.items
+        let entries = discProgress
+        guard !entries.isEmpty else { return page.items }
+        var resume = applyingDiscProgress(to: page.items)
+        let seen = Set(resume.map(\.id))
+        let missing = entries.filter { !seen.contains($0.key) }
+            .sorted { $0.value.savedAt > $1.value.savedAt }.prefix(limit).map(\.key)
+        if !missing.isEmpty, let extra: ItemsPage = try? await transport.get("\(user)/Items", [
+            "Ids": missing.joined(separator: ","), "Fields": Self.listFields,
+            "EnableUserData": "true", "EnableImageTypes": "Primary,Backdrop,Thumb",
+        ]) {
+            resume += applyingDiscProgress(to: extra.items).filter {
+                missing.contains($0.id) && !$0.isPlayed && $0.resumePositionSeconds != nil
+            }
+        }
+        return Array(resume.sorted { ($0.userData?.lastPlayedDate ?? "") > ($1.userData?.lastPlayedDate ?? "") }.prefix(limit))
     }
 
     public func nextUp(limit: Int = 24, seriesID: String? = nil) async throws -> [EmbyItem] {
@@ -153,10 +167,11 @@ public struct EmbyClient: Sendable {
     }
 
     public func latest(in parentID: String, limit: Int = 24) async throws -> [EmbyItem] {
-        try await transport.get("\(user)/Items/Latest", [
+        let items: [EmbyItem] = try await transport.get("\(user)/Items/Latest", [
             "ParentId": parentID, "Limit": "\(limit)", "Fields": Self.listFields,
             "EnableUserData": "true", "ImageTypeLimit": "1", "EnableImageTypes": "Primary,Backdrop,Thumb",
         ])
+        return applyingDiscProgress(to: items)
     }
 
     public enum Sort: String, Sendable, CaseIterable {
@@ -177,7 +192,7 @@ public struct EmbyClient: Sendable {
 
     public func items(in parentID: String, types: [String] = ["Movie", "Series"], sort: Sort = .name,
                       descending: Bool = false, start: Int = 0, limit: Int = 60) async throws -> ItemsPage {
-        try await transport.get("\(user)/Items", [
+        var page: ItemsPage = try await transport.get("\(user)/Items", [
             "ParentId": parentID, "Recursive": "true", "IncludeItemTypes": types.joined(separator: ","),
             "SortBy": sort == .name ? "SortName" : "\(sort.rawValue),SortName",
             "SortOrder": descending ? "Descending" : "Ascending",
@@ -185,16 +200,18 @@ public struct EmbyClient: Sendable {
             "EnableUserData": "true", "ImageTypeLimit": "1", "EnableImageTypes": "Primary,Backdrop,Thumb",
             "EnableTotalRecordCount": "true",
         ])
+        page.items = applyingDiscProgress(to: page.items)
+        return page
     }
 
     /// 一个媒体库里全部电影和剧集的精简信息（只要编号和外部编号），用来把资源库和 TMDB 推荐对上号。
     public func catalog(in parentID: String) async throws -> [EmbyItem] {
         let page: ItemsPage = try await transport.get("\(user)/Items", [
             "ParentId": parentID, "Recursive": "true", "IncludeItemTypes": "Movie,Series",
-            "Fields": "ProviderIds,ProductionYear", "EnableImages": "false", "EnableUserData": "true",
+            "Fields": "ProviderIds,ProductionYear,UserDataLastPlayedDate", "EnableImages": "false", "EnableUserData": "true",
             "Limit": "20000",
         ])
-        return page.items
+        return applyingDiscProgress(to: page.items)
     }
 
     public func search(_ term: String, limit: Int = 40) async throws -> [EmbyItem] {
@@ -202,11 +219,14 @@ public struct EmbyClient: Sendable {
             "SearchTerm": term, "Recursive": "true", "IncludeItemTypes": "Movie,Series",
             "Limit": "\(limit)", "Fields": Self.listFields, "EnableUserData": "true", "ImageTypeLimit": "1",
         ])
-        return page.items
+        return applyingDiscProgress(to: page.items)
     }
 
     public func item(_ id: String) async throws -> EmbyItem {
-        try await transport.get("\(user)/Items/\(id)", ["Fields": "MediaSources,MediaStreams,Overview,Genres,ProviderIds"])
+        let item: EmbyItem = try await transport.get("\(user)/Items/\(id)", [
+            "Fields": "MediaSources,MediaStreams,Overview,Genres,ProviderIds,RunTimeTicks,UserDataLastPlayedDate",
+        ])
+        return discProgress[id]?.applying(to: item) ?? item
     }
 
     public func seasons(of seriesID: String) async throws -> [EmbyItem] {
@@ -218,10 +238,10 @@ public struct EmbyClient: Sendable {
 
     public func episodes(of seriesID: String, season seasonID: String?) async throws -> [EmbyItem] {
         let page: ItemsPage = try await transport.get("Shows/\(seriesID)/Episodes", [
-            "UserId": account.userID, "SeasonId": seasonID, "Fields": "Overview,PrimaryImageAspectRatio,RunTimeTicks",
+            "UserId": account.userID, "SeasonId": seasonID, "Fields": "Overview,PrimaryImageAspectRatio,RunTimeTicks,UserDataLastPlayedDate",
             "EnableUserData": "true", "ImageTypeLimit": "1", "EnableImageTypes": "Primary,Thumb",
         ])
-        return page.items
+        return applyingDiscProgress(to: page.items)
     }
 
     public func setPlayed(_ played: Bool, itemID: String) async throws {
@@ -230,6 +250,7 @@ public struct EmbyClient: Sendable {
         } else {
             try await transport.delete("\(user)/PlayedItems/\(itemID)")
         }
+        clearDiscProgress(itemID)
     }
 
     // MARK: 图片
@@ -367,6 +388,7 @@ public struct EmbyClient: Sendable {
 
     public func reportPlaybackStopped(_ report: PlaybackReport) async throws {
         try await transport.postIgnoringResult("Sessions/Playing/Stopped", body: report)
+        try await repairDiscProgressIfNeeded(report)
     }
 
     /// 停止服务器端的转码进程，切换或关闭播放时调用，避免服务器空转。

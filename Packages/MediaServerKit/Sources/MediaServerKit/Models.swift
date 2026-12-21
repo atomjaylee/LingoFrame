@@ -17,6 +17,10 @@ public struct ServerInfo: Hashable, Codable, Sendable {
 }
 
 public struct UserItemData: Hashable, Codable, Sendable {
+    public var rating: Double?
+    public var playCount: Int?
+    public var key: String?
+    public var itemId: String?
     public var lastPlayedDate: String?
     public var playbackPositionTicks: Int64?
     public var playedPercentage: Double?
@@ -231,6 +235,8 @@ public struct ResolvedStream: Sendable {
     public var method: PlayMethod
     public var mediaSource: MediaSourceInfo
     public var playSessionID: String?
+
+    public var isDisc: Bool { url.pathExtension.lowercased() == "iso" }
 }
 
 /// 播放状态上报。字段名按 Emby 要求编码成 PascalCase。
@@ -239,6 +245,7 @@ public struct PlaybackReport: Codable, Sendable {
     public var mediaSourceId: String?
     public var playSessionId: String?
     public var positionTicks: Int64
+    public var runTimeTicks: Int64?
     public var isPaused: Bool
     public var isMuted: Bool
     public var canSeek: Bool
@@ -251,11 +258,14 @@ public struct PlaybackReport: Codable, Sendable {
     public init(itemId: String, mediaSourceId: String?, playSessionId: String?, positionSeconds: Double,
                 isPaused: Bool, isMuted: Bool = false, canSeek: Bool = true, playMethod: PlayMethod,
                 playbackRate: Double? = nil, eventName: String? = nil,
-                audioStreamIndex: Int? = nil, subtitleStreamIndex: Int? = nil) {
+                audioStreamIndex: Int? = nil, subtitleStreamIndex: Int? = nil, durationSeconds: Double? = nil) {
         self.itemId = itemId
         self.mediaSourceId = mediaSourceId
         self.playSessionId = playSessionId
         self.positionTicks = Ticks.from(seconds: positionSeconds)
+        if let durationSeconds, durationSeconds > 0, durationSeconds < Ticks.seconds(.max) {
+            self.runTimeTicks = Ticks.from(seconds: durationSeconds)
+        }
         self.isPaused = isPaused
         self.isMuted = isMuted
         self.canSeek = canSeek

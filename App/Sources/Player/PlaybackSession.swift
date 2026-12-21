@@ -293,7 +293,13 @@ final class PlaybackSession {
         }
     }
 
-    private var durationHint: Double? { item?.runTimeTicks.map { Double($0) / 10_000_000 } }
+    private var durationHint: Double? {
+        if let stream, stream.isDisc, let ticks = stream.mediaSource.runTimeTicks, ticks > 0 {
+            return Ticks.seconds(ticks)
+        }
+        guard let ticks = item?.runTimeTicks, ticks > 0 else { return nil }
+        return Ticks.seconds(ticks)
+    }
 
     private func beginLoad() -> UInt64 {
         loadGeneration &+= 1
@@ -318,15 +324,16 @@ final class PlaybackSession {
         reporter?.cancel()
         reporter = nil
         guard reportedStart else { return }
-        let stopped = makeReport(.stopped)
+        let stopped = makeReport(.stopped, ended: true)
         reportedStart = false
         if let stopped { Task { await transmit(stopped, as: .stopped) } }
     }
 
     private func finishCurrent() {
+        let startedDisc = reporter != nil && stream?.isDisc == true && (engine.state == .playing || engine.state == .paused)
         reporter?.cancel()
         reporter = nil
-        let stopped = reportedStart ? makeReport(.stopped) : nil
+        let stopped = reportedStart || startedDisc ? makeReport(.stopped, ended: engine.state == .ended) : nil
         reportedStart = false
         engine.stop()
         item = nil
@@ -885,6 +892,7 @@ final class PlaybackSession {
 
     /// 等到真正开始播放才上报「开始」，之后每 10 秒上报一次进度（Emby 服务器自己会按秒累加，不需要更频繁）。
     private func startReporting(generation: UInt64) {
+        guard generation == loadGeneration else { return }
         reporter?.cancel()
         reportedStart = false
         guard client != nil else { return }
@@ -893,9 +901,8 @@ final class PlaybackSession {
                 guard let self else { return }
                 guard self.loadGeneration == generation else { return }
                 if self.engine.state == .playing {
-                    await self.send(.start, generation: generation)
-                    guard !Task.isCancelled, self.loadGeneration == generation else { return }
                     self.reportedStart = true
+                    await self.send(.start, generation: generation)
                     break
                 }
                 if case .failed = self.engine.state { return }
@@ -915,7 +922,7 @@ final class PlaybackSession {
         await transmit(report, as: kind)
     }
 
-    private func makeReport(_ kind: Report) -> PlaybackReport? {
+    private func makeReport(_ kind: Report, ended: Bool = false) -> PlaybackReport? {
         guard let item, let stream else { return nil }
         var paused = engine.state != .playing
         var event: String?
@@ -923,14 +930,18 @@ final class PlaybackSession {
             event = e
             if let p { paused = p }
         }
-        return PlaybackReport(
+        let duration = engine.duration.isFinite && engine.duration > 0 ? engine.duration : durationHint
+        let report = PlaybackReport(
             itemId: item.id, mediaSourceId: stream.mediaSource.id, playSessionId: stream.playSessionID,
             positionSeconds: engine.absoluteTime,
             isPaused: paused, isMuted: engine.isMuted, playMethod: stream.method, playbackRate: engine.rate,
-            eventName: event)
+            eventName: event, durationSeconds: stream.isDisc ? duration : nil)
+        if case .start = kind { return report }
+        client?.saveDiscProgress(report, stream: stream, ended: ended)
+        return report
     }
 
-    /// 停止上报送达后发出：Emby 已记下进度或已看状态，列表页可以重新读取「继续观看」。
+    /// 停止上报结束后刷新「继续观看」，离线时也能读到本机原盘进度。
     static let watchProgressDidChange = Notification.Name("PlaybackSession.watchProgressDidChange")
 
     private func transmit(_ report: PlaybackReport, as kind: Report) async {
@@ -940,8 +951,8 @@ final class PlaybackSession {
             case .start: try await client.reportPlaybackStart(report)
             case .progress: try await client.reportPlaybackProgress(report)
             case .stopped:
+                defer { NotificationCenter.default.post(name: Self.watchProgressDidChange, object: nil) }
                 try await client.reportPlaybackStopped(report)
-                NotificationCenter.default.post(name: Self.watchProgressDidChange, object: nil)
             }
         } catch {
             // 上报失败不影响播放，只记日志。
