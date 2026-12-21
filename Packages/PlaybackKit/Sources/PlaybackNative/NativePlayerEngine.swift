@@ -268,7 +268,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func skip(by seconds: Double) {
-        Task { await seek(to: currentTime + seconds) }
+        // 固定步长跳转不能吸附到前一个关键帧，否则连续快进会越跳越偏。
+        Task { await seek(to: currentTime + seconds, exact: true) }
     }
 
     public func selectAudio(_ id: Int) {

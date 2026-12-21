@@ -220,7 +220,7 @@ struct NativePlayerEngineTests {
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)))
-    func cachedProgressSeekUsesKeyframeWhileLearningSeekRemainsExact() async throws {
+    func cachedProgressSeekUsesKeyframeWhileLearningAndSkipRemainExact() async throws {
         let video = try makeTestMKV(duration: 12)
         defer { try? FileManager.default.removeItem(at: video) }
         let engine = try NativePlayerEngine()
@@ -237,5 +237,13 @@ struct NativePlayerEngineTests {
 
         await engine.seek(to: 7.3, exact: true)
         #expect(abs(engine.currentTime - 7.3) < 0.5)
+
+        engine.pause()
+        try await waitUntil { engine.state == .paused }
+        let target = engine.currentTime - 5
+        engine.skip(by: -5)
+        try await waitUntil { !engine.isSeeking && engine.currentTime < 5 }
+        #expect(abs(engine.currentTime - target) < 0.2)
+        #expect(engine.state == .paused)
     }
 }
