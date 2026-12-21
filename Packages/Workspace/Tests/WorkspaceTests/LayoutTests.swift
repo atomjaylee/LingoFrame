@@ -4,16 +4,43 @@ import Testing
 
 private let registered: Set<String> = [PanelIDs.mediaInfo, PanelIDs.episodes, PanelIDs.playbackDebug]
 
-@Test func videoWindowUsesNativeResolutionAndFitsTheScreen() {
-    #expect(VideoWindowSizing.contentSize(for: CGSize(width: 1_280, height: 720),
-                                          backingScale: 1, maximum: CGSize(width: 1_600, height: 900))
-        == CGSize(width: 1_280, height: 720))
-    #expect(VideoWindowSizing.contentSize(for: CGSize(width: 1_920, height: 1_080),
-                                          backingScale: 2, maximum: CGSize(width: 1_600, height: 900))
-        == CGSize(width: 960, height: 540))
-    #expect(VideoWindowSizing.contentSize(for: CGSize(width: 3_840, height: 2_160),
-                                          backingScale: 2, maximum: CGSize(width: 1_600, height: 900))
-        == CGSize(width: 1_600, height: 900))
+private let desktop = CGRect(x: 65, y: 0, width: 1855, height: 1055)
+private let uhd = CGSize(width: 3840, height: 2160)
+
+@Test func playerWidthDoesNotDependOnResolution() {
+    for width in [1280.0, 1920, 3840] {
+        let video = CGSize(width: width, height: width * 9 / 16)
+        let frame = VideoWindowSizing.frame(for: video, in: desktop)
+        #expect(frame.size == CGSize(width: 1206, height: 678))
+        #expect(abs(frame.midX - desktop.midX) <= 0.5)
+    }
+    #expect(VideoWindowSizing.frame(for: CGSize(width: 1920, height: 804), in: desktop).size
+            == CGSize(width: 1206, height: 505))
+}
+
+@Test func playerRemembersManualWidthAndFitsSmallerDisplays() {
+    #expect(VideoWindowSizing.frame(for: uhd, in: desktop, preferredWidth: 992).size == CGSize(width: 992, height: 558))
+    let small = CGRect(x: -1280, y: 25, width: 1280, height: 695)
+    let frame = VideoWindowSizing.frame(for: uhd, in: small, preferredWidth: 2000, previous: desktop)
+    #expect(small.contains(frame))
+    #expect(abs(frame.width / frame.height - 16 / 9) < 0.01)
+    #expect(VideoWindowSizing.frame(for: .zero, in: desktop) == .zero)
+    #expect(VideoWindowSizing.frame(for: uhd, in: .zero) == .zero)
+    let portrait = VideoWindowSizing.frame(for: CGSize(width: 1080, height: 1920), in: desktop)
+    #expect(desktop.contains(portrait))
+    #expect(portrait.width == 720)
+}
+
+@Test func studyPanelHasRoomBesidePlayerWithoutChangingDefaultWidth() {
+    let original = VideoWindowSizing.frame(for: uhd, in: desktop)
+    let frame = VideoWindowSizing.frame(for: uhd, in: desktop, previous: original, panelWidth: 340)
+    #expect(frame.width == original.width)
+    #expect(frame.maxX + 348 <= desktop.maxX)
+    for visible in [desktop, CGRect(x: -1280, y: 25, width: 1280, height: 700)] {
+        let limited = VideoWindowSizing.frame(for: uhd, in: visible, preferredWidth: 1550, panelWidth: 340)
+        #expect(visible.contains(limited))
+        #expect(limited.maxX + 348 <= visible.maxX)
+    }
 }
 
 @Test func showMoveHideKeepsPanelsInOnePlace() {

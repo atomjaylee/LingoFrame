@@ -9,15 +9,20 @@ import Workspace
 final class PlayerWindowController: NSObject, NSWindowDelegate {
     static let shared = PlayerWindowController()
     private(set) var window: NSWindow?
-    private var frameAspectRatio: Double?
+    private let widthKey = "player.windowWidth"
+    private var preferredWidth: CGFloat { UserDefaults.standard.double(forKey: widthKey) }
+    private var videoSize = CGSize.zero
+    private weak var studyPanel: NSWindow?
+    private var frameBeforeStudy: CGRect?
+    private var widthBeforeResize: CGFloat?
     private weak var model: AppModel?
 
     func show(model: AppModel) {
         self.model = model
         if window == nil {
             let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            let size = NSSize(width: min(1440, screen.width), height: min(900, screen.height))
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+            let initial = VideoWindowSizing.frame(for: CGSize(width: 16, height: 9), in: screen, preferredWidth: preferredWidth)
+            let window = NSWindow(contentRect: initial,
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
             window.backgroundColor = .black
@@ -28,13 +33,13 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
             window.standardWindowButton(.miniaturizeButton)?.isHidden = true
             window.standardWindowButton(.zoomButton)?.isHidden = true
             window.isReleasedWhenClosed = false
-            window.minSize = NSSize(width: 720, height: 332)
+            window.minSize = VideoWindowSizing.minimum
             window.collectionBehavior.insert(.fullScreenPrimary)
             window.delegate = self
-            window.center()
             self.window = window
         }
         if window?.contentViewController == nil {
+            layout()
             window?.contentViewController = NSHostingController(
                 rootView: AnyView(PlayerWindowHost().ignoresSafeArea().appEnvironment(model))
             )
@@ -43,8 +48,65 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func setAspectRatio(_ size: CGSize) {
-        frameAspectRatio = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+    func fitVideo(_ size: CGSize) {
+        guard size.width > 0, size.height > 0, size != videoSize else { return }
+        videoSize = size
+        layout()
+    }
+
+    func resetWidth() {
+        UserDefaults.standard.removeObject(forKey: widthKey)
+        layout()
+    }
+
+    func attachStudyPanel(_ panel: NSWindow) {
+        guard studyPanel !== panel else { return }
+        frameBeforeStudy = window?.frame
+        studyPanel = panel
+        layout()
+    }
+
+    func detachStudyPanel(_ panel: NSWindow) {
+        guard studyPanel === panel else { return }
+        studyPanel = nil
+        layout(previous: frameBeforeStudy)
+        frameBeforeStudy = nil
+    }
+
+    private func layout(previous: CGRect? = nil) {
+        guard let window, !window.styleMask.contains(.fullScreen), !window.inLiveResize,
+              let screen = window.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let video = videoSize == .zero ? CGSize(width: 16, height: 9) : videoSize
+        let frame = VideoWindowSizing.frame(for: video, in: visible, preferredWidth: preferredWidth,
+                                            previous: previous ?? window.frame, panelWidth: studyPanel?.frame.width ?? 0)
+        if frame != .zero, frame != window.frame { window.setFrame(frame, display: true) }
+        if let panel = studyPanel {
+            let x = min(frame.maxX + VideoWindowSizing.panelGap, visible.maxX - panel.frame.width)
+            let y = max(visible.minY, min(frame.maxY, visible.maxY) - panel.frame.height)
+            panel.setFrameOrigin(NSPoint(x: max(visible.minX, x), y: y))
+        }
+    }
+
+    // 只记录用户拖动的宽度，自动适配、面板让位和全屏切换都不覆盖偏好。
+    func windowWillStartLiveResize(_ notification: Notification) {
+        widthBeforeResize = window?.frame.width
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        defer { widthBeforeResize = nil }
+        guard let window, let widthBeforeResize, abs(window.frame.width - widthBeforeResize) > 1,
+              !window.styleMask.contains(.fullScreen) else { return }
+        if videoSize.width > 0, let screen = window.screen,
+           window.minSize.width * videoSize.height / videoSize.width > screen.visibleFrame.height { return }
+        UserDefaults.standard.set(window.frame.width, forKey: widthKey)
+        frameBeforeStudy = nil
+        layout()
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) { layout() }
+    func windowDidChangeScreen(_ notification: Notification) {
+        if window?.screen != nil { layout() }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -53,11 +115,18 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
         model?.activeSession?.close()
         model?.activeSession = nil
         closing.contentViewController = nil
-        frameAspectRatio = nil
+        studyPanel = nil
+        frameBeforeStudy = nil
+        widthBeforeResize = nil
+        videoSize = .zero
     }
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        guard let ratio = frameAspectRatio, ratio > 0, !sender.styleMask.contains(.fullScreen) else { return frameSize }
+        guard videoSize != .zero, !sender.styleMask.contains(.fullScreen) else { return frameSize }
+        let ratio = videoSize.width / videoSize.height
+        if let screen = sender.screen, sender.minSize.width / ratio > screen.visibleFrame.height {
+            return frameSize
+        }
         let current = sender.frame.size
         if abs(frameSize.width - current.width) >= abs(frameSize.height - current.height) {
             return NSSize(width: frameSize.width, height: frameSize.width / ratio)
@@ -86,7 +155,7 @@ struct PlayerWindow: View {
             Color.black
             if let session { PlayerScreen(session: session) }
         }
-        .frame(minWidth: 720, minHeight: 332)
+        .frame(minWidth: VideoWindowSizing.minimum.width, minHeight: VideoWindowSizing.minimum.height)
         .task(id: requestRevision) {
             guard !Task.isCancelled, let request else { return }
             let serverID = request.serverID
@@ -140,7 +209,6 @@ private struct PlayerScreen: View {
     @State private var mouseInside = false
     @State private var overControls = false
     @State private var menuTracking = false
-    @State private var fittedVideoSize: CGSize = .zero
     @State private var showsEpisodes = false
 
     var body: some View {
@@ -195,31 +263,9 @@ private struct PlayerScreen: View {
             if state == .ended { session.handleEnded() }
             poke()
         }
-        .onChange(of: session.engine.presentationSize) { _, size in fitWindow(to: size) }
-        .onChange(of: window) { _, _ in fitWindow(to: session.engine.presentationSize) }
-    }
-
-    /// 首帧按视频实际分辨率设置窗口；超出屏幕时等比例缩小，之后用户拖动只锁定比例。
-    private func fitWindow(to size: CGSize) {
-        guard let window, size.width > 0, size.height > 0, !window.styleMask.contains(.fullScreen) else { return }
-        PlayerWindowController.shared.setAspectRatio(size)
-        guard size != fittedVideoSize else { return }
-        fittedVideoSize = size
-        let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? window.frame
-        let maximum = CGSize(width: max(720, visible.width - 80), height: max(332, visible.height - 80))
-        let contentSize = VideoWindowSizing.contentSize(for: size,
-                                                        backingScale: window.backingScaleFactor,
-                                                        maximum: maximum)
-        guard contentSize != .zero else { return }
-        let frameSize = window.frameRect(forContentRect: CGRect(origin: .zero, size: contentSize)).size
-        var frame = window.frame
-        guard abs(frameSize.height - frame.height) > 1 || abs(frameSize.width - frame.width) > 1 else { return }
-        frame.origin.x += (frame.width - frameSize.width) / 2
-        frame.origin.y += frame.height - frameSize.height
-        frame.size = frameSize
-        frame.origin.x = min(max(frame.origin.x, visible.minX), max(visible.minX, visible.maxX - frame.width))
-        frame.origin.y = min(max(frame.origin.y, visible.minY), max(visible.minY, visible.maxY - frame.height))
-        window.setFrame(frame, display: true)
+        .onChange(of: session.engine.presentationSize, initial: true) { _, size in
+            PlayerWindowController.shared.fitVideo(size)
+        }
     }
 
     private var stage: some View {
@@ -239,6 +285,9 @@ private struct PlayerScreen: View {
                         _ = PlayerCommands.perform(command, session: session, study: model.study, window: window)
                     }
                 })
+                .contextMenu {
+                    Button("恢复默认窗口大小") { PlayerWindowController.shared.resetWidth() }
+                }
             BitmapSubtitleOverlay(engine: session.engine)
                 .allowsHitTesting(false)
             StatusOverlay(session: session)

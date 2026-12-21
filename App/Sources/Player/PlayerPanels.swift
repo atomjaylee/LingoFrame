@@ -45,7 +45,10 @@ private struct TranscriptFloatingPanel: View {
         }
         .onDisappear { keyMonitor.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            if let panelWindow, note.object as? NSWindow === panelWindow { session?.setLearningPanelVisible(false) }
+            if let panelWindow, note.object as? NSWindow === panelWindow {
+                PlayerWindowController.shared.detachStudyPanel(panelWindow)
+                session?.setLearningPanelVisible(false)
+            }
         }
     }
 
@@ -76,12 +79,7 @@ private struct TranscriptFloatingPanel: View {
                                           window: command == PlayerCommands.closeWindow ? panel : player)
         }
         panel.setContentSize(NSSize(width: 340, height: min(720, visible.height)))
-        let gap: Double = 8
-        let panelY = min(player.frame.maxY - panel.frame.height, visible.maxY - panel.frame.height)
-        let rightX = player.frame.maxX + gap
-        let leftX = player.frame.minX - gap - panel.frame.width
-        let panelX = rightX + panel.frame.width <= visible.maxX ? rightX : max(visible.minX, leftX)
-        panel.setFrameOrigin(CGPoint(x: panelX, y: max(visible.minY, panelY)))
+        PlayerWindowController.shared.attachStudyPanel(panel)
     }
 }
 
