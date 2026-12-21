@@ -127,6 +127,7 @@ final class AppModel {
 
     @ObservationIgnored private let accountStore: AccountStore
     @ObservationIgnored private let tmdbSecret: any SecretStore
+    @ObservationIgnored private let defaultTMDBSecret: FileSecretStore
     static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
 
     init() {
@@ -157,6 +158,7 @@ final class AppModel {
             tmdbSecret = KeychainSecretStore(service: "app.elenglish.mac", account: "tmdb.token")
         }
 
+        defaultTMDBSecret = FileSecretStore(url: support.appendingPathComponent("tmdb-default.txt"))
         tmdbConfig = defaults.data(forKey: "tmdb.config").flatMap { try? JSONDecoder().decode(TMDBConfig.self, from: $0) } ?? .default
         servers = accountStore.load().map { ServerConnection(account: $0, identity: identity, libraryStore: libraryStore) }
         rebuildTMDB()
@@ -301,25 +303,36 @@ final class AppModel {
 
     // MARK: TMDB
 
+    private var useCustomTMDBToken = UserDefaults.standard.bool(forKey: "tmdb.useCustomToken") {
+        didSet { UserDefaults.standard.set(useCustomTMDBToken, forKey: "tmdb.useCustomToken") }
+    }
+
+    // 有本机默认密钥时，启动无需先解锁旧密钥。自定义代理只能使用手动配置的密钥。
+    private var defaultTMDBToken: String? {
+        guard !useCustomTMDBToken, tmdbConfig.apiBase == TMDBConfig.default.apiBase,
+              let data = defaultTMDBSecret.read(),
+              let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else { return nil }
+        return token
+    }
+
     var tmdbToken: String {
         get {
-            if let saved = tmdbSecret.read().flatMap({ String(data: $0, encoding: .utf8) })?
-                .trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty {
-                return saved
-            }
-            return ""
+            if let defaultTMDBToken { return defaultTMDBToken }
+            return tmdbSecret.read().flatMap { String(data: $0, encoding: .utf8) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
         set {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { tmdbSecret.delete() } else { try? tmdbSecret.write(Data(trimmed.utf8)) }
+            useCustomTMDBToken = !trimmed.isEmpty
             rebuildTMDB()
         }
     }
 
-    /// 是否已经填写 TMDB 密钥。
+    /// 是否正在使用手动保存的密钥。
     var hasCustomTMDBToken: Bool {
-        tmdbSecret.read().flatMap { String(data: $0, encoding: .utf8) }?
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        defaultTMDBToken == nil && !tmdbToken.isEmpty
     }
 
     private func rebuildTMDB() {
