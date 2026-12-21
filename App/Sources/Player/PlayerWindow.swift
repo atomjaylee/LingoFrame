@@ -885,43 +885,74 @@ private struct Scrubber: View {
     let engine: NativePlayerEngine
     @Binding var isScrubbing: Bool
     @State private var dragValue: Double = 0
+    @State private var hoverPosition: CGFloat?
+    @State private var seekTask: Task<Void, Never>?
     @Environment(\.theme) private var theme
 
     var body: some View {
         GeometryReader { geo in
             let duration = max(engine.duration, 1)
+            let width = max(1, geo.size.width)
             let played = min(max((isScrubbing ? dragValue : engine.currentTime) / duration, 0), 1)
+            let trackHeight: CGFloat = hoverPosition != nil || isScrubbing ? 6 : 4
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.18)).frame(height: 4)
+                Capsule().fill(.white.opacity(0.18)).frame(height: trackHeight)
                 ForEach(engine.bufferedRanges, id: \.self) { range in
                     let start = min(max(range.lowerBound / duration, 0), 1)
                     let end = min(max(range.upperBound / duration, start), 1)
                     Capsule().fill(.white.opacity(0.4))
-                        .frame(width: geo.size.width * (end - start), height: 4)
+                        .frame(width: geo.size.width * (end - start), height: trackHeight)
                         .offset(x: geo.size.width * start)
                 }
                 if played > 0 {
                     Capsule().fill(theme.colors.accentAmber.color)
-                        .frame(width: max(4, geo.size.width * played), height: 4)
+                        .frame(width: max(trackHeight, geo.size.width * played), height: trackHeight)
                 }
                 Circle().fill(.white).frame(width: 16, height: 16).shadow(color: .black.opacity(0.4), radius: 1.5, y: 1)
                     .offset(x: geo.size.width * played - 8)
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
+            .overlay(alignment: .leading) {
+                if let position = isScrubbing ? played : hoverPosition {
+                    Text(TimeFormat.clock(position * duration))
+                        .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                        .frame(width: 78, height: 26)
+                        .background(.black.opacity(0.8), in: Capsule())
+                        .offset(x: max(0, min(geo.size.width - 78, position * geo.size.width - 39)), y: -27)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onContinuousHover { phase in
+                if case .active(let point) = phase {
+                    hoverPosition = min(max(point.x / width, 0), 1)
+                } else {
+                    hoverPosition = nil
+                }
+            }
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { g in
+                    seekTask?.cancel()
+                    seekTask = nil
                     isScrubbing = true
-                    dragValue = min(max(g.location.x / geo.size.width, 0), 1) * duration
+                    dragValue = min(max(g.location.x / width, 0), 1) * duration
                 }
-                .onEnded { _ in
-                    Task {
-                        await engine.seek(to: dragValue)
+                .onEnded { gesture in
+                    let target = min(max(gesture.location.x / width, 0), 1) * duration
+                    dragValue = target
+                    // 点按保留缓存快跳；主动拖动按预览时间定位，避免松手后回退数秒。
+                    let dragged = abs(gesture.translation.width) >= 3
+                    seekTask = Task {
+                        guard !Task.isCancelled else { return }
+                        await engine.seek(to: target, exact: dragged)
+                        guard !Task.isCancelled else { return }
                         isScrubbing = false
+                        seekTask = nil
                     }
                 })
         }
         .frame(height: 18)
+        .onDisappear { seekTask?.cancel() }
         .disabled(engine.duration <= 0)
         .accessibilityElement()
         .accessibilityLabel("播放进度")
