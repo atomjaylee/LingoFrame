@@ -94,8 +94,11 @@ private struct SubtitleWord: View {
             .accessibilityAction(named: "加入生词本", save)
             .clickablePointer()
             .popover(isPresented: Binding(get: { isSelected }, set: { if !$0 { lookup = nil } })) {
-                LookupCard(lookup: identity, save: save) { lookup = nil }
-                    .environment(\.colorScheme, .dark)
+                LookupCard(lookup: identity, save: {
+                    save()
+                    lookup = nil
+                }) { lookup = nil }
+                .environment(\.colorScheme, .dark)
             }
     }
 }
@@ -163,7 +166,7 @@ struct LookupCard: View {
     let save: (() -> Void)?
     let close: () -> Void
     @State private var definition: String?
-    @State private var speaker = AVSpeechSynthesizer()
+    @State private var speaker: AVSpeechSynthesizer?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -173,7 +176,9 @@ struct LookupCard: View {
                 Button {
                     let utterance = AVSpeechUtterance(string: lookup.word)
                     utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
-                    speaker.speak(utterance)
+                    if speaker == nil { speaker = AVSpeechSynthesizer() }
+                    speaker?.stopSpeaking(at: .immediate)
+                    speaker?.speak(utterance)
                 } label: { Image(systemName: "speaker.wave.2.fill") }
                     .buttonStyle(RexIconButtonStyle(diameter: 36))
                     .accessibilityLabel("朗读")
@@ -181,29 +186,24 @@ struct LookupCard: View {
                     .buttonStyle(RexIconButtonStyle(diameter: 36))
                     .accessibilityLabel("关闭词典")
             }
-            Group {
-                if let definition {
-                    Text(definition).font(.system(size: 14)).lineLimit(8).textSelection(.enabled)
-                } else {
-                    Text("系统词典里没有找到这个词").font(.system(size: 14)).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(definition ?? "正在查词…")
+                .font(.system(size: 14)).lineLimit(8).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text(lookup.sentence)
                 .font(.system(size: 13))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            HStack {
-                if let save {
+            if let save {
+                HStack {
                     let saved = model.study.hasWord(lookup.word)
                     Button(saved ? "已加入生词本" : "加入生词本", action: save)
                         .buttonStyle(RexChipStyle(isSelected: true))
                         .disabled(saved)
+                    Spacer()
+                    Button("返回字幕", action: close).buttonStyle(RexChipStyle(isSelected: false))
                 }
-                Spacer()
-                Button(save == nil ? "关闭" : "继续播放", action: close).buttonStyle(RexChipStyle(isSelected: true))
             }
         }
         .padding(16)
@@ -212,11 +212,17 @@ struct LookupCard: View {
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 1))
         .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
         .onTapGesture {}
-        .task(id: lookup.word) { definition = Self.systemDefinition(lookup.word) }
+        .onDisappear { speaker?.stopSpeaking(at: .immediate) }
+        .task(id: lookup.word) {
+            definition = nil
+            let result = await Self.systemDefinition(lookup.word)
+            guard !Task.isCancelled else { return }
+            definition = result ?? "系统词典里没有找到这个词"
+        }
     }
 
     /// macOS 自带词典的释义（用户在「词典」App 里启用的那些，比如英汉词典）。
-    static func systemDefinition(_ word: String) -> String? {
+    @concurrent private static func systemDefinition(_ word: String) async -> String? {
         guard !word.isEmpty else { return nil }
         let range = CFRange(location: 0, length: (word as NSString).length)
         guard let text = DCSCopyTextDefinition(nil, word as CFString, range)?.takeRetainedValue() as String? else { return nil }
@@ -517,8 +523,9 @@ private struct TranscriptList: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(session.primaryCues.enumerated()), id: \.offset) { i, cue in
-                                row(i, cue).id(i)
+                            let cues = session.primaryCues
+                            ForEach(cues.indices, id: \.self) { i in
+                                row(i, cues[i]).id(i)
                             }
                         }
                         .padding(.horizontal, 6)
@@ -541,8 +548,9 @@ private struct TranscriptList: View {
 
     private func saveWord(_ word: String, cue: SubtitleCue) {
         guard !word.isEmpty, let source = session.studySource else { return }
+        guard !model.study.hasWord(word) else { session.flash("生词本已有这个词"); return }
         model.study.saveWord(word, source: source, cue: cue, translation: session.translation(for: cue))
-        session.flash("已加入生词本")
+        session.flash(model.study.errorMessage ?? "已加入生词本")
     }
 
     /// 一行：时间 + 英文，双语时译文排在英文下面；行高随内容，整句都显示。

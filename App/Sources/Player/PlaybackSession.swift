@@ -165,7 +165,17 @@ final class PlaybackSession {
                 guard generation == loadGeneration else { return }
                 errorMessage = error.localizedDescription
             }
-        case .study(_, let id, let position):
+        case .study(let server, let id, let position):
+            // 同一部片内复习只需定位，避免重建播放、字幕和上报会话。
+            if serverID == server, item?.id == id, engine.state.isActive {
+                if subtitleMode == .off { subtitleMode = .bilingual }
+                if let position {
+                    jump(to: position, line: primaryCues.index(at: MediaTime(seconds: position)))
+                } else if engine.state == .paused {
+                    togglePlay()
+                }
+                return
+            }
             await play(itemID: id, resume: true, studyPosition: position)
         case .emby(_, let id, let resume):
             if let prepared, prepared.item.id == id {
@@ -730,14 +740,19 @@ final class PlaybackSession {
 
     func jump(toLine index: Int) {
         guard primaryCues.indices.contains(index) else { return }
+        jump(to: primaryCues[index].range.start.seconds, line: index)
+    }
+
+    private func jump(to position: Double, line: Int?) {
         jumpGeneration &+= 1
         let generation = jumpGeneration
-        currentLine = index
-        activeLine = index
+        currentLine = line
+        activeLine = line
         loopPass = 1
         pausedAfterLine = nil
         Task {
-            await engine.seek(to: primaryCues[index].range.start.seconds, exact: true)
+            guard generation == jumpGeneration else { return }
+            await engine.seek(to: position, exact: true)
             guard generation == jumpGeneration else { return }
             if engine.state != .playing { engine.play() }
         }
