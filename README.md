@@ -41,6 +41,8 @@ Java 交互菜单（BD-J）使用随应用附带的精简 Java 17，无需另外
 
 ## 自动打包与版本
 
+本地打包可运行 `bash Tools/package-macos.sh build/DerivedData/Build/Products/Release/Pixon.app build/Pixon.dmg`。使用未签名的通用 Release 构建。脚本仅在临时副本中移除主程序调试符号和局部符号，核对双架构导出符号后生成并校验压缩镜像。排查崩溃时请保留原构建和对应的 dSYM。
+
 推送 `master`、推送 `v*` 标签或手动运行 `Build unsigned Pixon app`，会构建 macOS 通用安装包并发布为正式 [GitHub Release](https://github.com/atomjaylee/LingoFrame/releases)，最新一次显示在仓库主页的 Latest 位置。
 
 - 普通构建：以 `project.yml` 的 `CFBundleShortVersionString` 为基础，补丁号加上本工作流的 `GITHUB_RUN_NUMBER`。例如基础版本 `0.1.0` 的第 12 次运行得到 `0.1.12`。

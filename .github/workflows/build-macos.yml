@@ -88,23 +88,7 @@ jobs:
           lipo -info "$APP_PATH/Contents/MacOS/Pixon"
 
       - name: Create DMG
-        run: |
-          set -euo pipefail
-
-          APP_PATH="build/DerivedData/Build/Products/Release/Pixon.app"
-          STAGING_DIR="build/dmg-staging"
-          OUTPUT_PATH="build/$DMG_NAME"
-
-          mkdir -p "$STAGING_DIR"
-          ditto "$APP_PATH" "$STAGING_DIR/Pixon.app"
-          ln -s /Applications "$STAGING_DIR/Applications"
-          hdiutil create \
-            -volname Pixon \
-            -srcfolder "$STAGING_DIR" \
-            -format UDZO \
-            -ov \
-            "$OUTPUT_PATH"
-          hdiutil verify "$OUTPUT_PATH"
+        run: bash Tools/package-macos.sh build/DerivedData/Build/Products/Release/Pixon.app "build/$DMG_NAME"
 
       - name: Upload DMG
         uses: actions/upload-artifact@v7
