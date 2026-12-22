@@ -30,6 +30,7 @@ private struct OpenLocalVideoButton: View {
         Button("打开本地视频…") {
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie]
+            if let iso = UTType(filenameExtension: "iso") { panel.allowedContentTypes.append(iso) }
             panel.allowsMultipleSelection = false
             if panel.runModal() == .OK, let url = panel.url {
                 model.showPlayer(.local(url), using: openWindow)

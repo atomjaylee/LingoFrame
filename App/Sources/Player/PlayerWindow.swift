@@ -216,8 +216,12 @@ private struct PlayerScreen: View {
                 || (session.engine.state == .loading && session.engine.presentationSize == .zero) {
                 Color.black
             }
-            stage
-            episodesDrawer
+            if let menu = session.discMenu {
+                DiscMenuScreen(menu: menu, window: window)
+            } else {
+                stage
+                episodesDrawer
+            }
         }
         .background(Color.black)
         .environment(session)
@@ -231,6 +235,21 @@ private struct PlayerScreen: View {
             // 标题栏跟播放画面一样用深色。
             window.appearance = NSAppearance(named: .darkAqua)
             keyMonitor.start(window: window) { chord in
+                if let menu = session.discMenu {
+                    switch chord {
+                    case KeyChord("escape"): menu.dismiss()
+                    case KeyChord("up"): menu.key(.up)
+                    case KeyChord("down"): menu.key(.down)
+                    case KeyChord("left"): menu.key(.left)
+                    case KeyChord("right"): menu.key(.right)
+                    case KeyChord("return"), KeyChord("space"): menu.key(.enter)
+                    case KeyChord("delete"): menu.topMenu()
+                    case KeyChord("m"): menu.key(.popup)
+                    case KeyChord("w", .command): window.performClose(nil)
+                    default: return false
+                    }
+                    return true
+                }
                 if chord == KeyChord("escape"), showsEpisodes {
                     showsEpisodes = false
                     return true
@@ -241,6 +260,10 @@ private struct PlayerScreen: View {
             }
         }
         .onDisappear { keyMonitor.stop() }
+        .onChange(of: session.discMenu != nil) { _, active in
+            showsEpisodes = false
+            if !active { poke() }
+        }
         .onChange(of: showsEpisodes) { _, _ in poke() }
         .onChange(of: session.item?.kind == .episode) { _, isEpisode in
             if !isEpisode { showsEpisodes = false }
@@ -417,6 +440,80 @@ private struct PlayerScreen: View {
             } else {
                 controlsVisible = false
             }
+        }
+    }
+}
+
+/// 原盘的按钮与背景共用画布，窗口黑边不参与鼠标命中。
+private struct DiscMenuScreen: View {
+    let menu: DiscMenuPlayer
+    let window: NSWindow?
+    @State private var showTools = true
+    @State private var dismissal: Task<Void, Never>?
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black
+            if let video = menu.video {
+                PlayerSurface(engine: video).id(ObjectIdentifier(video))
+            }
+            if let background = menu.background {
+                Image(decorative: background, scale: 1).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if let overlay = menu.overlay {
+                GeometryReader { proxy in
+                    Image(decorative: overlay, scale: 1).resizable()
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            if case .active(let point) = phase { pointAt(point, size: proxy.size, click: false) }
+                        }
+                        .onTapGesture { point in pointAt(point, size: proxy.size, click: true) }
+                }
+                .aspectRatio(CGFloat(overlay.width) / CGFloat(overlay.height), contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if menu.loading {
+                ProgressView("正在读取蓝光菜单").controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
+            }
+            HStack {
+                CloseButton(window: window)
+                Spacer()
+                Button { menu.topMenu() } label: { Label("主菜单", systemImage: "opticaldisc") }
+                    .help("返回原盘主菜单（删除键）")
+                Button { menu.key(.popup) } label: { Image(systemName: "list.bullet.rectangle") }
+                    .help("弹出菜单（M）").accessibilityLabel("弹出菜单")
+                Button { menu.dismiss() } label: { Label("返回正片", systemImage: "arrow.uturn.backward") }
+                    .help("退出原盘菜单（Esc）")
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 13, weight: .medium))
+            .padding(12)
+            .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
+            .opacity(showTools || menu.loading ? 1 : 0)
+            .allowsHitTesting(showTools || menu.loading)
+        }
+        .foregroundStyle(.white)
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            if case .active(let point) = phase { reveal(keep: point.y < 55) }
+        }
+        .onAppear { reveal(keep: false) }
+        .onDisappear { dismissal?.cancel() }
+    }
+
+    private func pointAt(_ point: CGPoint, size: CGSize, click: Bool) {
+        menu.pointer(x: point.x / size.width, y: point.y / size.height, click: click)
+    }
+
+    private func reveal(keep: Bool) {
+        showTools = true
+        dismissal?.cancel()
+        if keep { return }
+        dismissal = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            withAnimation(.easeOut(duration: 0.15)) { showTools = false }
         }
     }
 }
@@ -666,6 +763,10 @@ private struct ControlBar: View {
                     }
                     HStack(spacing: compact ? 2 : 8) {
                         Spacer()
+                        if session.hasDiscMenu {
+                            icon("opticaldisc", size: 18, label: "蓝光原盘菜单") { session.openDiscMenu() }
+                                .disabled(!engine.state.isActive)
+                        }
                         speedMenu(compact: compact)
                         if !compact { separator }
                         if !engine.audioOptions.isEmpty { audioTrackMenu }

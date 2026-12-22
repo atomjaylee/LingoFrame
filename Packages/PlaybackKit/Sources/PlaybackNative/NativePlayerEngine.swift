@@ -91,7 +91,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     public var volume: Float = 1 {
         didSet {
-            volume = min(max(volume, 0), 1)
+            if !(0...1).contains(volume) {
+                volume = volume > 1 ? 1 : 0
+                return
+            }
             if !isMuted { backend.volume = volume }
         }
     }

@@ -8,9 +8,12 @@ macOS 上的看剧学英语播放器：片源来自 Emby，底层播放对标 In
 
 ## 运行
 
-需要 Xcode 26 和 XcodeGen（`brew install xcodegen`）。Xcode 工程由 `project.yml` 生成，不纳入版本管理。
+需要 Xcode 26、JDK 17、XcodeGen、Meson、Ninja 和 Ant（`brew install xcodegen meson ninja ant`）。Xcode 工程由 `project.yml` 生成，不纳入版本管理。
 
 ```bash
+export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
+export PATH="$JAVA_HOME/bin:$PATH"
+Tools/DiscMenu/build.sh
 xcodegen generate
 ```
 
@@ -25,6 +28,12 @@ xcodebuild -project ELEnglish.xcodeproj -scheme ELEnglish -derivedDataPath build
 ```
 
 单个模块可以在它的目录里直接 `swift test`，例如 `Packages/LearningCore`。
+
+## 蓝光原盘菜单
+
+本地和 Emby 的蓝光 ISO 默认直接播放正片。点控制栏的光碟按钮进入碟片菜单，使用鼠标或方向键和回车操作。按 Esc 返回原播放位置，按删除键回到碟片主菜单，M 调出碟片提供的弹出菜单。
+
+普通图形菜单无需安装 Java。使用 Java 交互菜单（BD-J）时，需在 `/Library/Java/JavaVirtualMachines` 中安装与电脑架构匹配的 JDK 17。安装包只包含菜单组件。加密盘不支持，部分原盘没有可用菜单。修改 `Tools/DiscMenu/main.c` 后需重新运行 `Tools/DiscMenu/build.sh`。
 
 ## 自动打包与版本
 

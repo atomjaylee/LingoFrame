@@ -35,8 +35,12 @@ jobs:
           echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
           "$XCODE_APP/Contents/Developer/usr/bin/xcodebuild" -version
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Build native Blu-ray menu helper
+        run: |
+          brew install xcodegen meson ninja ant
+          export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          Tools/DiscMenu/build.sh
 
       - name: Generate Xcode project
         run: xcodegen generate
