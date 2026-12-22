@@ -643,6 +643,32 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         segmentGeneration &+= 1
     }
 
+    @ObservationIgnored private var menuLabels: [Int: String] = [:]
+    @ObservationIgnored private var readingMenuLabels = false
+
+    func readMenuLabels(_ image: CGImage) {
+        guard !readingMenuLabels, let title = backend.selectedDiscTitle,
+              !title.streams.contains(where: { $0.kind == .subtitle && menuLabels[$0.pid] != nil }),
+              let file = DiscMenuLabels.cacheFile(title) else { return }
+        readingMenuLabels = true
+        Task { [weak self] in
+            let labels = await Task.detached(priority: .utility) {
+                DiscMenuLabels.recognize(image, title: title, file: file)
+            }.value
+            guard let self else { return }
+            readingMenuLabels = false
+            guard backend.selectedDiscTitle == title, !labels.isEmpty else { return }
+            updateTrackNames(title, labels: labels)
+        }
+    }
+
+    private func updateTrackNames(_ title: TitleInfo?, labels: [Int: String]) {
+        menuLabels = labels
+        audioOptions = TrackNames.options(backend.audioTracks, kind: .audio, streams: title?.streams ?? [], labels: labels)
+        subtitleOptions = TrackNames.options(backend.subtitleTracks, kind: .subtitle, streams: title?.streams ?? [], labels: labels)
+        nativeSubtitleDescription = subtitleOptions.first { $0.id == selectedSubtitleID }?.title
+    }
+
     private func bindState() {
         backend.$state.sink { [weak self] value in
             guard let self else { return }
@@ -661,7 +687,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         backend.$discTitles.sink { [weak self] titles in
             self?.discTitles = titles.map { DiscTitleOption(id: $0.id, duration: $0.durationSeconds) }
         }.store(in: &cancellables)
-        backend.$selectedDiscTitle.sink { [weak self] in self?.selectedDiscTitleID = $0?.id }.store(in: &cancellables)
+        backend.$selectedDiscTitle.sink { [weak self] title in
+            self?.selectedDiscTitleID = title?.id
+            self?.updateTrackNames(title, labels: title.flatMap(DiscMenuLabels.cacheFile).map(DiscMenuLabels.read) ?? [:])
+        }.store(in: &cancellables)
         backend.$discChapters.sink { [weak self] chapters in
             self?.discChapters = chapters.map { DiscChapterOption(id: $0.id, start: $0.startSeconds) }
         }.store(in: &cancellables)
@@ -709,11 +738,13 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 videoDescription = codec.map { "\($0.uppercased()) \(width)×\(height)" }
             }.store(in: &cancellables)
         backend.$audioTracks.sink { [weak self] tracks in
-            self?.audioOptions = tracks.map { TrackOption(id: $0.id, title: $0.name, language: $0.language) }
+            guard let self else { return }
+            audioOptions = TrackNames.options(tracks, kind: .audio, streams: backend.selectedDiscTitle?.streams ?? [], labels: menuLabels)
         }.store(in: &cancellables)
         backend.$subtitleTracks.sink { [weak self] tracks in
             guard let self else { return }
-            subtitleOptions = tracks.map { TrackOption(id: $0.id, title: $0.name, language: $0.language) }
+            subtitleOptions = TrackNames.options(tracks, kind: .subtitle, streams: backend.selectedDiscTitle?.streams ?? [], labels: menuLabels)
+            nativeSubtitleDescription = subtitleOptions.first { $0.id == selectedSubtitleID }?.title
             if !subtitlesDisabled, selectedSubtitleID == nil, let automatic = tracks.first(where: \.isDefault) ?? tracks.first {
                 selectSubtitle(automatic.id)
             }

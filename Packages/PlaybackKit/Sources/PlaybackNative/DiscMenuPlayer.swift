@@ -90,11 +90,26 @@ public final class DiscMenuPlayer {
         armTimeout()
     }
 
-    public func key(_ key: Key) { transport?.send(5, key.rawValue) }
+    public func key(_ key: Key) {
+        transport?.send(5, key.rawValue)
+        if key == .enter { scheduleLabels() }
+    }
     public func topMenu() { transport?.send(6) }
     public func pointer(x: Double, y: Double, click: Bool) {
         guard let overlay, x >= 0, y >= 0, x < 1, y < 1 else { return }
         transport?.send(click ? 4 : 3, UInt32(x * Double(overlay.width)), UInt32(y * Double(overlay.height)))
+        if click { scheduleLabels() }
+    }
+
+    // 等菜单翻页动画结束再读一次，不在方向键移动或画面刷新时识别。
+    @ObservationIgnored private var labelTask: Task<Void, Never>?
+    private func scheduleLabels() {
+        labelTask?.cancel()
+        labelTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+            guard let self, let overlay else { return }
+            primary.readMenuLabels(overlay)
+        }
     }
 
     func handle(_ message: DiscMessage) {
@@ -278,7 +293,10 @@ public final class DiscMenuPlayer {
         return nil
     }
 
-    public func dismiss() { returnToFeature(play: wasPlaying) }
+    public func dismiss() {
+        if let overlay { primary.readMenuLabels(overlay) }
+        returnToFeature(play: wasPlaying)
+    }
 
     private func returnToFeature(play: Bool) {
         guard !returning else { return }
@@ -317,6 +335,7 @@ public final class DiscMenuPlayer {
     }
 
     public func stop() {
+        labelTask?.cancel()
         transport?.stop()
         transport = nil
         menuSource?.setMenuActive(false)
