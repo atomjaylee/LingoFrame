@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    name: Build DMG
+    name: Build Intel and Apple Silicon DMGs
     runs-on: macos-15
     timeout-minutes: 45
 
@@ -85,16 +85,28 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")" = "$APP_VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Contents/Info.plist")" = "$BUILD_VERSION"
           file "$APP_PATH/Contents/MacOS/Pixon"
-          lipo -info "$APP_PATH/Contents/MacOS/Pixon"
+          lipo "$APP_PATH/Contents/MacOS/Pixon" -verify_arch x86_64 arm64
 
-      - name: Create DMG
-        run: bash Tools/package-macos.sh build/DerivedData/Build/Products/Release/Pixon.app "build/$DMG_NAME"
+      - name: Create and verify both DMGs
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release/Pixon.app"
+          bash Tools/package-macos.sh "$APP_PATH" x86_64 "build/$DMG_INTEL"
+          bash Tools/package-macos.sh "$APP_PATH" arm64 "build/$DMG_APPLE_SILICON"
 
-      - name: Upload DMG
+      - name: Upload Intel DMG
         uses: actions/upload-artifact@v7
         with:
-          name: Pixon-${{ env.APP_VERSION }}-build-${{ env.BUILD_VERSION }}-unsigned
-          path: build/${{ env.DMG_NAME }}
+          name: ${{ env.DMG_INTEL }}
+          path: build/${{ env.DMG_INTEL }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Apple Silicon DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.DMG_APPLE_SILICON }}
+          path: build/${{ env.DMG_APPLE_SILICON }}
           if-no-files-found: error
           retention-days: 14
 
@@ -105,15 +117,16 @@ jobs:
         run: |
           set -euo pipefail
 
+          files=("build/$DMG_INTEL" "build/$DMG_APPLE_SILICON")
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "build/$DMG_NAME" --clobber
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           else
-            gh release create "$RELEASE_TAG" "build/$DMG_NAME" \
+            gh release create "$RELEASE_TAG" "${files[@]}" \
               --target "$GITHUB_SHA" \
               --title "Pixon $APP_VERSION" \
-              --notes "Download $DMG_NAME below. App version: $APP_VERSION; build: $BUILD_VERSION. Universal app for Apple Silicon and Intel; requires macOS 15 or later. This build has no Developer ID signature or Apple notarization. Source commit: $GITHUB_SHA."
+              --notes "Choose Apple-Silicon-arm64 for Macs with Apple chips or Intel-x86_64 for Intel Macs. Requires macOS 15 or later. These builds have no Developer ID signature or Apple notarization. Source commit: $GITHUB_SHA."
           fi
 
-          RELEASE_URL="$(gh release view "$RELEASE_TAG" --json url --jq .url)"
-          echo "### Pixon download" >> "$GITHUB_STEP_SUMMARY"
-          echo "[Download DMG from GitHub Releases]($RELEASE_URL)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Pixon downloads" >> "$GITHUB_STEP_SUMMARY"
+          echo "[Intel]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$DMG_INTEL)" >> "$GITHUB_STEP_SUMMARY"
+          echo "[Apple Silicon]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$DMG_APPLE_SILICON)" >> "$GITHUB_STEP_SUMMARY"

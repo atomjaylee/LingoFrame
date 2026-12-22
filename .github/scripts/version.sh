@@ -20,6 +20,7 @@ else
 fi
 
 BUILD_VERSION="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
-DMG_NAME="Pixon-${APP_VERSION}-build-${BUILD_VERSION}-universal-unsigned.dmg"
-printf 'APP_VERSION=%s\nBUILD_VERSION=%s\nRELEASE_TAG=%s\nDMG_NAME=%s\n' \
-  "$APP_VERSION" "$BUILD_VERSION" "$RELEASE_TAG" "$DMG_NAME"
+DMG_PREFIX="Pixon-${APP_VERSION}-build-${BUILD_VERSION}"
+printf 'APP_VERSION=%s\nBUILD_VERSION=%s\nRELEASE_TAG=%s\n' "$APP_VERSION" "$BUILD_VERSION" "$RELEASE_TAG"
+printf 'DMG_INTEL=%s-Intel-x86_64-unsigned.dmg\n' "$DMG_PREFIX"
+printf 'DMG_APPLE_SILICON=%s-Apple-Silicon-arm64-unsigned.dmg\n' "$DMG_PREFIX"

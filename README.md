@@ -41,13 +41,21 @@ Java 交互菜单（BD-J）使用随应用附带的精简 Java 17，无需另外
 
 ## 自动打包与版本
 
-本地打包可运行 `bash Tools/package-macos.sh build/DerivedData/Build/Products/Release/Pixon.app build/Pixon.dmg`。使用未签名的通用 Release 构建。脚本仅在临时副本中移除主程序调试符号和局部符号，核对双架构导出符号后生成并校验压缩镜像。排查崩溃时请保留原构建和对应的 dSYM。
+在「关于本机」中查看芯片。Apple M 系列选 `Apple-Silicon-arm64`，Intel 处理器选 `Intel-x86_64`。两种版本都要求 macOS 15 或更高版本。
 
-推送 `master`、推送 `v*` 标签或手动运行 `Build unsigned Pixon app`，会构建 macOS 通用安装包并发布为正式 [GitHub Release](https://github.com/atomjaylee/LingoFrame/releases)，最新一次显示在仓库主页的 Latest 位置。
+本地打包从同一份未签名的通用 Release 构建分别提取两种架构，在临时副本中保留对应的程序、解码库和蓝光菜单运行时。脚本会核对架构和导出符号并校验镜像。排查崩溃时请保留原构建和对应的 dSYM。
+
+```bash
+app=build/DerivedData/Build/Products/Release/Pixon.app
+bash Tools/package-macos.sh "$app" x86_64 build/Pixon-Intel-x86_64.dmg
+bash Tools/package-macos.sh "$app" arm64 build/Pixon-Apple-Silicon-arm64.dmg
+```
+
+推送 `master`、推送 `v*` 标签或手动运行 `Build unsigned Pixon app`，会生成两个独立的安装包，并发布到同一个 [GitHub Release](https://github.com/atomjaylee/LingoFrame/releases)。
 
 - 普通构建：以 `project.yml` 的 `CFBundleShortVersionString` 为基础，补丁号加上本工作流的 `GITHUB_RUN_NUMBER`。例如基础版本 `0.1.0` 的第 12 次运行得到 `0.1.12`。
 - 构建号：`运行序号.重试次数`，例如 `12.1`；重跑同一次任务时应用版本不变，构建号成为 `12.2`，新的 DMG 追加到同一个 Release。
-- Release 标签：例如 `v0.1.12`；DMG 文件名包含应用版本、构建号和 `universal-unsigned`。
+- Release 标签例如 `v0.1.12`。DMG 文件名包含应用版本、构建号和 `Intel-x86_64-unsigned` 或 `Apple-Silicon-arm64-unsigned`。
 - 版本标签构建：必须使用 `v主版本.次版本.补丁版本`（例如 `v0.2.0`），应用直接采用标签版本。
 - 所有构建都没有 Developer ID 签名和 Apple 公证。
 - 失败运行也占用序号，版本允许跳号。自动计算只修改 CI 中生成的 Info.plist，不向仓库回写提交。
