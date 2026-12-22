@@ -44,6 +44,16 @@ while IFS= read -r -d '' src; do
     fi
 done < "$work/binaries"
 
+# 裁剪架构和精简符号会破坏原签名。先重签解码框架，再为整个应用生成临时签名。
+# 保留 Java 运行时的厂商签名和权限，资源目录中的程序需单独验签。
+for framework in "$contents"/Frameworks/*.framework; do
+    codesign --force --sign - --timestamp=none "$framework"
+done
+codesign --force --sign - --timestamp=none "$stage/Pixon.app"
+codesign --verify --deep --strict --verbose=2 "$stage/Pixon.app"
+find "$menu/jre-$arch" -type f \( -perm +111 -o -name '*.dylib' \) \
+    -exec codesign --verify --strict {} +
+
 # ULMO 只压缩磁盘映像，复制到应用程序目录后无需在播放时解压。
 hdiutil create -volname Pixon -srcfolder "$stage" -format ULMO -ov "$dmg"
 hdiutil verify "$dmg"
