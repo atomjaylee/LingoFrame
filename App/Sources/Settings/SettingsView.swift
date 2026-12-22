@@ -62,13 +62,13 @@ struct SettingsView: View {
                     Divider()
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("读取缓存上限")
-                            Text("远程原盘按需占用内存，正片、菜单和字幕共用")
+                            Text("磁盘缓存上限")
+                            Text("远程原盘按需写入本机磁盘，换片或关闭播放器后清理")
                                 .font(.system(size: 12))
                                 .foregroundStyle(theme.colors.inkMuted.color)
                         }
                         Spacer(minLength: 20)
-                        Picker("读取缓存上限", selection: $discCacheLimit) {
+                        Picker("磁盘缓存上限", selection: $discCacheLimit) {
                             ForEach(DiscCacheLimit.allCases, id: \.self) { limit in
                                 let size = limit.rawValue < 1024 ? "\(limit.rawValue) MB" : "\(limit.rawValue / 1024) GB"
                                 Text(limit == .defaultLimit ? size + "（默认）" : size).tag(limit)

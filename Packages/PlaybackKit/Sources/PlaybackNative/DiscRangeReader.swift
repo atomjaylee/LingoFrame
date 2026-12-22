@@ -52,11 +52,6 @@ final class RemoteDiscSource: @unchecked Sendable {
         var cacheHits = 0
     }
 
-    private struct Block {
-        var data: Data
-        var lastUsed: UInt64
-    }
-
     let totalSize: Int64
     private let originURL: URL
     private let headers: [String: String]
@@ -66,8 +61,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var menuActive = false
     private var lastVideoRequest: ContinuousClock.Instant?
     private var resolvedURL: URL
-    private var blocks: [Int64: Block] = [:]
-    private var useCounter: UInt64 = 0
+    private let cache = DiscBlockCache()
     private var readerCount = 1
     private var statistics = Stats()
     private var route: DiscVideoRoute?
@@ -196,6 +190,7 @@ final class RemoteDiscSource: @unchecked Sendable {
         lock.lock()
         readerCount -= 1
         let isLast = readerCount == 0
+        if isLast { cache.close() }
         lock.unlock()
         if isLast { session.invalidateAndCancel() }
     }
@@ -233,47 +228,32 @@ final class RemoteDiscSource: @unchecked Sendable {
         let start = Self.blockStart(of: offset)
         let deadline = ContinuousClock.now + .seconds(1.5)
         lock.lock(); defer { lock.unlock() }
-        while blocks[start] == nil, let lastVideoRequest, lastVideoRequest.duration(to: .now) < .seconds(1) {
+        while !cache.contains(start), let lastVideoRequest, lastVideoRequest.duration(to: .now) < .seconds(1) {
             if cancelled() || ContinuousClock.now >= deadline { return true }
             _ = lock.wait(until: Date().addingTimeInterval(0.1))
         }
         return false
     }
 
-    /// `offset` 所在块的缓存内容，以及它在块内的位置。
-    func cached(at offset: Int64) -> (data: Data, offset: Int)? {
-        let start = Self.blockStart(of: offset)
+    var cacheFileSize: Int64 {
         lock.lock(); defer { lock.unlock() }
-        guard var block = blocks[start] else { return nil }
-        let inner = Int(offset - start)
-        guard inner < block.data.count else { return nil }
-        useCounter += 1
-        block.lastUsed = useCounter
-        blocks[start] = block
-        statistics.cacheHits += 1
-        return (block.data, inner)
+        return cache.fileSize
     }
 
-    /// `start` 必须按块对齐。
-    func store(_ data: Data, at start: Int64) {
-        // 播放中调整上限，下一次写入就按新容量淘汰旧块。
-        let maxCachedBlocks = DiscCacheLimit.current(in: defaults).rawValue * 1024 * 1024 / Self.blockSize
+    func cached(at offset: Int64, length: Int = blockSize) -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        guard let data = cache.read(at: offset, length: length) else { return nil }
+        statistics.cacheHits += 1
+        return data
+    }
+
+    /// `start` 必须按块对齐。菜单运行时保护盘头的目录数据。
+    @discardableResult
+    func store(_ data: Data, at start: Int64) -> Bool {
+        let limit = DiscCacheLimit.current(in: defaults).rawValue * 1024 * 1024 / Self.blockSize
         lock.lock(); defer { lock.broadcast(); lock.unlock() }
-        var cursor = data.startIndex
-        var blockOffset = start
-        while cursor < data.endIndex {
-            let end = min(cursor + Self.blockSize, data.endIndex)
-            useCounter += 1
-            blocks[blockOffset] = Block(data: Data(data[cursor..<end]), lastUsed: useCounter)
-            cursor = end
-            blockOffset += Int64(Self.blockSize)
-        }
-        guard blocks.count > maxCachedBlocks else { return }
-        let overflow = blocks.count - maxCachedBlocks
-        // 保留盘头的目录，菜单翻页回查时不用打断正在进行的视频预读。
-        let keepHead = menuActive ? Int64(DiscRangeReader.maxWindow) : 0
-        let oldest = blocks.lazy.filter { $0.key >= keepHead }.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(overflow)
-        for (key, _) in oldest { blocks[key] = nil }
+        cache.store(data, at: start, limit: limit, keepHead: menuActive ? Int64(DiscRangeReader.maxWindow) : 0)
+        return cache.contains(start)
     }
 
     /// 读取失败时重新解析原地址，覆盖直链过期和节点故障。
@@ -406,6 +386,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     let source: RemoteDiscSource
     private let lock = NSLock()
     private var position: Int64 = 0
+    private var pendingRead: (start: Int64, data: Data)?
     private var lastFetchEnd: Int64 = -1
     private var window = DiscRangeReader.baseWindow
     private let probing: Bool
@@ -495,7 +476,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         guard let buffer, size > 0 else { return -1 }
         lock.lock(); defer { lock.unlock() }
         guard position < source.totalSize else { return 0 }
-        guard let (data, offset) = cachedOrFetched() else { return -1 }
+        guard let (data, offset) = cachedOrFetched(length: Int(size)) else { return -1 }
         let count = min(Int(size), data.count - offset)
         guard count > 0 else { return 0 }
         data.withUnsafeBytes { bytes in
@@ -534,23 +515,28 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         }
     }
 
-    private func cachedOrFetched() -> (data: Data, offset: Int)? {
-        if let hit = source.cached(at: position) {
+    private func cachedOrFetched(length requested: Int) -> (data: Data, offset: Int)? {
+        if let pendingRead {
+            let offset = Int(position - pendingRead.start)
+            if pendingRead.data.indices.contains(offset) { return (pendingRead.data, offset) }
+            self.pendingRead = nil
+        }
+        if let hit = source.cached(at: position, length: requested) {
             fetchAhead()
-            return hit
+            return (hit, 0)
         }
         let generation = currentGeneration()
         if readsAhead && !source.waitForMenu(cancelled: { currentGeneration() != generation }) { return nil }
         let limitWindow = yieldsToVideo && source.waitForVideo(at: position) { currentGeneration() != generation }
         if yieldsToVideo {
             guard generation == currentGeneration() else { return nil }
-            if let hit = source.cached(at: position) { return hit }
+            if let hit = source.cached(at: position, length: requested) { return (hit, 0) }
         }
         if let ahead = aheads.first(where: { $0.start <= position && position < $0.end }) {
             ahead.finished.wait()
-            if let hit = source.cached(at: position) {
+            if let hit = source.cached(at: position, length: requested) {
                 fetchAhead()
-                return hit
+                return (hit, 0)
             }
             if currentGeneration() != generation { return nil }
         }
@@ -569,10 +555,15 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         guard let data = source.fetch(offset: start, length: length,
                                       isCancelled: { [self] in currentGeneration() != generation },
                                       onTask: { [self] task in setActiveTask(task) }) else { return nil }
-        source.store(data, at: start)
         lastFetchEnd = start + Int64(data.count)
-        fetchAhead()
-        return source.cached(at: position)
+        if source.store(data, at: start) {
+            fetchAhead()
+        } else {
+            // 磁盘写入失败时只读完当前网络请求，不重复下载同一段数据。
+            pendingRead = (start, data)
+        }
+        let offset = Int(position - start)
+        return offset < data.count ? (data, offset) : nil
     }
 
     /// 连续读取时提前下载后面的数据，避免每读完一块都等一次网络往返。
