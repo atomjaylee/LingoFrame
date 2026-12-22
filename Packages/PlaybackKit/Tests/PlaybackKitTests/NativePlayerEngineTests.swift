@@ -135,8 +135,8 @@ struct NativePlayerEngineTests {
         #expect(engine.recognizedCompanionSubtitleCues.contains { $0.text == "你好，欢迎回来。" })
     }
 
-    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)))
-    func subtitleRecognitionConfiguredBeforeLoadWorksWithoutSwitchingTracks() async throws {
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)), arguments: [0, 600])
+    func subtitleRecognitionConfiguredBeforeLoadWorksWithoutSwitchingTracks(offset: Int) async throws {
         let video = try makeTestMKV()
         let subtitle = video.deletingPathExtension().appendingPathExtension("srt")
         let muxed = video.deletingPathExtension().appendingPathExtension("subtitled.mkv")
@@ -148,7 +148,7 @@ struct NativePlayerEngineTests {
         process.executableURL = URL(fileURLWithPath: ffmpeg)
         process.arguments = ["-v", "error", "-i", video.path, "-i", subtitle.path,
                              "-map", "0", "-map", "1", "-c", "copy",
-                             "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default", muxed.path]
+                             "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default", "-output_ts_offset", "\(offset)", muxed.path]
         try process.run()
         process.waitUntilExit()
         #expect(process.terminationStatus == 0)
@@ -158,6 +158,9 @@ struct NativePlayerEngineTests {
         try await engine.load(url: muxed)
         try await waitUntil(timeout: 8) { !engine.recognizedSubtitleCues.isEmpty }
         #expect(engine.recognizedSubtitleCues.first?.text == "Hello, welcome back.")
+        // 原盘的首帧可能从第 600 秒开始，画面上的字幕仍应在第一秒出现。
+        try await waitUntil(timeout: 5) { engine.currentSubtitleText == "Hello, welcome back." }
+        #expect(engine.currentTime < 4)
     }
 
     @Test func bitmapSubtitleKeepsDiscCanvasPosition() throws {

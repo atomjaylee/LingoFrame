@@ -88,7 +88,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public var usesOriginalSubtitleStyle = true {
         didSet {
             configureASSRenderer()
-            updateSubtitle(at: currentTime)
+            updateSubtitle(at: backend.sourceTime)
         }
     }
     public private(set) var recognizedSubtitleCues: [RecognizedNativeSubtitleCue] = []
@@ -414,7 +414,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         if let id { backend.selectSubtitleTrack(index: id) }
         else { backend.clearSubtitle() }
         configureASSRenderer()
-        updateSubtitle(at: currentTime)
+        updateSubtitle(at: backend.sourceTime)
     }
 
     /// 图形字幕没有文本流时，按需启用本机 OCR；默认关闭，避免普通观影承担识别开销。
@@ -496,7 +496,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     public func setNativeSubtitlesVisible(_ visible: Bool) {
         nativeSubtitlesVisible = visible
-        updateSubtitle(at: currentTime)
+        updateSubtitle(at: backend.sourceTime)
         updateASSTimer()
     }
 
@@ -504,7 +504,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func setSubtitleRenderSize(_ size: CGSize) {
         guard assRenderSize != size else { return }
         assRenderSize = size
-        updateSubtitle(at: currentTime)
+        updateSubtitle(at: backend.sourceTime)
     }
 
     private func resetASSRenderer() {
@@ -649,12 +649,12 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
         backend.clock.$currentTime.sink { [weak self] value in
             self?.currentTime = value
-            self?.updateSubtitle(at: value)
             self?.advanceLearningSubtitleChannel()
         }.store(in: &cancellables)
+        // 原盘字幕使用片源时间，第一帧可能从第 600 秒开始，进度条仍从零开始。
         backend.clock.$sourceTime.sink { [weak self] time in
             self?.subtitleClockSampleTime = CACurrentMediaTime()
-            self?.renderASS(at: time)
+            self?.updateSubtitle(at: time)
         }.store(in: &cancellables)
 
         backend.$duration.sink { [weak self] in self?.duration = $0 }.store(in: &cancellables)
@@ -714,7 +714,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 if isLearning { learningNativeCues = mapped }
                 else { nativeCues = mapped }
             }
-            updateSubtitle(at: currentTime)
+            updateSubtitle(at: backend.sourceTime)
             if let assRenderer {
                 for cue in primary {
                     if let text = cue.text { assRenderer.add(event: text, start: cue.startTime, end: cue.endTime) }
@@ -827,7 +827,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }
         if assRenderer != nil {
             currentSubtitleText = nil
-            renderASS(at: backend.sourceTime)
+            renderASS(at: time)
             return
         }
         let active = nativeCues.filter { $0.startTime <= time && time < $0.endTime }
