@@ -488,9 +488,21 @@ private struct DiscMenuScreen: View {
                     Button { menu.skipIntro() } label: { Label("跳过片头", systemImage: "forward.end") }
                         .help("跳过片头（S）")
                 }
-                if menu.interactive {
-                    Text("方向键选择，回车确认。选好设置后从盘内开始播放。")
-                        .lineLimit(1).minimumScaleFactor(0.8)
+                if menu.interactive && !menu.playingIntro {
+                    // 有些蓝光菜单只响应遥控器，鼠标点盘内图案没有反应。
+                    HStack(spacing: 2) {
+                        direction(.left, "chevron.left", "向左")
+                        direction(.up, "chevron.up", "向上")
+                        direction(.down, "chevron.down", "向下")
+                        direction(.right, "chevron.right", "向右")
+                        Divider().frame(height: 14)
+                        Button { menu.key(.enter) } label: {
+                            Text("确认").frame(width: 48, height: 28).contentShape(Rectangle())
+                        }
+                        .help("确认（回车）。选好设置后从盘内开始播放。")
+                    }
+                    .padding(3)
+                    .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
                 }
                 Spacer()
                 Button { menu.topMenu() } label: { Label("主菜单", systemImage: "opticaldisc") }
@@ -514,6 +526,13 @@ private struct DiscMenuScreen: View {
         }
         .onAppear { reveal(keep: false) }
         .onDisappear { dismissal?.cancel() }
+    }
+
+    private func direction(_ key: DiscMenuPlayer.Key, _ symbol: String, _ label: String) -> some View {
+        Button { menu.key(key) } label: {
+            Image(systemName: symbol).frame(width: 30, height: 28).contentShape(Rectangle())
+        }
+        .accessibilityLabel(label).help(label)
     }
 
     private func pointAt(_ point: CGPoint, size: CGSize, click: Bool) {
