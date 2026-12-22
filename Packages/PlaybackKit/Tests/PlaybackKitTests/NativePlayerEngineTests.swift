@@ -293,7 +293,7 @@ struct NativePlayerEngineTests {
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)))
-    func cachedProgressSeekUsesKeyframeWhileLearningAndSkipRemainExact() async throws {
+    func cachedVideoClicksDragsAndSkipsRemainExact() async throws {
         let video = try makeTestMKV(duration: 12)
         defer { try? FileManager.default.removeItem(at: video) }
         let engine = try NativePlayerEngine()
@@ -305,14 +305,21 @@ struct NativePlayerEngineTests {
                 && engine.bufferedRanges.contains { $0.lowerBound <= 7.3 && 7.3 < $0.upperBound }
         }
 
-        await engine.seek(to: 7.3)
-        #expect(abs(engine.currentTime - 7.3) >= 0.1)
-
-        await engine.seek(to: 7.3, exact: true)
-        #expect(abs(engine.currentTime - 7.3) < 0.5)
+        await engine.scrub(to: 7.3, dragged: false)
+        #expect(abs(engine.currentTime - 7.3) < 0.1)
+        #expect(engine.state == .playing)
+        #expect(engine.bufferedRanges.contains { $0.lowerBound <= 6.3 && 6.3 < $0.upperBound })
 
         engine.pause()
         try await waitUntil { engine.state == .paused }
+        await engine.scrub(to: 6.3, dragged: false)
+        #expect(abs(engine.currentTime - 6.3) < 0.1)
+        #expect(engine.state == .paused)
+        await engine.scrub(to: 7.3, dragged: true)
+        #expect(abs(engine.currentTime - 7.3) < 0.1)
+        #expect(engine.state == .paused)
+        await engine.seek(to: 7.6, exact: true)
+        #expect(abs(engine.currentTime - 7.6) < 0.1)
         let target = engine.currentTime - 5
         engine.skip(by: -5)
         try await waitUntil { !engine.isSeeking && engine.currentTime < 5 }

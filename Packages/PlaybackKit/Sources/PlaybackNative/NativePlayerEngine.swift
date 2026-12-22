@@ -319,17 +319,24 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func pause() { backend.pause() }
 
     /// 起播和跳转后各催一次。缓冲够用且系统仅在防卡顿时才播放，后续卡顿交还系统处理。
-    private func startWhenBuffered() {
+    private func startWhenBuffered(cachedClick: Bool = false) {
         startTask?.cancel()
         guard remotePlayback else { return }
         let began = ContinuousClock.now
+        let landing = cachedClick && rate == 1 ? backend.currentAVPlayer?.currentTime() : nil
         startTask = Task { [weak self] in
             while began.duration(to: .now) < .seconds(15) {
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                let early = landing != nil && began.duration(to: .now) < .milliseconds(350)
+                do { try await Task.sleep(for: .milliseconds(early ? 6 : 50)) } catch { return }
                 guard let self, !Task.isCancelled, let player = backend.currentAVPlayer else { return }
                 if state == .loading || isSeeking { continue }
                 guard state == .playing else { return }
-                if player.timeControlStatus == .playing { return }
+                if player.timeControlStatus == .playing {
+                    if early, let landing { Self.resumeCachedClick(player, at: landing) }
+                    return
+                }
+                // 已缓存的片段仍要等目标画面解码完成，提前催播会错过音画就绪的时机。
+                if early { continue }
                 // 首帧已出现且缓冲有数据时，item.status 仍可能是 unknown，等到 ready 已经错过起播时机。
                 guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                       player.reasonForWaitingToPlay == .toMinimizeStalls,
@@ -342,6 +349,20 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 return
             }
         }
+    }
+
+    /// 系统已就绪但画面还停在落点时，缩短音画同步播放前的等待。播放已推进时不干预。
+    private static func resumeCachedClick(_ player: AVPlayer, at landing: CMTime) {
+        guard player.rate == 1, !player.isExternalPlaybackActive, player.automaticallyWaitsToMinimizeStalling,
+              let item = player.currentItem, item.status == .readyToPlay,
+              bufferedSeconds(of: item) >= 1, player.currentTime() == landing else { return }
+        // 指定起播时刻前必须暂时关闭自动等待。调用后立即恢复，后续缺数据仍由系统缓冲。
+        player.automaticallyWaitsToMinimizeStalling = false
+        defer { player.automaticallyWaitsToMinimizeStalling = true }
+        // 先清除原定的启动时刻，否则同速设置会被忽略。沿用已定位的时间，不发起第二次跳转。
+        player.pause()
+        let start = CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(value: 35, timescale: 1000)
+        player.setRate(1, time: .invalid, atHostTime: start)
     }
 
     private static func bufferedSeconds(of item: AVPlayerItem) -> Double {
@@ -409,8 +430,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let generation = seekGeneration
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
 
-        if !exact,
-           bufferedRanges.contains(where: { $0.lowerBound <= target && target < $0.upperBound }),
+        // 普通视频由内核直接复用缓存并解码到目标时间。只有原盘点按保留关键帧快跳。
+        let disc = backend.selectedDiscTitle != nil
+        let cached = bufferedRanges.contains { $0.lowerBound <= target && target < $0.upperBound }
+        if disc, !exact, cached,
            backend.supportsCacheBackedStills,
            let preview = await backend.scrubPreviewFrame(
                atSeconds: target, refined: false, maxWidth: 16,
@@ -423,8 +446,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }
 
         guard generation == seekGeneration, !Task.isCancelled else { return }
-        await backend.seek(to: target)
-        if generation == seekGeneration { startWhenBuffered() }
+        let cachedClick = !disc && !exact && cached && state == .playing
+        await backend.seek(to: target, exact: !disc || exact)
+        if generation == seekGeneration { startWhenBuffered(cachedClick: cachedClick) }
     }
 
     public func skip(by seconds: Double) {
