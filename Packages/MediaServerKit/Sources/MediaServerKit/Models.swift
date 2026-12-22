@@ -237,6 +237,19 @@ public struct ResolvedStream: Sendable {
     public var playSessionID: String?
 
     public var isDisc: Bool { url.pathExtension.lowercased() == "iso" }
+
+    /// 8 MB 预读放不下一段 4 秒的视频时，直接解码省去等待切段的时间。
+    /// 杜比视界、HDR 和沉浸声保留原生播放路线。
+    public var prefersDirectVideo: Bool {
+        guard method == .directPlay, ["mkv", "mp4", "m4v", "mov"].contains(url.pathExtension.lowercased()),
+              let video = mediaSource.videoStream, let codec = video.codec?.lowercased(),
+              ["h264", "avc", "hevc", "h265"].contains(codec),
+              (mediaSource.bitrate ?? video.bitRate ?? 0) > 16 * 1024 * 1024,
+              video.videoRange?.uppercased() == "SDR" || video.videoRangeType?.uppercased() == "SDR",
+              video.isInterlaced != true else { return false }
+        let summary = MediaSummary(source: mediaSource)
+        return summary.dynamicRange == .sdr && !summary.isAtmos && !summary.isDTSX
+    }
 }
 
 /// 播放状态上报。字段名按 Emby 要求编码成 PascalCase。

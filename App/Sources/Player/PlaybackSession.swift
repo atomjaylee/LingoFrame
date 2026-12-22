@@ -242,11 +242,12 @@ final class PlaybackSession {
             let stream = try client.resolveOriginalStream(itemID: itemID, info: info)
             self.stream = stream
             loadSubtitles(source: stream.mediaSource)
-            playMode = "Apple 原生显示管线"
-            log.info("播放 \(itemID, privacy: .public) 路线 Apple 原生显示")
+            let direct = stream.prefersDirectVideo
+            playMode = direct ? "直接解码" : "Apple 原生显示管线"
+            log.info("播放 \(itemID, privacy: .public) 路线 \(self.playMode, privacy: .public)")
             mark("开始播放器")
             try await engine.load(url: stream.url, id: item.id, startAt: start, durationHint: durationHint,
-                                  httpHeaders: client.playbackHTTPHeaders)
+                                  httpHeaders: client.playbackHTTPHeaders, preferDirectVideo: direct)
             await restoreDiscTitle(at: start)
             guard generation == loadGeneration else { return }
             startReporting(generation: generation)
@@ -284,10 +285,13 @@ final class PlaybackSession {
         stream = prepared.stream
         let start = resume ? prepared.startAt : nil
         loadSubtitles(source: prepared.stream.mediaSource)
-        playMode = prepared.isPrewarmed ? "Apple 原生显示管线（预热命中）" : "Apple 原生显示管线（元数据命中）"
+        let direct = prepared.stream.prefersDirectVideo
+        let path = direct ? "直接解码" : "Apple 原生显示管线"
+        playMode = path + (prepared.isPrewarmed ? "（预热命中）" : "（元数据命中）")
         do {
             try await engine.load(url: prepared.stream.url, id: prepared.item.id,
-                                  startAt: start, durationHint: durationHint, httpHeaders: client.playbackHTTPHeaders)
+                                  startAt: start, durationHint: durationHint, httpHeaders: client.playbackHTTPHeaders,
+                                  preferDirectVideo: direct)
         } catch {
             guard generation == loadGeneration else { return }
             errorMessage = error.localizedDescription

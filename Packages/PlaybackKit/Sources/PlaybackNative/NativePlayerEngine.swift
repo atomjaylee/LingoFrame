@@ -195,6 +195,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func load(_ source: PlaybackSource) async throws {
+        try await load(source, preferDirectVideo: false)
+    }
+
+    private func load(_ source: PlaybackSource, preferDirectVideo: Bool) async throws {
         if startupStartedAt == nil { beginStartupMeasurement(context: "直接加载") }
         // 保留会话在起播前设置的识别开关，只清理上一段字幕的识别结果。
         resetBitmapSubtitleRecognition(disable: false)
@@ -217,6 +221,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
         // 引擎会让外部片长盖过光盘目录里的片长，切换标题后也一直沿用，所以原盘不传。
         let isDisc = folder != nil || DiscRangeReader.handles(url)
+        let direct = preferDirectVideo && remotePlayback && !isDisc
         let route = discReader.map { $0.source.videoRoute ?? .software } ?? .native
         var options = LoadOptions(
             httpHeaders: source.httpHeaders,
@@ -224,10 +229,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             declaredDurationSeconds: isDisc ? nil : source.durationHint,
             progressiveSegmentDelivery: true,
             autoplay: source.autoplay,
-            preferredDecodePath: route == .native ? .automatic : .software,
+            preferredDecodePath: direct || route != .native ? .software : .automatic,
             escalatesToSoftwarePath: true)
-        // 保持直接读盘和快速跳转，只由 VideoToolbox 加速解码，不支持的格式由引擎退回软解。
-        options.softwarePathHardwareDecode = route == .accelerated
+        // 直放省去重新切段和 AVPlayer 的防卡顿等待。解码仍交给 VideoToolbox，不支持时由引擎回退。
+        options.softwarePathHardwareDecode = direct || route == .accelerated
+        if direct { options.softwarePacketCacheStorage = .memory }
         // 进度条只在点击时按需取已有的缓存帧。
         if remotePlayback { options.generatesBackgroundScrubPreviews = false }
         do {
@@ -236,7 +242,16 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             } else if let folder {
                 try await backend.load(source: .custom(folder), startPosition: source.startAt, options: options)
             } else {
-                try await backend.load(url: source.url, startPosition: source.startAt, options: options)
+                do {
+                    try await backend.load(url: url, startPosition: source.startAt, options: options)
+                } catch AetherEngineError.dolbyVisionUnplayableOnSoftwarePath where direct {
+                    // 服务器可能把杜比视界误标为 SDR，以片内信息为准。
+                    try Task.checkCancellation()
+                    options.preferredDecodePath = .automatic
+                    options.softwarePathHardwareDecode = false
+                    options.softwarePacketCacheStorage = .automatic
+                    try await backend.load(url: url, startPosition: source.startAt, options: options)
+                }
             }
             configureASSRenderer(force: true)
             startLearningSubtitleChannel()
@@ -265,10 +280,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func load(url: URL, id: String? = nil, startAt: Double? = nil, autoplay: Bool = true,
-                     durationHint: Double? = nil, httpHeaders: [String: String] = [:]) async throws {
+                     durationHint: Double? = nil, httpHeaders: [String: String] = [:],
+                     preferDirectVideo: Bool = false) async throws {
         try await load(PlaybackSource(id: id ?? url.absoluteString, url: url, startAt: startAt,
                                       durationHint: durationHint, httpHeaders: httpHeaders,
-                                      autoplay: autoplay))
+                                      autoplay: autoplay), preferDirectVideo: preferDirectVideo)
     }
 
     /// 预热多少秒的片源。引擎按 4 秒切段，AVPlayer 要等第一段写完、第二段开始才起播，
@@ -306,10 +322,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     private func startWhenBuffered() {
         startTask?.cancel()
         guard remotePlayback else { return }
-        let minimumBuffer: Double = discSource == nil ? 1.25 : 2
+        let began = ContinuousClock.now
         startTask = Task { [weak self] in
-            for _ in 0..<150 {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            while began.duration(to: .now) < .seconds(15) {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                 guard let self, !Task.isCancelled, let player = backend.currentAVPlayer else { return }
                 if state == .loading || isSeeking { continue }
                 guard state == .playing else { return }
@@ -317,8 +333,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 // 首帧已出现且缓冲有数据时，item.status 仍可能是 unknown，等到 ready 已经错过起播时机。
                 guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                       player.reasonForWaitingToPlay == .toMinimizeStalls,
-                      let item = player.currentItem, item.status != .failed, !item.isPlaybackBufferEmpty,
-                      Self.bufferedSeconds(of: item) >= minimumBuffer * max(1, rate) else { continue }
+                      let item = player.currentItem, item.status != .failed, !item.isPlaybackBufferEmpty else { continue }
+                // 前半秒内就攒够 0.75 秒说明下载比播放快。慢线路和原盘保留原来的缓冲余量。
+                let fast = began.duration(to: .now) <= .milliseconds(500)
+                let minimum = discSource != nil ? 2.0 : (fast ? 0.75 : 1.25)
+                guard Self.bufferedSeconds(of: item) >= minimum * max(1, rate) else { continue }
                 player.playImmediately(atRate: Float(rate))
                 return
             }

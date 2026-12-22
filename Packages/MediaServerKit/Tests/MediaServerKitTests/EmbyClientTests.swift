@@ -227,6 +227,30 @@ private func account(host: String) -> EmbyAccount {
 
 private typealias Response = StubProtocol.Response
 
+@Test func directVideoOnlyForHighBitrateSDRFiles() throws {
+    let client = EmbyClient(account: account(host: "play.test"), identity: identity)
+    func eligible(_ ext: String, _ video: MediaStream?, audio: MediaStream? = nil, bitrate: Int? = 34_000_000) throws -> Bool {
+        let source = MediaSourceInfo(id: "file", container: ext, bitrate: bitrate, mediaStreams: [video, audio].compactMap { $0 })
+        let info = PlaybackInfoResponse(mediaSources: [source])
+        return try client.resolveOriginalStream(itemID: "movie", info: info).prefersDirectVideo
+    }
+    let avc = MediaStream(type: "Video", codec: "H264", bitDepth: 8, videoRange: "SDR")
+    let hevc = MediaStream(type: "Video", codec: "hevc", videoRange: "SDR")
+    #expect(try eligible("MKV", avc))
+    #expect(try eligible("mp4", hevc))
+    #expect(try !eligible("mkv", avc, bitrate: nil))
+    #expect(try !eligible("mp4", hevc, bitrate: 16 * 1024 * 1024))
+    #expect(try eligible("mkv", avc, bitrate: 16 * 1024 * 1024 + 1))
+    #expect(try !eligible("iso", avc))
+    #expect(try !eligible("m3u8", avc))
+    #expect(try !eligible("mkv", nil))
+    #expect(try !eligible("mkv", MediaStream(type: "Video", codec: "hevc")))
+    #expect(try !eligible("mkv", MediaStream(type: "Video", codec: "hevc", videoRange: "SDR", dvProfile: 5)))
+    #expect(try !eligible("mp4", MediaStream(type: "Video", codec: "hevc", videoRange: "HDR10")))
+    #expect(try !eligible("mkv", MediaStream(type: "Video", codec: "av1", videoRange: "SDR")))
+    #expect(try !eligible("mkv", avc, audio: MediaStream(type: "Audio", profile: "Dolby Atmos")))
+}
+
 @Test func summarizesDolbyVisionAndAtmos() throws {
     let data = Data("""
     {"Id":"ms","Container":"mkv","DefaultAudioStreamIndex":1,"MediaStreams":[
