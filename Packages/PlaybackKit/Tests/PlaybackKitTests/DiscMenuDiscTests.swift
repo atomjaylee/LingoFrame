@@ -124,4 +124,15 @@ struct DiscMenuDiscTests {
         #expect(player.isPlayingFeature)
         #expect(await !player.selectDiscTitle(99))
     }
+
+    /// 媒体服务器报的是正片片长，不能盖过其他标题自己的片长。
+    @Test func serverDurationDoesNotOverrideDiscTitles() async throws {
+        let player = try NativePlayerEngine()
+        defer { player.stop() }
+        player.isMuted = true
+        try await player.load(url: discs.appendingPathComponent("menu.iso"), durationHint: 90)
+        #expect(await player.selectDiscTitle(1))
+        #expect(abs(player.duration - 80) < 0.5)
+        #expect(player.isPlayingFeature)
+    }
 }

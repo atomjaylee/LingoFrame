@@ -1,5 +1,6 @@
 import AetherEngine
 import Foundation
+import Synchronization
 
 enum DiscRangeError: Error {
     case unavailable
@@ -45,7 +46,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var useCounter: UInt64 = 0
     private var readerCount = 1
     private var statistics = Stats()
-    private var dolbyVision: Bool?
+    private var hardware: Bool?
 
     /// 同步等待网络，不要在主线程调用。
     init(url: URL, headers: [String: String], configuration: URLSessionConfiguration? = nil) throws {
@@ -81,10 +82,10 @@ final class RemoteDiscSource: @unchecked Sendable {
         return statistics
     }
 
-    /// 引擎探测的结果，nil 表示还没探测。
-    var isDolbyVision: Bool? {
-        get { lock.lock(); defer { lock.unlock() }; return dolbyVision }
-        set { lock.lock(); dolbyVision = newValue; lock.unlock() }
+    /// 是否走硬件路径，nil 表示还没探测。只有杜比视界原盘需要，而且线路要够快。
+    var prefersHardware: Bool? {
+        lock.lock(); defer { lock.unlock() }
+        return hardware
     }
 
     /// 读取光盘结构和流信息，结果留在块缓存里，正式打开时不用再下载。会阻塞，不要在主线程调用。
@@ -94,8 +95,43 @@ final class RemoteDiscSource: @unchecked Sendable {
         let reader = DiscRangeReader(source: self)
         defer { reader.close() }
         guard let info = try? AetherEngine.probe(source: .custom(reader)) else { return false }
-        isDolbyVision = info.isDolbyVision
+        let fast = info.isDolbyVision && isFastEnough(duration: info.durationSeconds)
+        lock.lock(); hardware = fast; lock.unlock()
         return true
+    }
+
+    /// 硬件路径要从分段开头下载，AVPlayer 还要另囤几秒。实测线速到码率的两倍才不卡，
+    /// 不够时跳转要等十几秒，之后还会断断续续。
+    static let requiredHeadroom = 2.0
+    private static let sampleSize = 4 * 1024 * 1024
+
+    /// 按整张盘的平均码率估算需要的线速，再用两个连接实测，和播放时的读法一致。
+    private func isFastEnough(duration: Double) -> Bool {
+        guard duration > 0 else { return false }
+        let required = Double(totalSize) / duration * Self.requiredHeadroom
+        let offset = Self.blockStart(of: totalSize / 3)
+        // 播放时提前下载，延迟不影响速度；采样块小，不扣掉延迟会把快线路误判成慢的。
+        let latencyStart = ContinuousClock.now
+        guard fetch(offset: offset, length: Self.blockSize, isCancelled: { false }, onTask: { _ in }) != nil else { return false }
+        let latency = latencyStart.duration(to: .now) / .seconds(1)
+        // 新连接要几轮才能跑满，接近要求时多测两次；差得远就不再耽误起播。
+        for round in 0..<3 {
+            let start = offset + Int64(round * 2 * Self.sampleSize)
+            guard start + Int64(2 * Self.sampleSize) <= totalSize else { return true }
+            let began = ContinuousClock.now
+            let received = Mutex(0)
+            DispatchQueue.concurrentPerform(iterations: 2) { index in
+                let data = fetch(offset: start + Int64(index * Self.sampleSize), length: Self.sampleSize,
+                                 isCancelled: { false }, onTask: { _ in })
+                received.withLock { $0 += data?.count ?? 0 }
+            }
+            let elapsed = began.duration(to: .now) / .seconds(1)
+            // 延迟只测了一次，有抖动，最多扣掉一半。
+            let speed = Double(received.withLock { $0 }) / max(elapsed - latency, elapsed / 2)
+            if speed >= required { return true }
+            if speed < required / 2 { return false }
+        }
+        return false
     }
 
     func retain() {
@@ -260,7 +296,7 @@ final class DiscPrewarmStore: @unchecked Sendable {
     }
 }
 
-/// 给引擎用的读取游标。读取窗口的做法和引擎一致：零散读取用小窗口，连续读取逐步翻倍。
+/// 给引擎用的读取游标。读取窗口的做法和引擎一致：零散读取用小窗口，连续读取迅速放大。
 final class DiscRangeReader: IOReader, @unchecked Sendable {
     static let baseWindow = RemoteDiscSource.blockSize
     /// 引擎跳转时要等当前读取结束，窗口太大会拖慢跳转。4 MB 在 75 Mbps 下约 0.45 秒。
@@ -271,6 +307,47 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     private var position: Int64 = 0
     private var lastFetchEnd: Int64 = -1
     private var window = DiscRangeReader.baseWindow
+
+    /// 正在提前下载的一块。读取线程用完手里的数据时，它往往已经到了。
+    private final class Ahead: @unchecked Sendable {
+        let start: Int64
+        let end: Int64
+        let finished = DispatchGroup()
+        private let lock = NSLock()
+        private var task: URLSessionTask?
+        private var cancelled = false
+
+        init(start: Int64, end: Int64) {
+            self.start = start
+            self.end = end
+        }
+
+        var isCancelled: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return cancelled
+        }
+
+        func setTask(_ task: URLSessionTask) {
+            lock.lock()
+            self.task = task
+            let cancelled = cancelled
+            lock.unlock()
+            if cancelled { task.cancel() }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let task = task
+            lock.unlock()
+            task?.cancel()
+        }
+    }
+
+    /// 同时提前下载的块数。只有主读取器开启，字幕等读取器读的多是同一段，不再抢带宽。
+    private static let maxAhead = 2
+    private let readsAhead: Bool
+    private var aheads: [Ahead] = []
 
     private let cancelLock = NSLock()
     private var cancelGeneration = 0
@@ -292,8 +369,9 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         url.pathExtension.lowercased() == "iso"
     }
 
-    init(source: RemoteDiscSource) {
+    init(source: RemoteDiscSource, readsAhead: Bool = false) {
         self.source = source
+        self.readsAhead = readsAhead
     }
 
     func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
@@ -311,18 +389,68 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     }
 
     private func cachedOrFetched() -> (data: Data, offset: Int)? {
-        if let hit = source.cached(at: position) { return hit }
+        if let hit = source.cached(at: position) {
+            fetchAhead()
+            return hit
+        }
+        let generation = currentGeneration()
+        if let ahead = aheads.first(where: { $0.start <= position && position < $0.end }) {
+            ahead.finished.wait()
+            if let hit = source.cached(at: position) {
+                fetchAhead()
+                return hit
+            }
+            if currentGeneration() != generation { return nil }
+        }
+        // 跳到了别处，之前提前下载的内容用不上了。
+        cancelAheads()
         let start = RemoteDiscSource.blockStart(of: position)
         window = position == lastFetchEnd || start == lastFetchEnd
-            ? min(window * 2, Self.maxWindow) : Self.baseWindow
+            ? min(window * 4, Self.maxWindow) : Self.baseWindow
         let length = Int(min(Int64(window), source.totalSize - start))
-        let generation = currentGeneration()
         guard let data = source.fetch(offset: start, length: length,
                                       isCancelled: { [self] in currentGeneration() != generation },
                                       onTask: { [self] task in setActiveTask(task) }) else { return nil }
         source.store(data, at: start)
         lastFetchEnd = start + Int64(data.count)
+        fetchAhead()
         return source.cached(at: position)
+    }
+
+    /// 连续读取时保持后面两块在下载，线路延迟和解析时间不再让下载停下来。
+    private func fetchAhead() {
+        guard readsAhead, window > Self.baseWindow else { return }
+        // 只有接着上次的位置往后读才算连续，回头读缓存里的旧内容不触发。
+        let remaining = lastFetchEnd - position
+        guard remaining >= 0, remaining <= Int64(Self.maxAhead * Self.maxWindow) else { return }
+        cancelLock.lock()
+        aheads.removeAll { $0.finished.wait(timeout: .now()) == .success }
+        cancelLock.unlock()
+        while aheads.count < Self.maxAhead, lastFetchEnd < source.totalSize,
+              lastFetchEnd - position <= Int64(Self.maxAhead * Self.maxWindow) {
+            window = min(window * 4, Self.maxWindow)
+            let ahead = Ahead(start: lastFetchEnd, end: min(lastFetchEnd + Int64(window), source.totalSize))
+            cancelLock.lock(); aheads.append(ahead); cancelLock.unlock()
+            lastFetchEnd = ahead.end
+            source.retain()
+            ahead.finished.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [source] in
+                if let data = source.fetch(offset: ahead.start, length: Int(ahead.end - ahead.start),
+                                           isCancelled: { ahead.isCancelled }, onTask: { ahead.setTask($0) }) {
+                    source.store(data, at: ahead.start)
+                }
+                ahead.finished.leave()
+                source.release()
+            }
+        }
+    }
+
+    private func cancelAheads() {
+        cancelLock.lock()
+        let pending = aheads
+        aheads = []
+        cancelLock.unlock()
+        for ahead in pending { ahead.cancel() }
     }
 
     func seek(offset: Int64, whence: Int32) -> Int64 {
@@ -345,11 +473,14 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         cancelLock.lock()
         cancelGeneration += 1
         let task = activeTask
+        let pending = aheads
         cancelLock.unlock()
         task?.cancel()
+        for ahead in pending { ahead.cancel() }
     }
 
     func close() {
+        cancelAheads()
         #if DEBUG
         let stats = source.stats
         NSLog("ISO读取 请求 %d 解析 %d 下载 %lldMB 缓存命中 %d", stats.requests, stats.resolves,

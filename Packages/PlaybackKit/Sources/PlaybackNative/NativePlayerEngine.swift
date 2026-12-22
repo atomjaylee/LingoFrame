@@ -1,4 +1,5 @@
 import AetherEngine
+import AVFoundation
 import Combine
 import CoreGraphics
 import Foundation
@@ -167,6 +168,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var subtitleClockSampleTime = CACurrentMediaTime()
     @ObservationIgnored private var segmentGeneration: UInt64 = 0
     @ObservationIgnored private var seekGeneration: UInt64 = 0
+    @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var startupStartedAt: ContinuousClock.Instant?
     @ObservationIgnored private var startupGeneration: UInt64?
     @ObservationIgnored private var startupContext = "直接加载"
@@ -204,15 +206,17 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         keepDiscSource(discReader?.source)
         let url = source.url
         let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
+        // 引擎会让外部片长盖过光盘目录里的片长，切换标题后也一直沿用，所以原盘不传。
+        let isDisc = folder != nil || DiscRangeReader.handles(url)
         let options = LoadOptions(
             httpHeaders: source.httpHeaders,
             preserveASSMarkup: true,
-            declaredDurationSeconds: source.durationHint,
+            declaredDurationSeconds: isDisc ? nil : source.durationHint,
             progressiveSegmentDelivery: true,
             autoplay: source.autoplay,
             // 原盘码率接近带宽时，AVPlayer 的防卡顿等待会让跳转拖到十几秒，软件路径没有这层等待。
-            // 但软件路径只显示杜比视界的 HDR10 基础层，杜比视界原盘仍交给引擎选择。
-            preferredDecodePath: discReader == nil || discReader?.source.isDolbyVision == true ? .automatic : .software,
+            // 但软件路径只显示杜比视界的 HDR10 基础层，线路够快的杜比视界原盘仍交给引擎选择。
+            preferredDecodePath: discReader == nil || discReader?.source.prefersHardware == true ? .automatic : .software,
             escalatesToSoftwarePath: true)
         do {
             if let discReader {
@@ -224,6 +228,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             }
             configureASSRenderer(force: true)
             startLearningSubtitleChannel()
+            startWhenBuffered()
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -243,8 +248,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let warmed = DiscPrewarmStore.shared.take(url)
         return await Task.detached(priority: .userInitiated) {
             guard let disc = try? warmed ?? RemoteDiscSource(url: url, headers: headers) else { return nil }
-            if disc.isDolbyVision == nil { disc.probe() }
-            return DiscRangeReader(source: disc)
+            if disc.prefersHardware == nil { disc.probe() }
+            return DiscRangeReader(source: disc, readsAhead: true)
         }.value
     }
 
@@ -286,7 +291,40 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func play() { backend.play() }
     public func pause() { backend.pause() }
 
+    /// 手里有这么多秒的缓冲就起播。
+    private static let startBufferSeconds: Double = 2
+
+    /// 原盘码率高，AVPlayer 会为了防卡顿先囤十秒左右才起播。走到这里的线路已测过够快，不必等。
+    /// 起播和跳转后各催一次，之后真的断粮仍由 AVPlayer 自己等待。
+    private func startWhenBuffered() {
+        startTask?.cancel()
+        guard discSource != nil else { return }
+        startTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled, state.isActive, let player = backend.currentAVPlayer else { return }
+                guard !isSeeking, state == .playing else { continue }
+                if player.timeControlStatus == .playing { return }
+                guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                      player.reasonForWaitingToPlay == .toMinimizeStalls,
+                      let item = player.currentItem, item.status == .readyToPlay, !item.isPlaybackBufferEmpty,
+                      Self.bufferedSeconds(of: item) >= Self.startBufferSeconds else { continue }
+                player.playImmediately(atRate: Float(rate))
+                return
+            }
+        }
+    }
+
+    private static func bufferedSeconds(of item: AVPlayerItem) -> Double {
+        let now = item.currentTime()
+        for case let range as CMTimeRange in item.loadedTimeRanges where range.containsTime(now) {
+            return (range.end - now).seconds
+        }
+        return 0
+    }
+
     public func stop() {
+        startTask?.cancel()
         cancelSegment()
         resetBitmapSubtitleRecognition(disable: true)
         backend.stop()
@@ -337,11 +375,13 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
            ), generation == seekGeneration, !Task.isCancelled,
            preview.validRange?.contains(target) == true {
             await backend.seek(to: preview.actualSeconds)
+            if generation == seekGeneration { startWhenBuffered() }
             return
         }
 
         guard generation == seekGeneration, !Task.isCancelled else { return }
         await backend.seek(to: target)
+        if generation == seekGeneration { startWhenBuffered() }
     }
 
     public func skip(by seconds: Double) {

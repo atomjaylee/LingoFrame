@@ -67,10 +67,11 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
-private func makeReader() throws -> DiscRangeReader {
+private func makeReader(readsAhead: Bool = false) throws -> DiscRangeReader {
     let config = RemoteDiscSource.defaultConfiguration()
     config.protocolClasses = [StubProtocol.self]
-    return DiscRangeReader(source: try RemoteDiscSource(url: originURL, headers: [:], configuration: config))
+    return DiscRangeReader(source: try RemoteDiscSource(url: originURL, headers: [:], configuration: config),
+                           readsAhead: readsAhead)
 }
 
 private func read(_ reader: DiscRangeReader, at offset: Int64, count: Int) -> [UInt8] {
@@ -109,6 +110,27 @@ struct DiscRangeReaderTests {
         let tail = read(reader, at: Int64(totalBytes - 10), count: 100)
         #expect(tail == ((totalBytes - 10)..<totalBytes).map(byte(at:)))
         #expect(reader.seek(offset: 0, whence: 65536) == Int64(totalBytes))
+    }
+
+    @Test func readingAheadKeepsDataIntactAndDownloadsOnce() throws {
+        StubProtocol.reset()
+        let reader = try makeReader(readsAhead: true)
+        defer { reader.close() }
+        #expect(read(reader, at: 0, count: totalBytes) == (0..<totalBytes).map(byte(at:)))
+        #expect(reader.source.stats.bytes == Int64(totalBytes))
+        // 跳走再跳回，以及取消之后都能继续读。
+        #expect(read(reader, at: 2_000_000, count: 3000) == (2_000_000..<2_003_000).map(byte(at:)))
+        reader.cancel()
+        #expect(read(reader, at: 100, count: 3000) == (100..<3100).map(byte(at:)))
+    }
+
+    @Test func seekingAwayAbandonsReadAhead() throws {
+        StubProtocol.reset()
+        let reader = try makeReader(readsAhead: true)
+        #expect(read(reader, at: 0, count: 300_000).count == 300_000)
+        #expect(read(reader, at: 2_900_000, count: 3000) == (2_900_000..<2_903_000).map(byte(at:)))
+        #expect(read(reader, at: 1_400_000, count: 3000) == (1_400_000..<1_403_000).map(byte(at:)))
+        reader.close()
     }
 
     @Test func expiredEdgeLinkIsResolvedAgain() throws {
