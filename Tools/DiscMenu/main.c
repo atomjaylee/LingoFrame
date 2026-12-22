@@ -181,14 +181,14 @@ int main(void) {
     if (info->top_menu_supported) bd_menu_call(bd,0);
 
     unsigned serial=0, playlist=0, audio=0, sub=0, show_sub=0;
-    int pending=0, reading=0, waiting=0, still=0, draining=0;
+    int pending=0, reading=0, waiting=0, still=0, draining=0, notifyEnd=0;
     uint8_t data[61440];
     struct pollfd fd={control,POLLIN,0};
     for (;;) {
         int ready=poll(&fd,1,(pending || reading) ? 0 : 30);
         if (ready<0 || (fd.revents & (POLLHUP|POLLERR|POLLNVAL))) break;
         // 暂停导航虚拟机，等待解码器把已读取的画面播完，避免短菜单循环重载。
-        if (waiting && !ready && waiting==1) continue;
+        if (waiting==1 && !ready) continue;
         if (ready) {
             uint32_t cmd[3];
             transfer(control,cmd,sizeof(cmd),0);
@@ -214,7 +214,12 @@ int main(void) {
         // 菜单消息独立于解码器的预读。只有播放端需要数据时才向前读，静止菜单也能接收按键。
         BD_EVENT ev={0};
         int n=bd_read_ext(bd,NULL,0,&ev);
-        if (!ev.event && (pending || reading) && !waiting) {
+        if (!ev.event && notifyEnd) {
+            // libbluray 在片头结束后的下一次非空读取才通知 Java 菜单，单独轮询事件不会触发。
+            notifyEnd=0;
+            n=bd_read_ext(bd,data,sizeof(data),&ev);
+            if (ev.event==BD_EVENT_END_OF_TITLE) continue;
+        } else if (!ev.event && (pending || reading) && !waiting) {
             // 留住最后一个扇区组，直到画面播完。否则短菜单在预读结束时就不再接受点击。
             uint64_t size=bd_get_title_size(bd), offset=bd_tell(bd);
             unsigned length=sizeof(data);
@@ -233,7 +238,7 @@ int main(void) {
             case BD_EVENT_ERROR: case BD_EVENT_ENCRYPTED: case BD_EVENT_READ_ERROR: return 8;
             case BD_EVENT_PLAYLIST:
                 playlist=ev.param;
-                pending=1; reading=waiting=still=draining=0;
+                pending=1; reading=waiting=still=draining=notifyEnd=0;
                 break;
             case BD_EVENT_SEEK:
                 if (playlist || serial) {pending=1; waiting=still=0;}
@@ -244,7 +249,7 @@ int main(void) {
             case BD_EVENT_PG_TEXTST: show_sub=ev.param; break;
             case BD_EVENT_STILL_TIME: case BD_EVENT_END_OF_TITLE:
                 if (draining && ev.event==BD_EVENT_END_OF_TITLE) {
-                    draining=0; pending=0;
+                    draining=0; pending=0; notifyEnd=info->bdj_detected;
                     continue;
                 }
                 still=ev.event==BD_EVENT_STILL_TIME;
