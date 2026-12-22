@@ -268,6 +268,30 @@ static int region(void) {
     return value && *value == 'A' ? 1 : value && *value == 'B' ? 2 : 4;
 }
 
+// 这类 BD-J 设置页在按下确认后，先写候选值，再写一份确认值。
+// 通用寄存器并非所有盘都按相同方式使用，只认同一次操作中成对写入的有效值。
+typedef struct {
+    uint32_t audio, subtitle, enabled, confirmed_subtitle;
+} MenuSelection;
+
+static void menu_selection(MenuSelection *s, unsigned reg, uint32_t value) {
+    switch (reg) {
+        case 512: s->audio = value; break;
+        case 516: s->subtitle = value; break;
+        case 515: s->enabled = value; break;
+        case 522: s->confirmed_subtitle = value; break;
+        case 520:
+            if (value == s->audio && value >= 1 && value <= 32)
+                send_packet(SELECTION,value,0,0,NULL,0);
+            break;
+        case 521:
+            if (value == s->enabled && value <= 1 && s->subtitle == s->confirmed_subtitle &&
+                s->subtitle >= 1 && s->subtitle <= 255)
+                send_packet(SELECTION,0,value ? s->subtitle : 0,1,NULL,0);
+            break;
+    }
+}
+
 int main(void) {
     // 留出标准输出和错误输出给 JVM，避免日志混进二进制消息。
     output=dup(1);
@@ -304,7 +328,8 @@ open_disc:;
 
     unsigned serial=0, playlist=0, audio=0, sub=0, show_sub=0;
     int pending=0, reading=0, waiting=0, still=0, draining=0, notifyEnd=0;
-    int menu_open=0, menu_input=0;
+    int menu_open=0, menu_input=0, confirming=0;
+    MenuSelection selection={0};
     uint8_t data[61440];
     struct pollfd fd={control,POLLIN,0};
     for (;;) {
@@ -315,7 +340,11 @@ open_disc:;
         if (ready) {
             uint32_t cmd[3];
             transfer(control,cmd,sizeof(cmd),0);
-            if (menu_open && (cmd[0]==CLICK || cmd[0]==KEY)) menu_input=1;
+            if (menu_open && (cmd[0]==CLICK || cmd[0]==KEY)) {
+                menu_input=1;
+                confirming = cmd[0]==CLICK || cmd[1]==BD_VK_ENTER;
+                selection = (MenuSelection){.enabled=UINT32_MAX};
+            }
             switch (cmd[0]) {
                 case PULL: if (waiting) continue; if (cmd[1]==serial) reading=1; break;
                 case CONTINUE:
@@ -376,6 +405,10 @@ open_disc:;
             goto open_disc;
         }
         if (n<0) return fail(UNREADABLE,8);
+        if (ev.event >= 0x10000u && ev.event < 0x11000u) {
+            if (confirming && menu_open && !pending)
+                menu_selection(&selection,ev.event - 0x10000u,ev.param);
+        }
         switch (ev.event) {
             case BD_EVENT_ENCRYPTED: return fail(ENCRYPTED,8);
             case BD_EVENT_ERROR: return fail(ev.param==BD_ERROR_BDJ ? JAVA_FAILED : MENU_FAILED,8);
@@ -384,7 +417,7 @@ open_disc:;
                 if (++broken>64) return fail(UNREADABLE,8);
                 break;
             case BD_EVENT_PLAYLIST:
-                menu_input=0;
+                menu_input=confirming=0;
                 playlist=ev.param;
                 pending=1; reading=waiting=still=draining=notifyEnd=0;
                 break;

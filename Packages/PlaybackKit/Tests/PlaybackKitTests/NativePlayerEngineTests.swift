@@ -183,15 +183,19 @@ struct NativePlayerEngineTests {
         player.isMuted = true
         try await player.load(url: muxed, autoplay: false)
         try await waitUntil { player.state == .paused && player.subtitleOptions.count == 2 && player.audioOptions.count == 2 }
+        await player.seek(to: 3, exact: true)
+        try await waitUntil(timeout: 4) { abs(player.currentTime - 3) < 0.5 && !player.isSeeking }
         let second = player.subtitleOptions[1].id
         let audio = player.audioOptions[1].id
-        let menu = DiscMenuPlayer(primary: player) { _ in }
+        var returned = false
+        let menu = DiscMenuPlayer(primary: player) { _ in returned = true }
         menu.handle(.tracks(audio: 1, subtitle: 1))
         menu.handle(.selection(audio: nil, subtitle: 2))
         menu.handle(.selection(audio: 2, subtitle: nil))
         menu.dismiss()
-        try await waitUntil { player.backend.activeAudioTrackIndex == audio && player.state == .paused }
+        try await waitUntil { returned && player.backend.activeAudioTrackIndex == audio && player.state == .paused }
         #expect(player.selectedSubtitleID == second)
+        #expect(abs(player.currentTime - 3) < 0.5)
         let next = DiscMenuPlayer(primary: player) { _ in }
         next.handle(.selection(audio: nil, subtitle: 0))
         next.dismiss()

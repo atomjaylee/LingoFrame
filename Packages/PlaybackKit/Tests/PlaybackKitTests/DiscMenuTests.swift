@@ -1,3 +1,4 @@
+import AetherEngine
 import Foundation
 import Testing
 @testable import PlaybackNative
@@ -91,6 +92,29 @@ import Testing
     #expect(throws: (any Error).self) {
         try DiscMenuTransport.apply(packet([2, 0, 2, 1], [1, 2]), to: full, width: 3, height: 2)
     }
+}
+
+@Test @MainActor func discTrackNumbersSkipTrueHDCompanionsAndKeepLanguageVariants() {
+    func track(_ id: Int, _ codec: String, _ language: String) -> TrackInfo {
+        TrackInfo(id: id, name: "", codec: codec, language: language, isDefault: false)
+    }
+    let audio = [track(2,"truehd","eng"), track(3,"ac3","eng"), track(4,"ac3","deu"),
+                 track(5,"ac3","eng"), track(6,"truehd","zho"), track(7,"ac3","zho"), track(8,"dca","zho")]
+    let streams = [("truehd","eng"), ("ac3","deu"), ("ac3","eng"), ("truehd","zho"), ("dts","zho")].enumerated().map {
+        DiscStreamInfo(kind: .audio, pid: 4352 + $0.offset, codingType: 0, codec: $0.element.0, language: $0.element.1)
+    }
+    func resolve(_ number: Int) -> Int? {
+        DiscMenuPlayer.trackID(number: number, streams: streams, tracks: audio)
+    }
+    #expect((1...5).map(resolve) == [2, 4, 5, 6, 8])
+    #expect(resolve(0) == nil)
+    #expect(resolve(6) == nil)
+    #expect(DiscMenuPlayer.trackID(number: 2, streams: [], tracks: audio) == 3)
+    let subtitles = [4775, 4776].map { DiscStreamInfo(kind: .subtitle, pid: $0, codingType: 0x90,
+                                                     codec: "hdmv_pgs_subtitle", language: "zho") }
+    let tracks = [track(19,"pgssub","zho"), track(20,"pgssub","zho")]
+    #expect(DiscMenuPlayer.trackID(number: 2, streams: subtitles, tracks: tracks) == 20)
+    #expect(DiscMenuPlayer.trackID(number: 2, streams: subtitles, tracks: [tracks[0]]) == nil)
 }
 
 @Test @MainActor func discPlaylistMapsToMatchingFeature() {

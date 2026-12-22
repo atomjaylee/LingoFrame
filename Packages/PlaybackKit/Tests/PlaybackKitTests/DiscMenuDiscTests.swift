@@ -17,11 +17,14 @@ struct DiscMenuDiscTests {
         let menu: DiscMenuPlayer
         var result: String??
 
-        init(_ name: String, load: Bool = true, stallLimit: Int = 20) async throws {
+        init(_ name: String, load: Bool = true, stallLimit: Int = 20, startAt: Double? = nil) async throws {
             let url = discs.appendingPathComponent(name)
             primary = try NativePlayerEngine()
             primary.isMuted = true
-            if load { try await primary.load(url: url) }
+            if load { try await primary.load(url: url, startAt: startAt) }
+            if let startAt {
+                for _ in 0..<100 where primary.currentTime < startAt { try await Task.sleep(for: .milliseconds(50)) }
+            }
             var report: (String?) -> Void = { _ in }
             menu = DiscMenuPlayer(primary: primary) { report($0) }
             menu.stallLimit = stallLimit
@@ -103,12 +106,24 @@ struct DiscMenuDiscTests {
     @Test func javaMenuRunsWithBundledRuntime() async throws {
         let s = try await Session("java", load: false, stallLimit: 40)
         defer { s.close() }
-        #expect(await s.wait(45) { pixel(s.menu.overlay, 200, 150) == [255, 0, 0, 255] })
+        #expect(await s.wait(45) { s.menu.interactive && pixel(s.menu.overlay, 200, 150) == [255, 0, 0, 255] })
         #expect(s.menu.overlay?.width == 1920)
         s.menu.key(.enter)
         #expect(await s.wait { pixel(s.menu.overlay, 200, 150) == [0, 255, 0, 255] })
         #expect(pixel(s.menu.overlay, 20, 20)?.last == 0)
+        #expect(await s.wait(2) { s.menu.changedAudio == 4 && s.menu.changedSubtitle == 8 })
         #expect(s.result == nil)
+    }
+
+    @Test func returningToSameFeatureAfterSettingsKeepsPosition() async throws {
+        let s = try await Session("menu", startAt: 35)
+        defer { s.close() }
+        #expect(await s.wait { s.menu.interactive && s.menu.overlay != nil })
+        #expect((34...37).contains(s.primary.currentTime))
+        s.menu.handle(.selection(audio: nil, subtitle: 0))
+        s.menu.pointer(x: 100.0 / 640, y: 80.0 / 360, click: true)
+        #expect(await s.wait { s.result != nil && s.primary.state == .playing })
+        #expect((34...37).contains(s.primary.currentTime))
     }
 
     @Test func titleAndChapterSelectionWork() async throws {

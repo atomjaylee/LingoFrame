@@ -5,6 +5,7 @@ import java.awt.event.KeyEvent;
 import java.awt.event.KeyListener;
 import javax.tv.xlet.Xlet;
 import javax.tv.xlet.XletContext;
+import org.bluray.system.RegisterAccess;
 import org.havi.ui.HScene;
 import org.havi.ui.HSceneFactory;
 
@@ -38,6 +39,14 @@ public class TestMenu extends Component implements Xlet, KeyListener {
 
     public void keyPressed(KeyEvent event) {
         if (event.getKeyCode() != KeyEvent.VK_ENTER) return;
+        // 模拟只在菜单内暂存设置的光盘，不触发新的播放列表。
+        RegisterAccess registers = RegisterAccess.getInstance();
+        registers.setGPR(512, 4);
+        registers.setGPR(520, 4);
+        registers.setGPR(516, 8);
+        registers.setGPR(515, 1);
+        registers.setGPR(522, 8);
+        registers.setGPR(521, 1);
         color = Color.green;
         repaint();
     }

@@ -1,0 +1,17 @@
+--- a/src/libbluray/bluray.c
++++ b/src/libbluray/bluray.c
+@@ -1341,6 +1341,13 @@ int bdpriv_reg_write(BLURAY *bd, int psr, int reg, uint32_t value, uint32_t psr_value_mask)
+         }
+         return res;
+     } else {
+-        return bd_gpr_write(bd->regs, reg, value);
++        int res = bd_gpr_write(bd->regs, reg, value);
++        /* Pixon: forward the menu's staged and confirmed track registers.
++         * Keep ordinary playback stream events separate. */
++        if (!res && (reg == 512 || reg == 515 || reg == 516 ||
++                     reg == 520 || reg == 521 || reg == 522)) {
++            _queue_event(bd, 0x10000u + reg, value);
++        }
++        return res;
+     }
+ }

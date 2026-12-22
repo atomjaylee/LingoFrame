@@ -16,6 +16,8 @@ public final class DiscMenuPlayer {
     public var playingIntro: Bool { !hadMenu && video != nil }
     private let primary: NativePlayerEngine
     private let wasPlaying: Bool
+    private let returnPosition: Double
+    private var returning = false
     private let finished: (String?) -> Void
     @ObservationIgnored private var menuSource: RemoteDiscSource?
     @ObservationIgnored private var transport: DiscMenuTransport?
@@ -23,8 +25,8 @@ public final class DiscMenuPlayer {
     @ObservationIgnored private var timeout: Task<Void, Never>?
     private var audio = 0
     private var subtitle: Int?
-    private var changedAudio: Int?
-    private var changedSubtitle: Int?
+    private(set) var changedAudio: Int?
+    private(set) var changedSubtitle: Int?
     private var hadMenu = false
     private var still = false
     private var hold = 0
@@ -35,6 +37,7 @@ public final class DiscMenuPlayer {
     public init(primary: NativePlayerEngine, finished: @escaping (String?) -> Void) {
         self.primary = primary
         self.wasPlaying = primary.state == .playing
+        self.returnPosition = primary.currentTime
         self.finished = finished
     }
 
@@ -118,6 +121,12 @@ public final class DiscMenuPlayer {
             if let feature = Self.feature(title: title, duration: duration, in: primary.discTitles,
                                           selected: primary.selectedDiscTitleID, current: primary.duration) {
                 if !hadMenu { finish("此原盘没有可用菜单，已返回正片"); return }
+                // 设置页确认后，部分盘会用从零开始的 PLAY 交还正片。切章节或版本仍按盘内目标定位。
+                if start < 1, primary.selectedDiscTitleID == feature, primary.isPlayingFeature,
+                   changedAudio != nil || changedSubtitle != nil {
+                    returnToFeature(play: true)
+                    return
+                }
                 let target = start < 1 ? 0 : start
                 stop()
                 loading = true
@@ -220,27 +229,87 @@ public final class DiscMenuPlayer {
         }
     }
 
-    /// 盘内轨道从 1 开始编号。换音轨会异步重建播放会话，必须在定位和字幕选择之后执行。
-    private func applyTracks(audio: Int?, subtitle: Int?) {
-        if let subtitle {
-            if subtitle == 0 { primary.selectSubtitle(nil) }
-            else if primary.subtitleOptions.indices.contains(subtitle - 1) {
-                let id = primary.subtitleOptions[subtitle - 1].id
-                if primary.selectedSubtitleID != id { primary.selectSubtitle(id) }
+    /// 蓝光菜单按播放列表编号，解码器还会把 TrueHD 的 AC-3 兼容音轨单列出来。
+    /// 先排除多出来的兼容轨，再按格式、语言和同类轨道的顺序匹配。DVD 没有这张表。
+    static func trackID(number: Int, streams: [DiscStreamInfo], tracks: [TrackInfo]) -> Int? {
+        guard number > 0 else { return nil }
+        if streams.isEmpty { return number <= tracks.count ? tracks[number - 1].id : nil }
+        guard number <= streams.count else { return nil }
+        let stream = streams[number - 1]
+        var candidates = tracks
+        if stream.kind == .audio && tracks.count > streams.count {
+            candidates = tracks.enumerated().compactMap { i, track in
+                if i > 0, track.codec == "ac3", tracks[i - 1].codec == "truehd",
+                   tracks[i - 1].language == track.language { return nil }
+                return track
             }
         }
-        if let audio, primary.audioOptions.indices.contains(audio - 1) {
-            let id = primary.audioOptions[audio - 1].id
-            if primary.selectedAudioID != id { primary.selectAudio(id) }
+        func matches(_ track: TrackInfo) -> Bool {
+            let codec = ["dca": "dts", "pgssub": "hdmv_pgs_subtitle"][track.codec] ?? track.codec
+            return (stream.codec == nil || stream.codec == codec) &&
+                (stream.language == nil || stream.language == track.language)
+        }
+        if candidates.count == streams.count && matches(candidates[number - 1]) {
+            return candidates[number - 1].id
+        }
+        let equivalent = streams.filter { $0.codec == stream.codec && $0.language == stream.language }
+        let matching = candidates.filter(matches)
+        guard matching.count == equivalent.count else { return nil }
+        return matching[equivalent.filter { $0.pid < stream.pid }.count].id
+    }
+
+    @discardableResult
+    private func applyTracks(audio: Int?, subtitle: Int?) -> Int? {
+        let backend = primary.backend
+        let streams = backend.selectedDiscTitle?.streams ?? []
+        if let subtitle {
+            if subtitle == 0 { primary.selectSubtitle(nil) }
+            else if let id = Self.trackID(number: subtitle, streams: streams.filter { $0.kind == .subtitle },
+                                          tracks: backend.subtitleTracks), primary.selectedSubtitleID != id {
+                primary.selectSubtitle(id)
+            }
+        }
+        // 换音轨会重建播放会话，必须在定位和字幕选择之后执行。
+        if let audio, let id = Self.trackID(number: audio, streams: streams.filter { $0.kind == .audio },
+                                            tracks: backend.audioTracks), primary.selectedAudioID != id {
+            primary.selectAudio(id)
+            return id
+        }
+        return nil
+    }
+
+    public func dismiss() { returnToFeature(play: wasPlaying) }
+
+    private func returnToFeature(play: Bool) {
+        guard !returning else { return }
+        returning = true
+        stop()
+        guard let audioID = applyTracks(audio: changedAudio, subtitle: changedSubtitle) else {
+            if play { primary.play() }
+            finished(nil)
+            return
+        }
+        // audioOptions 的选择会先变，但换轨重载完成时才有可靠的播放位置。
+        loading = true
+        interactive = false
+        playback = Task { [weak self] in
+            guard let self else { return }
+            for _ in 0..<400 {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                if primary.state.isFailed || primary.state == .idle { break }
+                guard primary.state.isActive, primary.backend.activeAudioTrackIndex == audioID else { continue }
+                if abs(primary.currentTime - returnPosition) > 0.5 {
+                    await primary.seek(to: returnPosition, exact: true)
+                }
+                guard !Task.isCancelled else { return }
+                if play { primary.play() }
+                finished(nil)
+                return
+            }
+            finish("无法切换到所选音轨")
         }
     }
 
-    public func dismiss() {
-        stop()
-        if wasPlaying { primary.play() }
-        applyTracks(audio: changedAudio, subtitle: changedSubtitle)
-        finished(nil)
-    }
     private func finish(_ message: String?) {
         stop()
         if wasPlaying { primary.play() }
