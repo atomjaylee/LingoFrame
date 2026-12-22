@@ -25,6 +25,9 @@ public final class DiscMenuPlayer {
     private var hadMenu = false
     private var still = false
     private var hold = 0
+    private var serial: UInt32 = 0
+    /// 菜单出现前，连续多少秒没有任何播放进展就放弃。
+    var stallLimit = 55
 
     public init(primary: NativePlayerEngine, finished: @escaping (String?) -> Void) {
         self.primary = primary
@@ -38,9 +41,9 @@ public final class DiscMenuPlayer {
 
     func open(url: URL, headers: [String: String], contents: URL) {
         if wasPlaying { primary.pause() }
-        let channel = DiscMenuTransport(contents: contents) { [weak self] message in self?.handle(message) }
+        let channel = DiscMenuTransport(contents: contents, region: .current) { [weak self] message in self?.handle(message) }
         transport = channel
-        channel.start(url: url, headers: headers)
+        channel.start(url: url, headers: headers, shared: primary.shareDiscSource())
         armTimeout()
     }
 
@@ -48,10 +51,34 @@ public final class DiscMenuPlayer {
         timeout?.cancel()
         guard !hadMenu else { return }
         timeout = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(55)) } catch { return }
-            guard let self, !self.hadMenu else { return }
-            self.finish("原盘菜单没有响应，已返回正片")
+            var idle = 0, last = -1.0
+            while true {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, !self.hadMenu else { return }
+                // 片头可能长达几分钟，只要画面还在走就继续等。
+                if let video = self.video, video.state == .playing, video.currentTime != last {
+                    last = video.currentTime
+                    idle = 0
+                    continue
+                }
+                idle += 1
+                if idle >= self.stallLimit {
+                    self.finish("原盘菜单没有响应，已返回正片")
+                    return
+                }
+            }
         }
+    }
+
+    /// 跳过当前片头。盘内程序照常收到播放结束的通知，不会漏掉初始化。
+    public func skipIntro() {
+        guard playingIntro else { return }
+        playback?.cancel()
+        video?.stop()
+        video = nil
+        loading = true
+        transport?.send(7, serial)
+        armTimeout()
     }
 
     public func key(_ key: Key) { transport?.send(5, key.rawValue) }
@@ -76,25 +103,34 @@ public final class DiscMenuPlayer {
             if image != nil { loading = false; hadMenu = true }
         case .menu(let value): interactive = value
         case .tracks(let audio, let subtitle): self.audio = audio; self.subtitle = subtitle
-        case .playlist(let stream, let duration, let start):
+        case .playlist(let stream, let duration, let start, let title):
+            serial = stream.serial
             if showingDVDStill { background = nil; showingDVDStill = false }
             armTimeout()
             still = false
             hold = 0
             // 选择正片或章节时交还原播放管线，保留原有音轨、字幕、快进和 Emby 上报。
-            if duration > 0, abs(primary.duration - duration) < 0.5 {
+            if let feature = Self.feature(title: title, duration: duration, in: primary.discTitles,
+                                          selected: primary.selectedDiscTitleID, current: primary.duration) {
                 if !hadMenu { finish("此原盘没有可用菜单，已返回正片"); return }
                 let target = start < 1 ? 0 : start
                 stop()
-                if primary.audioOptions.indices.contains(audio-1) {
-                    let id = primary.audioOptions[audio-1].id
-                    if primary.selectedAudioID != id { primary.selectAudio(id) }
-                }
-                if let subtitle, primary.subtitleOptions.indices.contains(subtitle-1) {
-                    primary.selectSubtitle(primary.subtitleOptions[subtitle-1].id)
-                }
                 playback = Task { [weak self] in
                     guard let self else { return }
+                    if primary.discTitles.contains(where: { $0.id == feature }) {
+                        loading = true
+                        guard await primary.selectDiscTitle(feature) else {
+                            if !Task.isCancelled { finish("无法打开所选版本") }
+                            return
+                        }
+                    }
+                    if primary.audioOptions.indices.contains(audio-1) {
+                        let id = primary.audioOptions[audio-1].id
+                        if primary.selectedAudioID != id { primary.selectAudio(id) }
+                    }
+                    if let subtitle, primary.subtitleOptions.indices.contains(subtitle-1) {
+                        primary.selectSubtitle(primary.subtitleOptions[subtitle-1].id)
+                    }
                     await primary.seek(to: target, exact: true)
                     guard !Task.isCancelled else { return }
                     primary.play()
@@ -106,6 +142,19 @@ public final class DiscMenuPlayer {
         case .end(let freeze, let seconds): still = freeze; hold = seconds
         case .failure(let reason): finish(reason)
         }
+    }
+
+    /// 盘内选择的播放列表对应哪个影片标题。花絮和菜单背景返回 nil，留在菜单播放器里。
+    static func feature(title: Int?, duration: Double, in titles: [DiscTitleOption],
+                        selected: Int?, current: Double) -> Int? {
+        guard duration > 0, title != -1 else { return nil }
+        func matches(_ value: Double) -> Bool { abs(value - duration) < 0.5 }
+        guard let main = titles.first(where: { $0.id == 0 }) else { return matches(current) ? 0 : nil }
+        let found = titles.first { $0.id == title && matches($0.duration) }
+            ?? titles.first { $0.id == selected && matches(current) }
+            ?? titles.first { matches($0.duration) }
+        guard let found, found.id == 0 || found.duration >= main.duration * 0.6 else { return nil }
+        return found.id
     }
 
     private func showStill(_ bytes: Data, serial: UInt32, seconds: Int) {

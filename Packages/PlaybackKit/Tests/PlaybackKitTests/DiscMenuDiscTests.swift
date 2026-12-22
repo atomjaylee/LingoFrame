@@ -1,0 +1,127 @@
+import AppKit
+import Foundation
+import Testing
+@testable import PlaybackNative
+
+private let discBuild = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().appendingPathComponent("../../../../build/DiscMenu").standardizedFileURL
+private let discs = discBuild.appendingPathComponent("test")
+private let discsReady = FileManager.default.fileExists(atPath: discs.appendingPathComponent("java").path)
+
+/// 用生成的小型原盘跑完整流程：菜单进程、导航、交还正片。
+/// 先运行 Tools/DiscMenu/build.sh 和 Tools/DiscMenu/test/make_discs.py，缺少时跳过。
+@Suite(.serialized, .enabled(if: discsReady)) @MainActor
+struct DiscMenuDiscTests {
+    @MainActor private final class Session {
+        let primary: NativePlayerEngine
+        let menu: DiscMenuPlayer
+        var result: String??
+
+        init(_ name: String, load: Bool = true, stallLimit: Int = 20) async throws {
+            let url = discs.appendingPathComponent(name)
+            primary = try NativePlayerEngine()
+            primary.isMuted = true
+            if load { try await primary.load(url: url) }
+            var report: (String?) -> Void = { _ in }
+            menu = DiscMenuPlayer(primary: primary) { report($0) }
+            menu.stallLimit = stallLimit
+            report = { [weak self] in self?.result = .some($0) }
+            menu.open(url: url, headers: [:], contents: discBuild.appendingPathComponent("Contents"))
+        }
+
+        func wait(_ seconds: Double = 30, _ condition: () -> Bool) async -> Bool {
+            let end = ContinuousClock.now + .seconds(seconds)
+            while ContinuousClock.now < end {
+                if condition() { return true }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return condition()
+        }
+
+        func close() {
+            menu.stop()
+            primary.stop()
+        }
+    }
+
+    private func pixel(_ image: CGImage?, _ x: Int, _ y: Int) -> [UInt8]? {
+        guard let image, let data = image.dataProvider?.data as Data? else { return nil }
+        return Array(data.dropFirst((y * image.width + x) * 4).prefix(4))
+    }
+
+    @Test(arguments: ["menu", "menu.iso"]) func menuOpensOtherCutInMainPlayer(_ name: String) async throws {
+        let s = try await Session(name)
+        defer { s.close() }
+        #expect(s.primary.discTitles.map { Int($0.duration.rounded()) } == [90, 80, 25, 25])
+        #expect(await s.wait { s.menu.overlay != nil && s.menu.interactive })
+        // 第三个按钮是加长版，应当在主播放器里打开，保留进度、字幕和音轨功能。
+        s.menu.pointer(x: 100.0 / 640, y: 260.0 / 360, click: true)
+        #expect(await s.wait { s.result != nil })
+        #expect(s.result == .some(nil))
+        #expect(s.primary.selectedDiscTitleID == 1)
+        #expect(abs(s.primary.duration - 80) < 0.5)
+        #expect(s.primary.isPlayingFeature)
+        #expect(await s.wait { s.primary.state == .playing && s.primary.currentTime > 0.2 })
+        await s.primary.seek(to: 60, exact: true)
+        #expect(await s.wait { s.primary.currentTime > 60 && s.primary.currentTime < 70 })
+    }
+
+    @Test func extraStaysInMenuAndKeysReachFeature() async throws {
+        let s = try await Session("menu")
+        defer { s.close() }
+        #expect(await s.wait { s.menu.overlay != nil && s.menu.interactive })
+        let normal = pixel(s.menu.overlay, 100, 170)
+        s.menu.key(.down)
+        #expect(await s.wait { pixel(s.menu.overlay, 100, 170) != normal })
+        s.menu.key(.enter)
+        #expect(await s.wait { s.menu.overlay == nil && s.menu.video?.state == .playing })
+        #expect(s.result == nil)
+        s.menu.topMenu()
+        #expect(await s.wait { s.menu.overlay != nil && s.menu.interactive })
+        s.menu.pointer(x: 100.0 / 640, y: 80.0 / 360, click: true)
+        #expect(await s.wait { s.result != nil })
+        #expect(s.primary.selectedDiscTitleID == 0)
+        #expect(await s.wait { s.primary.state == .playing })
+    }
+
+    @Test func playingIntroIsNotTreatedAsStalled() async throws {
+        let s = try await Session("intro", stallLimit: 4)
+        defer { s.close() }
+        #expect(await s.wait { s.menu.playingIntro })
+        #expect(await s.wait { s.menu.overlay != nil })
+        #expect(s.result == nil)
+    }
+
+    @Test func introCanBeSkipped() async throws {
+        let s = try await Session("intro")
+        defer { s.close() }
+        #expect(await s.wait { s.menu.playingIntro && s.menu.video?.state == .playing })
+        s.menu.skipIntro()
+        #expect(await s.wait(4) { s.menu.overlay != nil })
+    }
+
+    @Test func javaMenuRunsWithBundledRuntime() async throws {
+        let s = try await Session("java", load: false, stallLimit: 40)
+        defer { s.close() }
+        #expect(await s.wait(45) { pixel(s.menu.overlay, 200, 150) == [255, 0, 0, 255] })
+        #expect(s.menu.overlay?.width == 1920)
+        s.menu.key(.enter)
+        #expect(await s.wait { pixel(s.menu.overlay, 200, 150) == [0, 255, 0, 255] })
+        #expect(pixel(s.menu.overlay, 20, 20)?.last == 0)
+        #expect(s.result == nil)
+    }
+
+    @Test func titleAndChapterSelectionWork() async throws {
+        let player = try NativePlayerEngine()
+        defer { player.stop() }
+        player.isMuted = true
+        try await player.load(url: discs.appendingPathComponent("menu.iso"))
+        #expect(player.discChapters.count == 1)
+        #expect(await player.selectDiscTitle(2))
+        #expect(abs(player.duration - 25) < 0.5)
+        #expect(!player.isPlayingFeature)
+        #expect(await player.selectDiscTitle(0))
+        #expect(player.isPlayingFeature)
+        #expect(await !player.selectDiscTitle(99))
+    }
+}

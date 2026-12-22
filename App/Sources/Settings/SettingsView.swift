@@ -1,6 +1,7 @@
 import AppKit
 import DesignSystem
 import Foundation
+import PlaybackKit
 import SwiftUI
 import TMDBKit
 
@@ -9,6 +10,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(ThemeStore.self) private var store
     @Environment(\.theme) private var theme
+    @AppStorage(DiscRegion.defaultsKey) private var discRegion = DiscRegion.automatic
     @State private var showsAdvanced = false
     @State private var token = ""
     @State private var apiBase = ""
@@ -36,6 +38,25 @@ struct SettingsView: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .frame(width: 280)
+                    }
+                }
+                settingsSection("蓝光原盘", icon: "opticaldisc") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("播放区域")
+                            Text("原盘菜单提示区域不符时，改成光盘包装上标注的区域")
+                                .font(.system(size: 12))
+                                .foregroundStyle(theme.colors.inkMuted.color)
+                        }
+                        Spacer(minLength: 20)
+                        Picker("播放区域", selection: $discRegion) {
+                            Text("跟随系统").tag(DiscRegion.automatic)
+                            Text("A 区").tag(DiscRegion.a)
+                            Text("B 区").tag(DiscRegion.b)
+                            Text("C 区").tag(DiscRegion.c)
+                        }
+                        .labelsHidden()
+                        .frame(width: 160)
                     }
                 }
                 settingsSection("影视资料", icon: "photo.on.rectangle.angled") {
@@ -98,7 +119,7 @@ struct SettingsView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("设置").font(.system(size: 24, weight: .semibold))
-                Text("外观偏好与影视资料")
+                Text("外观、原盘与影视资料")
                     .font(.system(size: 12))
                     .foregroundStyle(theme.colors.inkMuted.color)
             }

@@ -38,6 +38,7 @@ static void dvd_focus(DVDMenu *m) {
     if (ig.w != m->canvas || ig.h != m->height) resize(&ig, m->canvas, m->height);
     if (!ig.pixels) return;
     memset(ig.pixels, 0, ig.w * ig.h * 4);
+    mark(&ig, 0, 0, ig.w, ig.h);
     unsigned left = area.sx * ig.w / m->width, right = area.ex * ig.w / m->width;
     for (unsigned y = area.sy; y <= area.ey && y < ig.h; y++) {
         for (unsigned x = left; x <= right && x < ig.w; x++) {
@@ -56,6 +57,7 @@ static int dvd_command(DVDMenu *m, uint32_t cmd[3]) {
         return dvdnav_menu_call(nav, DVD_MENU_Root) == DVDNAV_STATUS_OK ||
                dvdnav_menu_call(nav, DVD_MENU_Title) == DVDNAV_STATUS_OK;
     }
+    if (cmd[0] == SKIP) return cmd[1] == m->serial && dvdnav_next_pg_search(nav) == DVDNAV_STATUS_OK;
     if (!dvd_buttons(pci)) return 0;
     if (cmd[0] == POINTER || cmd[0] == CLICK) {
         if (!m->canvas || cmd[1] >= m->canvas || cmd[2] >= m->height) return 0;
@@ -80,7 +82,7 @@ static int play_dvd(void) {
     int pos = 0;
     dvdnav_stream_cb cb = {.pf_seek=dvd_seek, .pf_read=dvd_read};
     if (dvdnav_open_stream(&m.nav, &pos, &cb) != DVDNAV_STATUS_OK) {
-        send_packet(ERROR_DISC,0,0,0,NULL,0);
+        send_packet(ERROR_DISC,0,0,0,NULL,0); // NO_MENU
         return 10;
     }
     dvdnav_t *nav = m.nav;

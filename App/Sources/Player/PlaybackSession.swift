@@ -53,7 +53,12 @@ final class PlaybackSession {
     private(set) var siblings: [EmbyItem] = []
     private(set) var localURL: URL?
     private(set) var discMenu: DiscMenuPlayer?
-    var hasDiscMenu: Bool { stream?.isDisc == true || localURL?.pathExtension.lowercased() == "iso" }
+    var hasDiscMenu: Bool {
+        stream?.isDisc == true || localURL?.pathExtension.lowercased() == "iso" || isDiscFolder
+    }
+    private var isDiscFolder = false
+    /// 看花絮时上报的仍是影片位置，避免把花絮进度记到影片上。
+    @ObservationIgnored private var featurePosition: (title: Int, seconds: Double, duration: Double)?
 
     private(set) var errorMessage: String?
     /// 这次播放的准备方式，诊断用：直接加载或详情页预热复用。
@@ -162,6 +167,7 @@ final class PlaybackSession {
             engine.beginStartupMeasurement(context: "本地文件")
             errorMessage = nil
             localURL = url
+            isDiscFolder = LocalDiscFolder.root(of: url) != nil
             subtitleNote = "本地视频暂不支持逐句学习，请从资源库打开带字幕的影片"
             do {
                 try await engine.load(url: url)
@@ -241,6 +247,8 @@ final class PlaybackSession {
             mark("开始播放器")
             try await engine.load(url: stream.url, id: item.id, startAt: start, durationHint: durationHint,
                                   httpHeaders: client.playbackHTTPHeaders)
+            await restoreDiscTitle(at: start)
+            guard generation == loadGeneration else { return }
             startReporting(generation: generation)
             if item.kind == .episode, let seriesID = item.seriesId {
                 let loaded = (try? await client.episodes(of: seriesID, season: item.seasonId)) ?? []
@@ -285,6 +293,8 @@ final class PlaybackSession {
             errorMessage = error.localizedDescription
             return
         }
+        await restoreDiscTitle(at: start)
+        guard generation == loadGeneration else { return }
         startReporting(generation: generation)
         if prepared.item.kind == .episode, let seriesID = prepared.item.seriesId {
             let loaded = (try? await client.episodes(of: seriesID, season: prepared.item.seasonId)) ?? []
@@ -324,6 +334,12 @@ final class PlaybackSession {
 
     /// 播放到结尾：立即上报停止（Emby 会据此把这一集标记为已看）。
     func handleEnded() {
+        if !engine.isPlayingFeature, let featurePosition {
+            // 花絮播完回到影片原来的位置，不算看完影片。
+            Task { await openDiscTitle(featurePosition.title, at: featurePosition.seconds) }
+            return
+        }
+        if let discTitleKey { UserDefaults.standard.removeObject(forKey: discTitleKey) }
         reporter?.cancel()
         reporter = nil
         guard reportedStart else { return }
@@ -338,13 +354,15 @@ final class PlaybackSession {
         let startedDisc = reporter != nil && stream?.isDisc == true && (engine.state == .playing || engine.state == .paused)
         reporter?.cancel()
         reporter = nil
-        let stopped = reportedStart || startedDisc ? makeReport(.stopped, ended: engine.state == .ended) : nil
+        let stopped = reportedStart || startedDisc ? makeReport(.stopped, ended: engine.state == .ended && engine.isPlayingFeature) : nil
         reportedStart = false
         engine.stop()
         item = nil
         siblings = []
         stream = nil
         localURL = nil
+        isDiscFolder = false
+        featurePosition = nil
         subtitleTask?.cancel()
         ticker?.cancel()
         nextPreparationTask?.cancel()
@@ -808,10 +826,57 @@ final class PlaybackSession {
               engine.state.isActive else { return }
         let menu = DiscMenuPlayer(primary: engine) { [weak self] message in
             self?.discMenu = nil
+            self?.rememberDiscTitle()
             if let message { self?.flash(message) }
         }
         discMenu = menu
         menu.start(url: url, headers: client?.playbackHTTPHeaders ?? [:])
+    }
+
+    // MARK: 原盘标题
+
+    /// 用户选择的影片版本按片源保存，续播时回到同一版本。
+    private var discTitleKey: String? {
+        guard let serverID, let stream, stream.isDisc else { return nil }
+        return "disc.title.\(serverID).\(stream.mediaSource.id)"
+    }
+
+    private func rememberDiscTitle() {
+        guard let discTitleKey, let title = engine.selectedDiscTitleID, engine.isPlayingFeature else { return }
+        if title == 0 { UserDefaults.standard.removeObject(forKey: discTitleKey) }
+        else { UserDefaults.standard.set(title, forKey: discTitleKey) }
+    }
+
+    private func restoreDiscTitle(at start: Double?) async {
+        guard let discTitleKey else { return }
+        guard let start, start > 0 else {
+            UserDefaults.standard.removeObject(forKey: discTitleKey)
+            return
+        }
+        let title = UserDefaults.standard.integer(forKey: discTitleKey)
+        guard title > 0, await engine.selectDiscTitle(title) else { return }
+        await engine.seek(to: start, exact: true)
+    }
+
+    func selectDiscTitle(_ id: Int) {
+        guard id != engine.selectedDiscTitleID else { return }
+        let resume = featurePosition?.title == id ? featurePosition?.seconds : nil
+        Task { await openDiscTitle(id, at: resume) }
+    }
+
+    private func openDiscTitle(_ id: Int, at position: Double?) async {
+        if engine.isPlayingFeature, let current = engine.selectedDiscTitleID {
+            featurePosition = (current, engine.absoluteTime, engine.duration)
+        }
+        let generation = loadGeneration
+        guard await engine.selectDiscTitle(id) else {
+            if generation == loadGeneration { flash("无法打开所选标题") }
+            return
+        }
+        guard generation == loadGeneration else { return }
+        if let position, position > 0 { await engine.seek(to: position, exact: true) }
+        engine.play()
+        rememberDiscTitle()
     }
 
     func togglePlay() {
@@ -946,10 +1011,12 @@ final class PlaybackSession {
             event = e
             if let p { paused = p }
         }
-        let duration = engine.duration.isFinite && engine.duration > 0 ? engine.duration : durationHint
+        let extra = engine.isPlayingFeature ? nil : featurePosition
+        let duration = extra?.duration
+            ?? (engine.duration.isFinite && engine.duration > 0 ? engine.duration : durationHint)
         let report = PlaybackReport(
             itemId: item.id, mediaSourceId: stream.mediaSource.id, playSessionId: stream.playSessionID,
-            positionSeconds: engine.absoluteTime,
+            positionSeconds: extra?.seconds ?? engine.absoluteTime,
             isPaused: paused, isMuted: engine.isMuted, playMethod: stream.method, playbackRate: engine.rate,
             eventName: event, durationSeconds: stream.isDisc ? duration : nil)
         if case .start = kind { return report }

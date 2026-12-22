@@ -37,10 +37,17 @@ jobs:
 
       - name: Build native Blu-ray menu helper
         run: |
-          brew install xcodegen meson ninja ant
-          export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
-          export PATH="$JAVA_HOME/bin:$PATH"
+          brew install xcodegen meson ninja ant ffmpeg
           Tools/DiscMenu/build.sh
+
+      - name: Run tests
+        run: |
+          set -euo pipefail
+          python3 Tools/DiscMenu/test/make_discs.py
+          test -f build/DiscMenu/test/menu.iso
+          for package in LearningCore Workspace MediaServerKit PlaybackCore PlaybackKit; do
+            swift test --package-path "Packages/$package"
+          done
 
       - name: Generate Xcode project
         run: xcodegen generate

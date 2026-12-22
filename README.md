@@ -8,11 +8,9 @@ macOS 上的看剧学英语播放器：片源来自 Emby，底层播放对标 In
 
 ## 运行
 
-需要 Xcode 26、JDK 17、XcodeGen、Meson、Ninja 和 Ant（`brew install xcodegen meson ninja ant`）。Xcode 工程由 `project.yml` 生成，不纳入版本管理。
+需要 Xcode 26、XcodeGen、Meson、Ninja 和 Ant（`brew install xcodegen meson ninja ant`）。JDK 17 由构建脚本自动下载。Xcode 工程由 `project.yml` 生成，不纳入版本管理。
 
 ```bash
-export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
-export PATH="$JAVA_HOME/bin:$PATH"
 Tools/DiscMenu/build.sh
 xcodegen generate
 ```
@@ -31,9 +29,9 @@ xcodebuild -project ELEnglish.xcodeproj -scheme ELEnglish -derivedDataPath build
 
 ## 蓝光和 DVD 原盘菜单
 
-本地和 Emby 的蓝光和 DVD ISO 默认直接播放正片。点控制栏的光碟按钮进入碟片菜单，使用鼠标或方向键和回车操作。按 Esc 返回原播放位置，按删除键回到碟片主菜单，M 调出碟片提供的弹出菜单。
+本地和 Emby 的蓝光和 DVD ISO 默认直接播放正片，本地 BDMV 文件夹也能打开。点控制栏的光碟按钮进入碟片菜单，使用鼠标或方向键和回车操作。按 Esc 返回原播放位置，按删除键回到碟片主菜单，M 调出碟片提供的弹出菜单，S 跳过片头。旁边的标题按钮可以直接选择其他版本、花絮和章节。
 
-普通图形菜单无需安装 Java。使用 Java 交互菜单（BD-J）时，需在 `/Library/Java/JavaVirtualMachines` 中安装与电脑架构匹配的 JDK 17。安装包只包含菜单组件。加密盘不支持，部分原盘没有可用菜单。修改 `Tools/DiscMenu/` 下的菜单进程代码后需重新运行 `Tools/DiscMenu/build.sh`。
+Java 交互菜单（BD-J）使用随应用附带的精简 Java 17，无需另外安装。菜单提示区域不符时，在设置里更改播放区域。加密盘不支持，部分原盘没有可用菜单。修改 `Tools/DiscMenu/` 下的菜单进程代码后需重新运行 `Tools/DiscMenu/build.sh`。菜单测试还需要 ffmpeg，先运行 `python3 Tools/DiscMenu/test/make_discs.py` 生成测试盘，缺少时相关测试会跳过。
 
 ## 自动打包与版本
 

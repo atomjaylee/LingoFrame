@@ -38,3 +38,81 @@ import Testing
     #expect(reader.read(&bytes, size: 2) == 2)
     #expect(bytes == [1, 2])
 }
+
+@Test func menuStreamDoesNotRetainConsumedVideo() {
+    func footprint() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        _ = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return info.phys_footprint
+    }
+    let stream = MenuStream(serial: 1) {}
+    var bytes = [UInt8](repeating: 0, count: 32768)
+    let before = footprint()
+    var peak = before
+    for index in 0..<16000 {
+        stream.supply(Data(repeating: 7, count: 61440))
+        #expect(stream.read(&bytes, size: 32768) == 32768)
+        #expect(stream.read(&bytes, size: 32768) == 28672)
+        if index % 100 == 0 { peak = max(peak, footprint()) }
+    }
+    // 送入约 1 GB。其他测试可能同时占用内存，因此只要求远低于总量。
+    #expect(peak - before < 200 << 20)
+}
+
+@Test func menuImageAppliesOnlyChangedRegion() throws {
+    func packet(_ rect: [UInt32], _ pixels: [UInt32]) -> Data {
+        (rect + pixels).withUnsafeBytes { Data($0) }
+    }
+    let full = try DiscMenuTransport.apply(packet([0, 0, 3, 2], [1, 2, 3, 4, 5, 6]), to: nil, width: 3, height: 2)
+    let next = try DiscMenuTransport.apply(packet([1, 1, 2, 1], [8, 9]), to: full, width: 3, height: 2)
+    #expect(next.withUnsafeBytes { Array($0.bindMemory(to: UInt32.self)) } == [1, 2, 3, 4, 8, 9])
+    #expect(try DiscMenuTransport.apply(Data(), to: next, width: 0, height: 0).isEmpty)
+    #expect(throws: (any Error).self) {
+        try DiscMenuTransport.apply(packet([2, 0, 2, 1], [1, 2]), to: full, width: 3, height: 2)
+    }
+}
+
+@Test @MainActor func discPlaylistMapsToMatchingFeature() {
+    let titles = [(0, 7200.0), (1, 7200), (2, 6900), (3, 600)].map { DiscTitleOption(id: $0.0, duration: $0.1) }
+    func feature(_ title: Int?, _ duration: Double) -> Int? {
+        DiscMenuPlayer.feature(title: title, duration: duration, in: titles, selected: 0, current: 7200)
+    }
+    #expect(feature(1, 7200) == 1)       // 时长相同的另一语言版本
+    #expect(feature(2, 6900) == 2)       // 其他剪辑版本
+    #expect(feature(3, 600) == nil)      // 花絮留在菜单里
+    #expect(feature(-1, 7200) == nil)    // 循环拼成的菜单背景
+    #expect(feature(nil, 7200) == 0)     // DVD 没有编号，沿用当前标题
+    #expect(feature(nil, 0) == nil)
+    #expect(DiscMenuPlayer.feature(title: nil, duration: 90, in: [], selected: nil, current: 90) == 0)
+}
+
+@Test func discRegionFollowsSystemRegion() {
+    #expect(["CN", "HK", "TW", "JP", "US", "GB", "DE", nil].map { DiscRegion.code(for: $0) }
+        == ["C", "A", "A", "A", "A", "B", "B", "A"])
+    #expect(DiscRegion.b.code == "B")
+}
+
+@Test func discFolderReadsAsPaddedSectors() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let playlist = root.appendingPathComponent("BDMV/PLAYLIST")
+    try FileManager.default.createDirectory(at: playlist, withIntermediateDirectories: true)
+    try Data(repeating: 1, count: 3000).write(to: playlist.appendingPathComponent("00001.mpls"))
+    try Data().write(to: playlist.appendingPathComponent("00002.mpls"))
+    try Data(repeating: 3, count: 10).write(to: playlist.appendingPathComponent("00003.mpls"))
+    #expect(LocalDiscFolder.root(of: root.appendingPathComponent("BDMV"))?.path == root.path)
+    #expect(LocalDiscFolder.root(of: playlist) == nil)
+    let disc = try DiscSectors(url: root, headers: [:], shared: nil)
+    defer { disc.close() }
+    #expect(disc.manifest == "0 3000 BDMV/PLAYLIST/00001.mpls\n2 0 BDMV/PLAYLIST/00002.mpls\n2 10 BDMV/PLAYLIST/00003.mpls\n")
+    let first = try disc.read(sector: 0, count: 8)
+    #expect(first.count == 4096)
+    #expect(first[2999] == 1 && first[3000] == 0)
+    #expect(try disc.read(sector: 2, count: 1).prefix(11) == Data(repeating: 3, count: 10) + [0])
+    #expect(try disc.read(sector: 3, count: 1).isEmpty)
+}

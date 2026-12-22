@@ -1,4 +1,5 @@
 import DesignSystem
+import PlaybackKit
 import SwiftUI
 import UniformTypeIdentifiers
 import Workspace
@@ -32,7 +33,16 @@ private struct OpenLocalVideoButton: View {
             panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie]
             if let iso = UTType(filenameExtension: "iso") { panel.allowedContentTypes.append(iso) }
             panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = true
+            panel.message = "选择视频、原盘 ISO，或包含 BDMV 的蓝光文件夹"
             if panel.runModal() == .OK, let url = panel.url {
+                if url.hasDirectoryPath, LocalDiscFolder.root(of: url) == nil {
+                    let alert = NSAlert()
+                    alert.messageText = "这不是蓝光原盘文件夹"
+                    alert.informativeText = "请选择包含 BDMV 的文件夹。"
+                    alert.runModal()
+                    return
+                }
                 model.showPlayer(.local(url), using: openWindow)
             }
         }

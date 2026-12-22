@@ -38,6 +38,17 @@ public struct NativeSubtitleImage: Identifiable, @unchecked Sendable {
     }
 }
 
+/// 原盘里的一个标题。编号 0 是最长的正片。
+public struct DiscTitleOption: Identifiable, Equatable, Sendable {
+    public let id: Int
+    public let duration: Double
+}
+
+public struct DiscChapterOption: Identifiable, Equatable, Sendable {
+    public let id: Int
+    public let start: Double
+}
+
 @MainActor
 @Observable
 public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlayer, @unchecked Sendable {
@@ -65,6 +76,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var selectedAudioID: Int?
     public private(set) var subtitleOptions: [TrackOption] = []
     public private(set) var selectedSubtitleID: Int?
+    public private(set) var discTitles: [DiscTitleOption] = []
+    public private(set) var selectedDiscTitleID: Int?
+    public private(set) var discChapters: [DiscChapterOption] = []
     public private(set) var videoDescription: String?
     public private(set) var nativeSubtitleDescription: String?
     public private(set) var currentSubtitleText: String?
@@ -104,6 +118,29 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public var absoluteTime: Double { currentTime }
+
+    /// 当前播放的是影片本身。导演剪辑版等接近正片长度的标题也算，花絮不算。
+    public var isPlayingFeature: Bool { selectedDiscTitleID.map(isFeature) ?? true }
+
+    func isFeature(_ title: Int) -> Bool {
+        guard title != 0, let main = discTitles.first(where: { $0.id == 0 }),
+              let duration = discTitles.first(where: { $0.id == title })?.duration else { return true }
+        return duration >= main.duration * 0.6
+    }
+
+    /// 正片正在使用的远程原盘，打开菜单时共用。
+    @ObservationIgnored private var discSource: RemoteDiscSource?
+
+    func shareDiscSource() -> RemoteDiscSource? {
+        discSource?.retain()
+        return discSource
+    }
+
+    private func keepDiscSource(_ source: RemoteDiscSource?) {
+        source?.retain()
+        discSource?.release()
+        discSource = source
+    }
 
     @ObservationIgnored private var cancellables: Set<AnyCancellable> = []
     @ObservationIgnored private var nativeCues: [NativeCue] = []
@@ -160,6 +197,13 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         resetASSRenderer()
         state = .loading
         let discReader = await Self.discReader(for: source)
+        guard !Task.isCancelled else {
+            discReader?.close()
+            throw CancellationError()
+        }
+        keepDiscSource(discReader?.source)
+        let url = source.url
+        let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
         let options = LoadOptions(
             httpHeaders: source.httpHeaders,
             preserveASSMarkup: true,
@@ -167,11 +211,14 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             progressiveSegmentDelivery: true,
             autoplay: source.autoplay,
             // 原盘码率接近带宽时，AVPlayer 的防卡顿等待会让跳转拖到十几秒，软件路径没有这层等待。
-            preferredDecodePath: discReader == nil ? .automatic : .software,
+            // 但软件路径只显示杜比视界的 HDR10 基础层，杜比视界原盘仍交给引擎选择。
+            preferredDecodePath: discReader == nil || discReader?.source.isDolbyVision == true ? .automatic : .software,
             escalatesToSoftwarePath: true)
         do {
             if let discReader {
                 try await backend.load(source: .custom(discReader), startPosition: source.startAt, options: options)
+            } else if let folder {
+                try await backend.load(source: .custom(folder), startPosition: source.startAt, options: options)
             } else {
                 try await backend.load(url: source.url, startPosition: source.startAt, options: options)
             }
@@ -193,9 +240,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         guard !source.url.isFileURL, DiscRangeReader.handles(source.url) else { return nil }
         let url = source.url
         let headers = source.httpHeaders
-        if let warmed = DiscPrewarmStore.shared.take(url) { return DiscRangeReader(source: warmed) }
+        let warmed = DiscPrewarmStore.shared.take(url)
         return await Task.detached(priority: .userInitiated) {
-            guard let disc = try? RemoteDiscSource(url: url, headers: headers) else { return nil }
+            guard let disc = try? warmed ?? RemoteDiscSource(url: url, headers: headers) else { return nil }
+            if disc.isDolbyVision == nil { disc.probe() }
             return DiscRangeReader(source: disc)
         }.value
     }
@@ -242,8 +290,34 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         cancelSegment()
         resetBitmapSubtitleRecognition(disable: true)
         backend.stop()
+        keepDiscSource(nil)
         resetASSRenderer()
     }
+
+    /// 切换原盘标题并等到可以播放。切换会从头打开新标题，音轨和字幕列表随之更新。
+    @discardableResult
+    public func selectDiscTitle(_ id: Int) async -> Bool {
+        guard let expected = discTitles.first(where: { $0.id == id })?.duration else { return false }
+        if selectedDiscTitleID == id { return true }
+        resetBitmapSubtitleRecognition(disable: false)
+        resetASSRenderer()
+        backend.selectTitle(id: id)
+        for _ in 0..<600 {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+            if case .failed = state { return false }
+            if state == .idle { return false }
+            // 标题编号先于时长更新，两者都到位后跳转才不会被旧时长截断。
+            if selectedDiscTitleID == id, state == .playing || state == .paused,
+               expected > 0 ? abs(duration - expected) < 1 : duration > 0 {
+                configureASSRenderer(force: true)
+                startLearningSubtitleChannel()
+                return true
+            }
+        }
+        return false
+    }
+
+    public func selectDiscChapter(_ id: Int) { backend.selectChapter(id: id) }
 
     public func togglePlay() {
         state == .playing ? pause() : play()
@@ -498,6 +572,14 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             case .error(let message): state = .failed(message); lastError = message
             }
             updateASSTimer()
+        }.store(in: &cancellables)
+
+        backend.$discTitles.sink { [weak self] titles in
+            self?.discTitles = titles.map { DiscTitleOption(id: $0.id, duration: $0.durationSeconds) }
+        }.store(in: &cancellables)
+        backend.$selectedDiscTitle.sink { [weak self] in self?.selectedDiscTitleID = $0?.id }.store(in: &cancellables)
+        backend.$discChapters.sink { [weak self] chapters in
+            self?.discChapters = chapters.map { DiscChapterOption(id: $0.id, start: $0.startSeconds) }
         }.store(in: &cancellables)
 
         backend.$startupProgress.compactMap { $0 }.sink { [weak self] progress in

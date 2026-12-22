@@ -80,6 +80,10 @@ targets:
             mkdir -p "$(dirname "${!dst}")"
             cp "${!src}" "${!dst}"
           done
+          resources="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/DiscMenu"
+          for arch in $ARCHS; do
+            rsync -a --delete "$SRCROOT/build/DiscMenu/Contents/Resources/DiscMenu/jre-$arch/" "$resources/jre-$arch/"
+          done
     info:
       path: App/Info.plist
       properties:
@@ -107,6 +111,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.elenglish.mac
         PRODUCT_NAME: Pixon
+        # 精简 Java 是整个目录，脚本沙盒只允许访问逐个声明的文件。
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual

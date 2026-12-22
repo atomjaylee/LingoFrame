@@ -45,6 +45,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var useCounter: UInt64 = 0
     private var readerCount = 1
     private var statistics = Stats()
+    private var dolbyVision: Bool?
 
     /// 同步等待网络，不要在主线程调用。
     init(url: URL, headers: [String: String], configuration: URLSessionConfiguration? = nil) throws {
@@ -78,6 +79,23 @@ final class RemoteDiscSource: @unchecked Sendable {
     var stats: Stats {
         lock.lock(); defer { lock.unlock() }
         return statistics
+    }
+
+    /// 引擎探测的结果，nil 表示还没探测。
+    var isDolbyVision: Bool? {
+        get { lock.lock(); defer { lock.unlock() }; return dolbyVision }
+        set { lock.lock(); dolbyVision = newValue; lock.unlock() }
+    }
+
+    /// 读取光盘结构和流信息，结果留在块缓存里，正式打开时不用再下载。会阻塞，不要在主线程调用。
+    @discardableResult
+    func probe() -> Bool {
+        retain()
+        let reader = DiscRangeReader(source: self)
+        defer { reader.close() }
+        guard let info = try? AetherEngine.probe(source: .custom(reader)) else { return false }
+        isDolbyVision = info.isDolbyVision
+        return true
     }
 
     func retain() {
@@ -262,11 +280,8 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     static func prewarm(url: URL, headers: [String: String]) async -> Bool {
         await Task.detached(priority: .userInitiated) {
             guard let source = try? RemoteDiscSource(url: url, headers: headers) else { return false }
-            source.retain()
             DiscPrewarmStore.shared.store(source, for: url)
-            let reader = DiscRangeReader(source: source)
-            defer { reader.close() }
-            guard (try? AetherEngine.probe(source: .custom(reader))) != nil else { return false }
+            guard source.probe() else { return false }
             DiscPrewarmStore.shared.markReady(source)
             return true
         }.value

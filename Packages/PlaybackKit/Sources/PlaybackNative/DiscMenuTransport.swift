@@ -20,7 +20,8 @@ final class MenuStream: IOReader, @unchecked Sendable {
     func supply(_ bytes: Data) {
         lock.lock(); defer { lock.unlock() }
         guard !ended else { return }
-        data.append(bytes)
+        // 读空后换成新的一包。接着往旧缓冲追加会一直带着已读部分，长花絮能占用数 GB。
+        if data.isEmpty { data = bytes } else { data.append(bytes) }
         requested = false
         lock.signal()
     }
@@ -94,7 +95,8 @@ final class DVDMenuFrameReader: IOReader {
 enum DiscMessage: Sendable {
     case dvdStill(serial: UInt32, seconds: Int, bytes: Data)
     case image(width: Int, height: Int, background: Bool, bytes: Data)
-    case playlist(MenuStream, duration: Double, start: Double)
+    /// `title` 是播放器的标题编号：-1 表示这段不是标题，nil 表示菜单进程没有提供。
+    case playlist(MenuStream, duration: Double, start: Double, title: Int?)
     case end(still: Bool, seconds: Int)
     case tracks(audio: Int, subtitle: Int?)
     case menu(Bool)
@@ -112,16 +114,26 @@ final class DiscMenuTransport: @unchecked Sendable {
     private let frames = Mutex<[Bool: DiscMessage]>([:])
     private let commandQueue = DispatchQueue(label: "app.elenglish.disc-input")
     private let contents: URL
+    private let region: DiscRegion
     private let receive: @MainActor @Sendable (DiscMessage) -> Void
 
-    init(contents: URL, receive: @escaping @MainActor @Sendable (DiscMessage) -> Void) {
+    init(contents: URL, region: DiscRegion = .automatic, receive: @escaping @MainActor @Sendable (DiscMessage) -> Void) {
         self.contents = contents
+        self.region = region
         self.receive = receive
     }
 
-    func start(url: URL, headers: [String: String]) {
+    /// `shared` 是正片已经打开的数据源，沿用它的直链和块缓存。调用方已为这里增加一次引用。
+    func start(url: URL, headers: [String: String], shared: RemoteDiscSource? = nil) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            do { try run(url: url, headers: headers) }
+            let disc: DiscSectors
+            do { disc = try DiscSectors(url: url, headers: headers, shared: shared) }
+            catch {
+                publish(.failure("无法读取原盘文件，已返回正片"))
+                return
+            }
+            defer { disc.close() }
+            do { try run(disc: disc) }
             catch { publish(.failure("无法打开原盘菜单，已返回正片")) }
         }
     }
@@ -142,8 +154,16 @@ final class DiscMenuTransport: @unchecked Sendable {
         }
     }
 
-    // 只使用系统位置安装的 Java 17。没有 Java 时，普通图形菜单仍可正常使用。
-    private static func javaHome() -> String {
+    // 优先用随应用附带的精简 Java。开发构建没有附带时，再找系统位置安装的 Java 17。
+    private static func javaHome(contents: URL) -> String {
+        #if arch(arm64)
+        let bundled = contents.appendingPathComponent("Resources/DiscMenu/jre-arm64")
+        #else
+        let bundled = contents.appendingPathComponent("Resources/DiscMenu/jre-x86_64")
+        #endif
+        if FileManager.default.fileExists(atPath: bundled.appendingPathComponent("lib/server/libjvm.dylib").path) {
+            return bundled.resolvingSymlinksInPath().path
+        }
         let root = URL(fileURLWithPath: "/Library/Java/JavaVirtualMachines")
         let jdks = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         for jdk in jdks where jdk.pathExtension == "jdk" {
@@ -154,6 +174,17 @@ final class DiscMenuTransport: @unchecked Sendable {
             return home.path
         }
         return "/nonexistent"
+    }
+
+    static func failureText(_ reason: UInt32) -> String {
+        switch reason {
+        case 1: "此原盘的菜单需要 Java，当前无法启动，已返回正片"
+        case 2: "原盘仍有加密，无法打开菜单，已返回正片"
+        case 3: "读取原盘数据失败，已返回正片"
+        case 4: "原盘的 Java 菜单运行出错，已返回正片"
+        case 5: "原盘菜单运行出错，已返回正片"
+        default: "此原盘没有可用菜单，已返回正片"
+        }
     }
 
     func send(_ code: UInt32, _ x: UInt32 = 0, _ y: UInt32 = 0) {
@@ -171,16 +202,19 @@ final class DiscMenuTransport: @unchecked Sendable {
         if process.isRunning { process.terminate() }
     }
 
-    private func run(url: URL, headers: [String: String]) throws {
+    private func run(disc: DiscSectors) throws {
         let input = Pipe(), output = Pipe()
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: tmp) }
+        if let manifest = disc.manifest {
+            try manifest.write(to: tmp.appendingPathComponent("files"), atomically: false, encoding: .utf8)
+        }
         process.executableURL = contents.appendingPathComponent("Helpers/PixonDisc")
         let jars = contents.appendingPathComponent("Resources/DiscMenu").resolvingSymlinksInPath().path
         let home = tmp.resolvingSymlinksInPath().path
         process.environment = ["LIBBLURAY_CP": jars + "/", "TMPDIR": home, "HOME": home,
-                               "JAVA_HOME": Self.javaHome()]
+                               "JAVA_HOME": Self.javaHome(contents: contents), "DISC_REGION": region.code]
         process.currentDirectoryURL = tmp
         process.standardInput = input
         process.standardOutput = output
@@ -197,12 +231,11 @@ final class DiscMenuTransport: @unchecked Sendable {
         }
         try commands.fileHandleForReading.close()
         guard !cancelled.withLock({ $0 }) else { return }
-        let local = url.isFileURL ? try FileHandle(forReadingFrom: url) : nil
-        let remote = url.isFileURL ? nil : DiscRangeReader(source: try RemoteDiscSource(url: url, headers: headers))
-        activeReader.withLock { $0 = remote }
-        defer { remote?.close(); try? local?.close() }
+        activeReader.withLock { $0 = disc.remote }
         let pipe = output.fileHandleForReading
         var stream: MenuStream?
+        var title: Int?
+        var canvases: [UInt32: Data] = [:]
         while !cancelled.withLock({ $0 }) {
             let header = try pipe.readPacket(20)
             let fields = header.withUnsafeBytes { raw in
@@ -212,36 +245,23 @@ final class DiscMenuTransport: @unchecked Sendable {
             switch fields[0] {
             case 1:
                 guard b > 0, b <= 512 else { throw DiscRangeError.unavailable }
-                let offset = Int64(a) * 2048, count = Int(b) * 2048
-                var bytes = Data()
-                if let local {
-                    try local.seek(toOffset: UInt64(offset))
-                    bytes = try local.read(upToCount: count) ?? Data()
-                } else if let remote, remote.seek(offset: offset, whence: SEEK_SET) == offset {
-                    bytes = Data(count: count)
-                    let got = bytes.withUnsafeMutableBytes { ptr in
-                        var total = 0
-                        while total < count {
-                            let n = remote.read(ptr.bindMemory(to: UInt8.self).baseAddress! + total, size: Int32(count-total))
-                            if n <= 0 { break }
-                            total += Int(n)
-                        }
-                        return total
-                    }
-                    bytes.count = got
-                }
+                let bytes = try disc.read(sector: Int64(a), count: Int(b))
                 var sectors = UInt32(bytes.count / 2048)
                 try input.fileHandleForWriting.write(contentsOf: withUnsafeBytes(of: &sectors) { Data($0) })
                 try input.fileHandleForWriting.write(contentsOf: bytes.prefix(Int(sectors)*2048))
             case 2:
-                guard a <= 4096, b <= 2160, length == Int(a*b)*4 else { throw DiscRangeError.unavailable }
-                publish(.image(width: Int(a), height: Int(b), background: c != 0, bytes: try pipe.readPacket(length)))
+                guard a <= 4096, b <= 2160 else { throw DiscRangeError.unavailable }
+                let bytes = try Self.apply(try pipe.readPacket(min(length, 16 + 4096 * 2160 * 4)),
+                                           to: canvases[c], width: Int(a), height: Int(b))
+                canvases[c] = bytes
+                publish(.image(width: Int(a), height: Int(b), background: c == 1, bytes: bytes))
             case 3:
                 stream?.close()
                 let next = MenuStream(serial: a) { [weak self] in self?.send(1, a) }
                 stream = next
                 activeStream.withLock { $0 = next }
-                publish(.playlist(next, duration: Double(b)/1000, start: Double(c)/1000))
+                publish(.playlist(next, duration: Double(b)/1000, start: Double(c)/1000, title: title))
+                title = nil
             case 4:
                 guard length > 0, length <= 61440, stream?.serial == a else { throw DiscRangeError.unavailable }
                 stream?.supply(try pipe.readPacket(length))
@@ -249,7 +269,7 @@ final class DiscMenuTransport: @unchecked Sendable {
                 stream?.close()
                 publish(.end(still: b != 0, seconds: Int(c)))
             case 6:
-                publish(.failure(a == 1 ? "此原盘的 Java 菜单不可用，已返回正片" : "此原盘没有可用菜单，已返回正片"))
+                publish(.failure(Self.failureText(a)))
                 return
             case 7: publish(.tracks(audio: Int(a), subtitle: c == 0 ? nil : Int(b)))
             case 8: publish(.menu(a != 0))
@@ -257,9 +277,35 @@ final class DiscMenuTransport: @unchecked Sendable {
                 guard length > 0, length <= 512 * 1024, b <= 255 else { throw DiscRangeError.unavailable }
                 stream?.close()
                 publish(.dvdStill(serial: a, seconds: Int(b), bytes: try pipe.readPacket(length)))
+            case 10: title = Int(Int32(bitPattern: a))
             default: throw DiscRangeError.unavailable
             }
         }
+    }
+
+    /// 菜单进程只发变化的区域，前 16 字节是区域的位置和大小。
+    static func apply(_ packet: Data, to canvas: Data?, width: Int, height: Int) throws -> Data {
+        guard width > 0, height > 0 else { return Data() }
+        guard packet.count >= 16 else { throw DiscRangeError.unavailable }
+        let rect = packet.withUnsafeBytes { raw in
+            (0..<4).map { Int(raw.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self)) }
+        }
+        let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3])
+        guard x <= width, w <= width - x, y <= height, h <= height - y,
+              packet.count == 16 + w * h * 4 else { throw DiscRangeError.unavailable }
+        if w == width, h == height { return Data(packet.dropFirst(16)) }
+        let size = width * height * 4
+        var result = canvas?.count == size ? canvas! : Data(count: size)
+        guard w > 0, h > 0 else { return result }
+        result.withUnsafeMutableBytes { target in
+            packet.withUnsafeBytes { source in
+                for row in 0..<h {
+                    memcpy(target.baseAddress! + ((y + row) * width + x) * 4,
+                           source.baseAddress! + 16 + row * w * 4, w * 4)
+                }
+            }
+        }
+        return result
     }
 }
 

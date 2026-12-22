@@ -12,8 +12,10 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { BLOCK = 1, IMAGE, PLAYLIST, VIDEO, END, ERROR_DISC, TRACKS, MENU, DVD_STILL };
-enum { PULL = 1, CONTINUE, POINTER, CLICK, KEY, ROOT };
+enum { BLOCK = 1, IMAGE, PLAYLIST, VIDEO, END, ERROR_DISC, TRACKS, MENU, DVD_STILL, TITLE };
+enum { PULL = 1, CONTINUE, POINTER, CLICK, KEY, ROOT, SKIP };
+// 与 DiscMenuTransport 的错误提示一一对应。
+enum { NO_MENU, NO_JAVA, ENCRYPTED, UNREADABLE, JAVA_FAILED, MENU_FAILED };
 static int control, output;
 static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t disk_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -53,19 +55,96 @@ static int blocks(void *ctx, void *buf, int lba, int count) {
     return done;
 }
 
-typedef struct { unsigned w, h; uint32_t *pixels; } Plane;
-static Plane ig, java, background;
+typedef struct { unsigned x0, y0, x1, y1; } Rect;
+// pixels 由菜单程序随意改写，提交后才把变化区域复制到 shown，由独立线程发送。
+typedef struct {
+    unsigned id, w, h;
+    uint32_t *pixels;
+    Rect drawn;
+    unsigned shown_w, shown_h;
+    uint32_t *shown;
+    Rect dirty;
+    int changed;
+} Plane;
+static Plane ig = {.id=0}, background = {.id=1}, java = {.id=2};
+static pthread_mutex_t image_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t image_ready = PTHREAD_COND_INITIALIZER;
+
+static void include(Rect *r, Rect n) {
+    if (n.x0 >= n.x1 || n.y0 >= n.y1) return;
+    if (r->x0 >= r->x1) { *r = n; return; }
+    if (n.x0 < r->x0) r->x0 = n.x0;
+    if (n.y0 < r->y0) r->y0 = n.y0;
+    if (n.x1 > r->x1) r->x1 = n.x1;
+    if (n.y1 > r->y1) r->y1 = n.y1;
+}
+
+static void mark(Plane *p, unsigned x, unsigned y, unsigned w, unsigned h) {
+    include(&p->drawn, (Rect){x, y, x + w, y + h});
+}
 
 static void resize(Plane *p, unsigned w, unsigned h) {
     free(p->pixels);
-    *p = (Plane){0};
+    p->pixels = NULL;
+    p->w = p->h = 0;
+    p->drawn = (Rect){0};
     if (!w || !h || w > 4096 || h > 2160) return;
     p->pixels = calloc(w * h, 4);
-    if (p->pixels) { p->w = w; p->h = h; }
+    if (p->pixels) { p->w = w; p->h = h; mark(p, 0, 0, w, h); }
 }
 
 static void display(Plane *p) {
-    send_packet(IMAGE, p->w, p->h, p == &background, p->pixels, p->w * p->h * 4);
+    pthread_mutex_lock(&image_lock);
+    if (p->shown_w != p->w || p->shown_h != p->h) {
+        free(p->shown);
+        p->shown = p->w ? calloc(p->w * p->h, 4) : NULL;
+        p->shown_w = p->shown ? p->w : 0;
+        p->shown_h = p->shown ? p->h : 0;
+        p->dirty = (Rect){0};
+        p->changed = 1;
+        mark(p, 0, 0, p->w, p->h);
+    }
+    Rect r = p->drawn;
+    p->drawn = (Rect){0};
+    if (p->shown && r.x0 < r.x1) {
+        for (unsigned y = r.y0; y < r.y1; y++)
+            memcpy(p->shown + y*p->w + r.x0, p->pixels + y*p->w + r.x0, (r.x1-r.x0) * 4);
+        include(&p->dirty, r);
+        p->changed = 1;
+    }
+    pthread_cond_signal(&image_ready);
+    pthread_mutex_unlock(&image_lock);
+}
+
+// 每秒最多约 30 次，多余的刷新合并成一块区域，不挤占同一条管道里的视频和扇区。
+static void *send_images(void *unused) {
+    Plane *planes[] = {&background, &ig, &java};
+    for (;;) {
+        pthread_mutex_lock(&image_lock);
+        while (!background.changed && !ig.changed && !java.changed) pthread_cond_wait(&image_ready, &image_lock);
+        pthread_mutex_unlock(&image_lock);
+        for (int i = 0; i < 3; i++) {
+            Plane *p = planes[i];
+            pthread_mutex_lock(&image_lock);
+            if (!p->changed) { pthread_mutex_unlock(&image_lock); continue; }
+            Rect r = p->dirty;
+            unsigned w = p->shown_w, h = p->shown_h, rw = r.x1 - r.x0, rh = r.y1 - r.y0;
+            uint32_t size = w ? 16 + rw * rh * 4 : 0;
+            uint32_t *packet = size ? malloc(size) : NULL;
+            if (packet) {
+                memcpy(packet, (uint32_t[]){r.x0, r.y0, rw, rh}, 16);
+                for (unsigned y = 0; y < rh; y++)
+                    memcpy(packet + 4 + y*rw, p->shown + (r.y0+y)*w + r.x0, rw * 4);
+            }
+            p->dirty = (Rect){0};
+            p->changed = 0;
+            pthread_mutex_unlock(&image_lock);
+            if (packet || !size) send_packet(IMAGE, w, h, p->id, packet, size);
+            free(packet);
+        }
+        usleep(33000);
+    }
+    return NULL;
 }
 
 static unsigned clamp(int n) { return n < 0 ? 0 : n > 255 ? 255 : n; }
@@ -83,9 +162,11 @@ static void overlay(void *ctx, const BD_OVERLAY *o) {
     if (o->cmd == BD_OVERLAY_FLUSH) { display(p); return; }
     if (o->cmd == BD_OVERLAY_CLEAR || o->cmd == BD_OVERLAY_HIDE) {
         memset(p->pixels, 0, p->w*p->h*4);
+        mark(p, 0, 0, p->w, p->h);
         return;
     }
     if (o->x + o->w > p->w || o->y + o->h > p->h) return;
+    mark(p, o->x, o->y, o->w, o->h);
     if (o->cmd == BD_OVERLAY_WIPE) {
         for (int y=0; y<o->h; y++) memset(p->pixels+(y+o->y)*p->w+o->x, 0, o->w*4);
         return;
@@ -120,6 +201,7 @@ static void argb(void *ctx, const BD_ARGB_OVERLAY *o) {
         case BD_ARGB_OVERLAY_FLUSH: display(p); break;
         case BD_ARGB_OVERLAY_DRAW:
             if (!p->pixels || !o->argb || o->x+o->w>p->w || o->y+o->h>p->h || o->stride<o->w) return;
+            mark(p, o->x, o->y, o->w, o->h);
             for (unsigned y=0;y<o->h;y++) for (unsigned x=0;x<o->w;x++) {
                 uint32_t c=o->argb[y*o->stride+x];
                 p->pixels[(o->y+y)*p->w+o->x+x]=(c&0xff00ff00)|((c&255)<<16)|((c>>16)&255);
@@ -153,6 +235,18 @@ static int isolate(void) {
 }
 
 #include "dvd.h"
+#include "folder.h"
+#include "titles.h"
+
+static int fail(int reason, int code) {
+    send_packet(ERROR_DISC, reason, 0, 0, NULL, 0);
+    return code;
+}
+
+static int region(void) {
+    const char *value = getenv("DISC_REGION");
+    return value && *value == 'A' ? 1 : value && *value == 'B' ? 2 : 4;
+}
 
 int main(void) {
     // 留出标准输出和错误输出给 JVM，避免日志混进二进制消息。
@@ -162,7 +256,9 @@ int main(void) {
     if (output<0 || control<0 || null<0 || dup2(null,1)<0 || dup2(null,2)<0) return 1;
     close(null);
     if (!isolate()) return 2;
-    int firstPlay = 0;
+    pthread_t images;
+    if (pthread_create(&images, NULL, send_images, NULL)) return 3;
+    int firstPlay = 0, broken = 0, isFolder = load_folder();
 open_disc:;
     BLURAY *bd=bd_init();
     if (!bd) return 3;
@@ -170,22 +266,21 @@ open_disc:;
     bd_set_player_setting_str(bd,BLURAY_PLAYER_CACHE_ROOT,getenv("TMPDIR"));
     bd_set_player_setting_str(bd,BLURAY_PLAYER_SETTING_MENU_LANG,"zho");
     bd_set_player_setting_str(bd,BLURAY_PLAYER_SETTING_COUNTRY_CODE,"CN");
-    if (!bd_open_stream(bd,NULL,blocks)) {
+    bd_set_player_setting(bd,BLURAY_PLAYER_SETTING_REGION_CODE,region());
+    if (!(isFolder ? bd_open_files(bd,NULL,folder_open_dir,folder_open) : bd_open_stream(bd,NULL,blocks))) {
         bd_close(bd);
-        return play_dvd();
+        return isFolder ? fail(NO_MENU,5) : play_dvd();
     }
     const BLURAY_DISC_INFO *info=bd_get_disc_info(bd);
-    if (!info || !info->bluray_detected || info->no_menu_support ||
-        info->aacs_detected || info->bdplus_detected) return 5;
-    if ((!info->top_menu_supported && !info->first_play_supported) ||
-        (info->top_menu && info->top_menu->bdj && !info->bdj_handled)) {
-        send_packet(ERROR_DISC,info->bdj_detected,0,0,NULL,0);
-        return 6;
-    }
+    // 解密后的原盘常保留 AACS 目录，不能据此判定加密。真正加密的数据会在读取时报告。
+    if (!info || !info->bluray_detected || info->no_menu_support) return fail(NO_MENU,5);
+    if (!info->top_menu_supported && !info->first_play_supported)
+        return fail(info->bdj_detected && !info->bdj_handled ? NO_JAVA : NO_MENU,6);
+    if (info->top_menu && info->top_menu->bdj && !info->bdj_handled) return fail(NO_JAVA,6);
     bd_register_overlay_proc(bd,NULL,overlay);
     bd_register_argb_overlay_proc(bd,NULL,argb,NULL);
-    if (!bd_play(bd)) return 7;
-    if (info->top_menu_supported && !firstPlay) bd_menu_call(bd,0);
+    if (!bd_play(bd)) return fail(MENU_FAILED,7);
+    if (info->top_menu_supported && !firstPlay) bd_menu_call(bd,-1);
 
     unsigned serial=0, playlist=0, audio=0, sub=0, show_sub=0;
     int pending=0, reading=0, waiting=0, still=0, draining=0, notifyEnd=0;
@@ -210,11 +305,22 @@ open_disc:;
                     }
                     break;
                 case POINTER: case CLICK:
-                    bd_mouse_select(bd,0,cmd[1],cmd[2]);
-                    if (cmd[0]==CLICK) bd_user_input(bd,0,BD_VK_MOUSE_ACTIVATE);
+                    bd_mouse_select(bd,-1,cmd[1],cmd[2]);
+                    if (cmd[0]==CLICK) bd_user_input(bd,-1,BD_VK_MOUSE_ACTIVATE);
                     break;
-                case KEY: bd_user_input(bd,0,cmd[1]); break;
-                case ROOT: waiting=0; bd_menu_call(bd,0); break;
+                case KEY: bd_user_input(bd,-1,cmd[1]); break;
+                case ROOT: waiting=0; bd_menu_call(bd,-1); break;
+                case SKIP: {
+                    // 跳到末尾再走正常的结束流程，盘内程序才会收到片头播完的通知。
+                    uint64_t size=bd_get_title_size(bd);
+                    if (cmd[1]!=serial || !serial) break;
+                    draining=waiting!=1;
+                    if (still) bd_read_skip_still(bd);
+                    else if (!waiting && size>6144) bd_seek(bd,size-6144);
+                    waiting=still=reading=0;
+                    pending=1;
+                    break;
+                }
                 default: return 0;
             }
         }
@@ -247,9 +353,14 @@ open_disc:;
             bd_close(bd);
             goto open_disc;
         }
-        if (n<0) break;
+        if (n<0) return fail(UNREADABLE,8);
         switch (ev.event) {
-            case BD_EVENT_ERROR: case BD_EVENT_ENCRYPTED: case BD_EVENT_READ_ERROR: return 8;
+            case BD_EVENT_ENCRYPTED: return fail(ENCRYPTED,8);
+            case BD_EVENT_ERROR: return fail(ev.param==BD_ERROR_BDJ ? JAVA_FAILED : MENU_FAILED,8);
+            case BD_EVENT_READ_ERROR:
+                // 单个坏块会被跳过，连续读不出来才算失败。
+                if (++broken>64) return fail(UNREADABLE,8);
+                break;
             case BD_EVENT_PLAYLIST:
                 playlist=ev.param;
                 pending=1; reading=waiting=still=draining=notifyEnd=0;
@@ -278,11 +389,12 @@ open_disc:;
                 BLURAY_TITLE_INFO *title=bd_get_playlist_info(bd,playlist,0);
                 unsigned ms=title ? title->duration/90 : 0;
                 if (title) bd_free_title_info(title);
+                send_packet(TITLE,title_index(bd,playlist),0,0,NULL,0);
                 send_packet(TRACKS,audio,sub,show_sub,NULL,0);
                 send_packet(PLAYLIST,++serial,ms,bd_tell_time(bd)/90,NULL,0);
             }
             send_packet(VIDEO,serial,0,0,data,n);
-            reading=0;
+            reading=broken=0;
         }
     }
     return 0;

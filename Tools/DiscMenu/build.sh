@@ -1,5 +1,5 @@
 #!/bin/bash
-# 编译两个架构的菜单进程及动态库。依赖 Xcode、Meson、Ninja、Ant 和 JDK 17。
+# 编译两个架构的菜单进程及动态库。依赖 Xcode、Meson、Ninja 和 Ant，JDK 17 会自动下载。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root="$PWD"
@@ -25,6 +25,27 @@ mkdir -p libdvdnav-7.0.0/subprojects
 ln -sfn ../../libdvdread-7.1.1 libdvdnav-7.0.0/subprojects/libdvdread
 export MACOSX_DEPLOYMENT_TARGET=15.0
 host=$(uname -m)
+# 菜单中的 Java 程序用随应用附带的精简运行时，用户不必安装 JDK。两种架构必须是同一版本，jlink 才能交叉生成。
+jdk=17.0.21.1
+fetch_jdk() {
+    local file="OpenJDK17U-jdk_$2_mac_hotspot_${jdk}_2.tar.gz"
+    if [[ ! -f "$file" ]]; then
+        curl --fail --location --proto '=https' --retry 2 \
+            "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-$jdk%2B2/$file" -o "$file.tmp"
+        mv "$file.tmp" "$file"
+    fi
+    echo "$3  $file" | shasum -a 256 -c -
+    if [[ ! -d "jdk-$jdk-$1" ]]; then
+        rm -rf "jdk-$jdk-$1.tmp"
+        mkdir "jdk-$jdk-$1.tmp"
+        tar xf "$file" -C "jdk-$jdk-$1.tmp" --strip-components 1
+        mv "jdk-$jdk-$1.tmp" "jdk-$jdk-$1"
+    fi
+}
+fetch_jdk x86_64 x64 63a1469b52a8063a9f70e539f815093f3a33ef71e6f901b5f43545dbe4e72858
+fetch_jdk arm64 aarch64 2a88ccb044a8fb00957be93245da6357c11b55717511509d147cbcc5d93b2109
+export JAVA_HOME="$dir/jdk-$jdk-$host/Contents/Home"
+export PATH="$JAVA_HOME/bin:$PATH"
 for arch in arm64 x86_64; do
     cross=()
     jar=enabled
@@ -61,24 +82,37 @@ lipo -create dvd-{arm64,x86_64}/subprojects/libdvdread/src/libdvdread.a -output 
 out="$dir/Contents"
 mkdir -p "$out/Helpers" "$out/Resources/DiscMenu" "$out/Frameworks"
 lipo -create {arm64,x86_64}/src/libbluray.4.dylib -output "$out/Frameworks/libbluray.4.dylib"
-clang -arch arm64 -arch x86_64 -Wall -O2 -I"$host/src/libbluray" \
+clang -arch arm64 -arch x86_64 -Wall -O2 -I"$host/src/libbluray" -I"$src/src/file" \
     -Ilibdvdnav-7.0.0/src -I"dvd-$host/src" -Ilibdvdread-7.1.1/src -I"dvd-$host/subprojects/libdvdread/src" \
     "$root/Tools/DiscMenu/main.c" libdvdnav.a libdvdread.a \
     -L"$out/Frameworks" -lbluray.4 -Wl,-rpath,@executable_path/../Frameworks -o "$out/Helpers/PixonDisc"
 cp "$host"/src/libbluray/bdj/*.jar "$out/Resources/DiscMenu/"
+for arch in arm64 x86_64; do
+    jre="$out/Resources/DiscMenu/jre-$arch"
+    if [[ "$(cat "$jre/.version" 2>/dev/null)" != "$jdk" ]]; then
+        rm -rf "$jre"
+        jlink --module-path "$dir/jdk-$jdk-$arch/Contents/Home/jmods" --output "$jre" \
+            --add-modules java.base,java.desktop,java.logging,java.management,java.naming,java.rmi,java.xml,jdk.crypto.ec,jdk.unsupported,jdk.zipfs \
+            --strip-java-debug-attributes --no-header-files --no-man-pages --compress=2
+        echo "$jdk" > "$jre/.version"
+    fi
+done
 cp "$src/COPYING" "$out/Resources/DiscMenu/COPYING"
 cp "$src/contrib/libudfread/COPYING" "$out/Resources/DiscMenu/COPYING.udfread"
 cat > "$out/Resources/DiscMenu/Source.txt" <<EOF
 PixonDisc uses VideoLAN libbluray $version (including libudfread), libdvdnav 7.0.0 and libdvdread 7.1.1.
+The jre-* folders are Eclipse Temurin $jdk (OpenJDK, GPLv2 with Classpath Exception), reduced with jlink.
+Their license terms are in jre-*/legal. Source: https://github.com/adoptium/jdk17u and https://adoptium.net
 See COPYING, COPYING.udfread and COPYING.dvdnav for license terms.
 The accompanying source archive contains the helper, build script and original library archives.
 To rebuild offline, extract the archive, move the three .tar.xz files into build/DiscMenu/
-and run Tools/DiscMenu/build.sh with Xcode, Meson, Ninja, Ant and JDK 17 installed.
+and run Tools/DiscMenu/build.sh with Xcode, Meson, Ninja and Ant installed.
+The JDK archives are downloaded unless they are already in build/DiscMenu/.
 EOF
 # 菜单进程单独分发，随附构建脚本、完整源码和上游许可证。
 cp libdvdnav-7.0.0/COPYING "$out/Resources/DiscMenu/COPYING.dvdnav"
 tar czf "$out/Resources/DiscMenu/PixonDisc-source.tar.gz" \
     "$archive" libdvdnav-7.0.0.tar.xz libdvdread-7.1.1.tar.xz \
-    -C "$root" Tools/DiscMenu/main.c Tools/DiscMenu/dvd.h Tools/DiscMenu/build.sh
+    -C "$root" Tools/DiscMenu/main.c Tools/DiscMenu/{dvd.h,folder.h,titles.h,build.sh}
 codesign --force --sign - --timestamp=none "$out/Frameworks/libbluray.4.dylib"
 codesign --force --sign - --timestamp=none "$out/Helpers/PixonDisc"

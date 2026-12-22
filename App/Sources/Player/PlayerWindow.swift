@@ -245,6 +245,7 @@ private struct PlayerScreen: View {
                     case KeyChord("return"), KeyChord("space"): menu.key(.enter)
                     case KeyChord("delete"): menu.topMenu()
                     case KeyChord("m"): menu.key(.popup)
+                    case KeyChord("s") where menu.playingIntro: menu.skipIntro()
                     case KeyChord("w", .command): window.performClose(nil)
                     default: return false
                     }
@@ -484,6 +485,8 @@ private struct DiscMenuScreen: View {
                 if menu.playingIntro {
                     Text("正在播放原盘片头，稍后进入菜单")
                         .font(.system(size: 12)).lineLimit(1)
+                    Button { menu.skipIntro() } label: { Label("跳过片头", systemImage: "forward.end") }
+                        .help("跳过片头（S）")
                 }
                 Spacer()
                 Button { menu.topMenu() } label: { Label("主菜单", systemImage: "opticaldisc") }
@@ -769,6 +772,9 @@ private struct ControlBar: View {
                     }
                     HStack(spacing: compact ? 2 : 8) {
                         Spacer()
+                        if session.hasDiscMenu, engine.discTitles.count > 1 || engine.discChapters.count > 1 {
+                            discTitleMenu
+                        }
                         if session.hasDiscMenu {
                             icon("opticaldisc", size: 18, label: "原盘菜单") { session.openDiscMenu() }
                                 .disabled(!engine.state.isActive)
@@ -839,6 +845,44 @@ private struct ControlBar: View {
                 else { Text(String(format: "%g×", rate)) }
             }
         }
+    }
+
+    private var discTitleMenu: some View {
+        Menu {
+            if engine.discTitles.count > 1 {
+                Picker("标题", selection: Binding<Int?>(
+                    get: { engine.selectedDiscTitleID },
+                    set: { if let id = $0 { session.selectDiscTitle(id) } }
+                )) {
+                    // 防拷贝原盘可能有上百个标题，只列最长的一批。
+                    ForEach(engine.discTitles.prefix(30)) { title in
+                        Text("\(title.id == 0 ? "正片" : "标题 \(title.id + 1)")  \(Self.clock(title.duration))")
+                            .tag(Optional(title.id))
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+            if engine.discChapters.count > 1 {
+                Menu("章节") {
+                    ForEach(engine.discChapters) { chapter in
+                        Button("第 \(chapter.id + 1) 章  \(Self.clock(chapter.start))") {
+                            engine.selectDiscChapter(chapter.id)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HoverControlIcon(systemName: "list.and.film", size: 16)
+        }
+        .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden).fixedSize()
+        .disabled(!engine.state.isActive)
+        .help("原盘标题与章节")
+        .accessibilityLabel("原盘标题与章节")
+    }
+
+    private static func clock(_ seconds: Double) -> String {
+        let pattern: Duration.TimeFormatStyle.Pattern = seconds < 3600 ? .minuteSecond : .hourMinuteSecond
+        return Duration.seconds(max(0, seconds).rounded()).formatted(.time(pattern: pattern))
     }
 
     private var audioOptions: some View {
