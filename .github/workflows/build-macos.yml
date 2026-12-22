@@ -19,8 +19,8 @@ permissions:
 jobs:
   mac:
     name: ${{ matrix.name }}
-    # 避开 ARM 构建机的排队限制，安装包架构由下方 ARCHS 指定。
-    runs-on: macos-15-intel
+    # 英文词形还原测试沿用原来的 Apple 芯片环境。两份安装包由 Intel 构建机交叉编译。
+    runs-on: ${{ matrix.target == 'tests' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -139,10 +139,12 @@ jobs:
           test -x "$PIXON_TEST_FFMPEG"
           swift test --package-path Packages/PlaybackKit --jobs 2 &
           player_tests=$!
+          status=0
           for package in LearningCore Workspace MediaServerKit PlaybackCore; do
-            swift test --package-path "Packages/$package" --jobs 2
+            swift test --package-path "Packages/$package" --jobs 2 || status=1
           done
-          wait "$player_tests"
+          wait "$player_tests" || status=1
+          exit "$status"
 
       - name: Build Release app
         if: matrix.target != 'tests'
