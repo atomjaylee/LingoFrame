@@ -41,12 +41,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select Xcode 26
+      - name: Select Xcode 26.3
         run: |
           set -euo pipefail
-          XCODE_APP="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' -print | sort -V | tail -1)"
-          test -n "$XCODE_APP"
-          export DEVELOPER_DIR="$XCODE_APP/Contents/Developer"
+          export DEVELOPER_DIR="/Applications/Xcode_26.3.app/Contents/Developer"
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           echo "TOOLCHAIN=$(sw_vers -buildVersion)-$(uname -m)-$(xcodebuild -version | awk '/Build version/{print $3}')" >> "$GITHUB_ENV"
