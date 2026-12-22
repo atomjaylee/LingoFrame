@@ -6,18 +6,6 @@ enum DiscRangeError: Error {
     case unavailable
 }
 
-/// 每个远程原盘的共享读取缓存上限，单位为 MB。只保留实际读取的数据。
-public enum DiscCacheLimit: Int, CaseIterable, Sendable {
-    case mb96 = 96, mb128 = 128, mb256 = 256, mb512 = 512, gb1 = 1024, gb2 = 2048
-
-    public static let defaultsKey = "disc.readCacheMB"
-    public static let defaultLimit = DiscCacheLimit.mb512
-
-    static func current(in defaults: UserDefaults) -> DiscCacheLimit {
-        DiscCacheLimit(rawValue: defaults.integer(forKey: defaultsKey)) ?? defaultLimit
-    }
-}
-
 /// 原盘的读取方式和视频解码方式分开选。线路慢时保留直接定位，4K 不必交给 CPU 逐帧解码。
 enum DiscVideoRoute: Sendable {
     case native, accelerated, software
@@ -56,7 +44,8 @@ final class RemoteDiscSource: @unchecked Sendable {
     private let originURL: URL
     private let headers: [String: String]
     private let session: URLSession
-    private let defaults: UserDefaults
+    // 预热时只占最小档的读盘额度，正式播放再与内核一起采用当前设置。
+    private var cacheLimit = PlaybackCacheLimit.mb96
     private let lock = NSCondition()
     private var menuActive = false
     private var lastVideoRequest: ContinuousClock.Instant?
@@ -69,9 +58,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var scrubIndex: DiscScrubIndex?
 
     /// 同步等待网络，不要在主线程调用。
-    init(url: URL, headers: [String: String], configuration: URLSessionConfiguration? = nil,
-         defaults: UserDefaults = .standard) throws {
-        self.defaults = defaults
+    init(url: URL, headers: [String: String], configuration: URLSessionConfiguration? = nil) throws {
         let config = configuration ?? Self.defaultConfiguration()
         session = URLSession(configuration: config)
         originURL = url
@@ -235,6 +222,11 @@ final class RemoteDiscSource: @unchecked Sendable {
         return false
     }
 
+    func setCacheLimit(_ limit: PlaybackCacheLimit) {
+        lock.lock(); defer { lock.unlock() }
+        cacheLimit = limit
+    }
+
     var cacheFileSize: Int64 {
         lock.lock(); defer { lock.unlock() }
         return cache.fileSize
@@ -250,9 +242,9 @@ final class RemoteDiscSource: @unchecked Sendable {
     /// `start` 必须按块对齐。菜单运行时保护盘头的目录数据。
     @discardableResult
     func store(_ data: Data, at start: Int64) -> Bool {
-        let limit = DiscCacheLimit.current(in: defaults).rawValue * 1024 * 1024 / Self.blockSize
         lock.lock(); defer { lock.broadcast(); lock.unlock() }
-        cache.store(data, at: start, limit: limit, keepHead: menuActive ? Int64(DiscRangeReader.maxWindow) : 0)
+        cache.store(data, at: start, limit: cacheLimit.discReadBytes / Self.blockSize,
+                    keepHead: menuActive ? Int64(DiscRangeReader.maxWindow) : 0)
         return cache.contains(start)
     }
 

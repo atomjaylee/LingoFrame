@@ -1,3 +1,4 @@
+import AetherEngine
 import Foundation
 import Testing
 @testable import PlaybackNative
@@ -129,37 +130,56 @@ private func read(_ reader: DiscRangeReader, at offset: Int64, count: Int) -> [U
 
 @Suite(.serialized)
 struct DiscRangeReaderTests {
-    @Test func discCacheDefaultsTo512MBAndHonorsChangesDuringPlayback() throws {
+    @Test func allPlaybackRoutesUseOneDiskBudget() {
+        for limit in PlaybackCacheLimit.allCases {
+            for remoteDisc in [true, false] {
+                var options = LoadOptions()
+                limit.apply(to: &options, remoteDisc: remoteDisc)
+                let reader = remoteDisc ? limit.discReadBytes : 0
+                #expect(options.softwarePacketCacheStorage == .disk)
+                #expect(options.sessionCacheByteBudget == limit.rawValue * 1024 * 1024 - reader)
+                #expect(options.sessionCacheHardLimitBytes == options.sessionCacheByteBudget)
+                #expect(options.forwardBufferSegments == nil)
+                #expect(reader % RemoteDiscSource.blockSize == 0)
+            }
+        }
+    }
+
+    @Test func discCacheUsesItsShareAndKeepsRecentBlocks() throws {
         let suite = "DiscCacheTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         StubProtocol.reset()
         let config = RemoteDiscSource.defaultConfiguration()
         config.protocolClasses = [StubProtocol.self]
-        let source = try RemoteDiscSource(url: originURL, headers: [:], configuration: config, defaults: defaults)
+        #expect(PlaybackCacheLimit.current(in: defaults) == .mb512)
+        defaults.set(1024, forKey: "disc.readCacheMB")
+        #expect(PlaybackCacheLimit.current(in: defaults) == .gb1)
+        defaults.set(-1, forKey: PlaybackCacheLimit.defaultsKey)
+        #expect(PlaybackCacheLimit.current(in: defaults) == .mb512)
+        let source = try RemoteDiscSource(url: originURL, headers: [:], configuration: config)
         defer { source.release() }
+        source.setCacheLimit(.mb512)
         let block = Int64(RemoteDiscSource.blockSize)
-        let count = 512 * 1024 * 1024 / block
-        // 每个块只写一个字节，验证容量边界和淘汰顺序，无需实际占用 512 MB。
+        let count = 128 * 1024 * 1024 / block
+        // 每个块只写一个字节，验证磁盘容量边界和淘汰顺序。
         for index in 0..<count { source.store(Data([1]), at: index * block) }
-        #expect(source.cacheFileSize > 511 * 1024 * 1024)
+        #expect(source.cacheFileSize > 127 * 1024 * 1024)
         #expect(source.cached(at: 0) != nil)
         source.store(Data([2]), at: count * block)
         #expect(source.cached(at: block) == nil)
         #expect(source.cached(at: 0) != nil)
 
-        defaults.set(96, forKey: DiscCacheLimit.defaultsKey)
+        source.setCacheLimit(.mb96)
         source.setMenuActive(true)
         source.store(Data([3]), at: (count + 1) * block)
-        #expect(source.cacheFileSize <= 96 * 1024 * 1024)
+        #expect(source.cacheFileSize <= 24 * 1024 * 1024)
         #expect(source.cached(at: 2 * block) != nil)
         #expect(source.cached(at: (count - 400) * block) == nil)
         #expect(source.cached(at: count * block) == Data([2]))
-        defaults.set(1024, forKey: DiscCacheLimit.defaultsKey)
+        source.setCacheLimit(.gb1)
         for index in (count + 2)..<(count + 402) { source.store(Data([4]), at: index * block) }
         #expect(source.cached(at: count * block) == Data([2]))
-        defaults.set(-1, forKey: DiscCacheLimit.defaultsKey)
-        #expect(DiscCacheLimit.current(in: defaults) == .mb512)
     }
 
     @Test func temporaryDiscFileLivesUntilLastReaderCloses() throws {

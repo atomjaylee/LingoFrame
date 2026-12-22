@@ -234,7 +234,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             escalatesToSoftwarePath: true)
         // 直放省去重新切段和 AVPlayer 的防卡顿等待。解码仍交给 VideoToolbox，不支持时由引擎回退。
         options.softwarePathHardwareDecode = direct || route == .accelerated
-        if direct { options.softwarePacketCacheStorage = .memory }
+        // 播放内核在加载时确定缓存容量，切换设置不重启当前影片。
+        let cacheLimit = PlaybackCacheLimit.current()
+        discReader?.source.setCacheLimit(cacheLimit)
+        cacheLimit.apply(to: &options, remoteDisc: remotePlayback && isDisc)
         // 进度条只在点击时按需取已有的缓存帧。
         if remotePlayback { options.generatesBackgroundScrubPreviews = false }
         do {
@@ -250,7 +253,6 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                     try Task.checkCancellation()
                     options.preferredDecodePath = .automatic
                     options.softwarePathHardwareDecode = false
-                    options.softwarePacketCacheStorage = .automatic
                     try await backend.load(url: url, startPosition: source.startAt, options: options)
                 }
             }

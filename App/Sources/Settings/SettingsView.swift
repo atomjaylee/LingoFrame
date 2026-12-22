@@ -11,7 +11,7 @@ struct SettingsView: View {
     @Environment(ThemeStore.self) private var store
     @Environment(\.theme) private var theme
     @AppStorage(BluRayStart.defaultsKey) private var bluRayStart = BluRayStart.feature
-    @AppStorage(DiscCacheLimit.defaultsKey) private var discCacheLimit = DiscCacheLimit.defaultLimit
+    @AppStorage(PlaybackCacheLimit.defaultsKey) private var playbackCacheLimit = PlaybackCacheLimit.defaultLimit
     @State private var showsAdvanced = false
     @State private var token = ""
     @State private var apiBase = ""
@@ -58,17 +58,18 @@ struct SettingsView: View {
                         .labelsHidden()
                         .frame(width: 200)
                     }
-                    Divider()
+                }
+                settingsSection("播放缓存", icon: "internaldrive") {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("磁盘缓存上限")
-                            Text("远程原盘按需写入本机磁盘，换片或关闭播放器后清理")
+                            Text("普通视频和原盘共用，调整后下次播放生效")
                                 .font(.system(size: 12))
                                 .foregroundStyle(theme.colors.inkMuted.color)
                         }
                         Spacer(minLength: 20)
-                        Picker("磁盘缓存上限", selection: $discCacheLimit) {
-                            ForEach(DiscCacheLimit.allCases, id: \.self) { limit in
+                        Picker("磁盘缓存上限", selection: $playbackCacheLimit) {
+                            ForEach(PlaybackCacheLimit.allCases, id: \.self) { limit in
                                 let size = limit.rawValue < 1024 ? "\(limit.rawValue) MB" : "\(limit.rawValue / 1024) GB"
                                 Text(limit == .defaultLimit ? size + "（默认）" : size).tag(limit)
                             }
@@ -137,7 +138,7 @@ struct SettingsView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("设置").font(.system(size: 24, weight: .semibold))
-                Text("外观、原盘与影视资料")
+                Text("外观、播放与影视资料")
                     .font(.system(size: 12))
                     .foregroundStyle(theme.colors.inkMuted.color)
             }
