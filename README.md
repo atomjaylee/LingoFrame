@@ -64,7 +64,8 @@ Java 交互菜单（BD-J）使用随应用附带的精简 Java 17，无需另外
 | 内容 | 位置 |
 |---|---|
 | 布局和布局预设 | `~/Library/Application Support/ELEnglish/Layouts/` |
-| 登录信息 | 正式版：钥匙串；开发版：`~/Library/Application Support/ELEnglish/dev-account.json`（600 权限） |
+| 登录信息 | 默认使用钥匙串，调试版和临时签名版使用 `~/Library/Application Support/ELEnglish/dev-account.json` |
+| 本机文件模式 | 启用 `credentials.localOnly` 后，所有构建和本机试播共用 `~/Library/Application Support/ELEnglish/LocalCredentials/` 下的 `accounts.json` 与 `tmdb.txt`。目录权限 700，文件权限 600，内容未加密。切换前需先迁移，文件为空时不会回读钥匙串。 |
 | 图片与 TMDB 缓存 | `~/Library/Caches/app.elenglish/` |
 | 字幕缓存 | `~/Library/Caches/ELEnglish/Subtitles/` |
 

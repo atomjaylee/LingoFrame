@@ -151,14 +151,10 @@ final class AppModel {
         #else
         let isDebugBuild = false
         #endif
-        if CredentialStoragePolicy.usesPrivateFiles(isDebugBuild: isDebugBuild) {
-            // 本机临时签名的版本共用原有私有文件，切换构建方式时不会丢失账号和密钥。
-            accountStore = AccountStore(secrets: FileSecretStore(url: support.appendingPathComponent("dev-account.json")))
-            tmdbSecret = FileSecretStore(url: support.appendingPathComponent("dev-tmdb.txt"))
-        } else {
-            accountStore = AccountStore(secrets: KeychainSecretStore(service: "app.elenglish.mac", account: "emby.accounts"))
-            tmdbSecret = KeychainSecretStore(service: "app.elenglish.mac", account: "tmdb.token")
-        }
+        let stores = CredentialStoragePolicy.stores(in: support, isDebugBuild: isDebugBuild,
+                                                     localOnly: defaults.bool(forKey: "credentials.localOnly"))
+        accountStore = stores.accounts
+        tmdbSecret = stores.tmdb
 
         defaultTMDBSecret = FileSecretStore(url: support.appendingPathComponent("tmdb-default.txt"))
         tmdbConfig = defaults.data(forKey: "tmdb.config").flatMap { try? JSONDecoder().decode(TMDBConfig.self, from: $0) } ?? .default

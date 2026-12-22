@@ -10,6 +10,20 @@ public protocol SecretStore: Sendable {
 
 /// 本机临时签名的构建复用私有配置文件；稳定签名的发行构建使用钥匙串。
 public enum CredentialStoragePolicy {
+    /// 本机明确选择文件存储后，所有构建共用迁移目录。即使已退出全部账号也不回读旧凭据。
+    public static func stores(in support: URL, isDebugBuild: Bool, localOnly: Bool)
+        -> (accounts: AccountStore, tmdb: any SecretStore) {
+        if localOnly || usesPrivateFiles(isDebugBuild: isDebugBuild) {
+            let directory = localOnly ? support.appendingPathComponent("LocalCredentials", isDirectory: true) : support
+            let accounts = FileSecretStore(url: directory.appendingPathComponent(localOnly ? "accounts.json" : "dev-account.json"))
+            let tmdb = FileSecretStore(url: directory.appendingPathComponent(localOnly ? "tmdb.txt" : "dev-tmdb.txt"))
+            return (AccountStore(secrets: accounts), tmdb)
+        }
+        let accounts = KeychainSecretStore(service: "app.elenglish.mac", account: "emby.accounts")
+        let tmdb = KeychainSecretStore(service: "app.elenglish.mac", account: "tmdb.token")
+        return (AccountStore(secrets: accounts), tmdb)
+    }
+
     public static func usesPrivateFiles(isDebugBuild: Bool) -> Bool {
         usesPrivateFiles(isDebugBuild: isDebugBuild, signingFlags: isDebugBuild ? nil : currentSigningFlags())
     }
@@ -74,7 +88,7 @@ public struct KeychainSecretStore: SecretStore {
     }
 }
 
-/// 本机临时签名的构建使用：避免重新编译后反复请求钥匙串授权，
+/// 本机文件模式与临时签名的构建使用，避免重新编译后反复请求钥匙串授权，
 /// 存成只有当前用户可读写（600 权限）的文件。
 public struct FileSecretStore: SecretStore {
     let url: URL
@@ -84,7 +98,8 @@ public struct FileSecretStore: SecretStore {
     public func read() -> Data? { try? Data(contentsOf: url) }
 
     public func write(_ data: Data) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
         try data.write(to: url, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
