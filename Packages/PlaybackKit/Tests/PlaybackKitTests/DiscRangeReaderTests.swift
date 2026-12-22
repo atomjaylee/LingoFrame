@@ -2,6 +2,13 @@ import Foundation
 import Testing
 @testable import PlaybackNative
 
+@Test func remoteDiscKeepsFastSeekingWhileOffloadingUHDVideo() {
+    #expect(DiscVideoRoute(fastDolbyVision: false, width: 3840, height: 2160) == .accelerated)
+    #expect(DiscVideoRoute(fastDolbyVision: true, width: 3840, height: 2160) == .native)
+    #expect(DiscVideoRoute(fastDolbyVision: false, width: 1920, height: 1080) == .software)
+    #expect(DiscVideoRoute(fastDolbyVision: false, width: 720, height: 480) == .software)
+}
+
 private let totalBytes = 3 * 1024 * 1024 + 123
 private let originURL = URL(string: "https://origin.test/Videos/1/stream.iso")!
 private let edgeURL = URL(string: "https://edge.test/file")!
@@ -154,6 +161,22 @@ struct DiscRangeReaderTests {
         // 第一个读取器关闭后，另一个仍能继续读。
         #expect(read(other, at: 2_500_000, count: 512).count == 512)
         other.close()
+    }
+
+    @Test func auxiliaryReadWaitsForVideoBlockWithoutDownloadingItTwice() async throws {
+        StubProtocol.reset()
+        let main = try makeReader()
+        defer { main.close() }
+        let source = main.source
+        let side = DiscRangeReader(source: source, yieldsToVideo: true)
+        source.retain()
+        defer { side.close() }
+        source.noteVideoRequest()
+        let pending = Task.detached { read(side, at: 0, count: 16) }
+        try await Task.sleep(for: .milliseconds(50))
+        source.store(Data(repeating: 42, count: 16), at: 0)
+        #expect(await pending.value == Array(repeating: 42, count: 16))
+        #expect(source.stats.requests == 1)
     }
 
     @Test func cancelDoesNotBreakLaterReads() throws {

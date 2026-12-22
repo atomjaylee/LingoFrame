@@ -208,16 +208,17 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
         // 引擎会让外部片长盖过光盘目录里的片长，切换标题后也一直沿用，所以原盘不传。
         let isDisc = folder != nil || DiscRangeReader.handles(url)
-        let options = LoadOptions(
+        let route = discReader.map { $0.source.videoRoute ?? .software } ?? .native
+        var options = LoadOptions(
             httpHeaders: source.httpHeaders,
             preserveASSMarkup: true,
             declaredDurationSeconds: isDisc ? nil : source.durationHint,
             progressiveSegmentDelivery: true,
             autoplay: source.autoplay,
-            // 原盘码率接近带宽时，AVPlayer 的防卡顿等待会让跳转拖到十几秒，软件路径没有这层等待。
-            // 但软件路径只显示杜比视界的 HDR10 基础层，线路够快的杜比视界原盘仍交给引擎选择。
-            preferredDecodePath: discReader == nil || discReader?.source.prefersHardware == true ? .automatic : .software,
+            preferredDecodePath: route == .native ? .automatic : .software,
             escalatesToSoftwarePath: true)
+        // 保持直接读盘和快速跳转，只由 VideoToolbox 加速解码，不支持的格式由引擎退回软解。
+        options.softwarePathHardwareDecode = route == .accelerated
         do {
             if let discReader {
                 try await backend.load(source: .custom(discReader), startPosition: source.startAt, options: options)
@@ -248,7 +249,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let warmed = DiscPrewarmStore.shared.take(url)
         return await Task.detached(priority: .userInitiated) {
             guard let disc = try? warmed ?? RemoteDiscSource(url: url, headers: headers) else { return nil }
-            if disc.prefersHardware == nil { disc.probe() }
+            if disc.videoRoute == nil { disc.probe() }
             return DiscRangeReader(source: disc, readsAhead: true)
         }.value
     }

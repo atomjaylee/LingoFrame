@@ -8,7 +8,7 @@ let package = Package(
     dependencies: [
         .package(path: "../LearningCore"),
         .package(path: "../PlaybackCore"),
-        .package(url: "https://github.com/superuser404notfound/AetherEngine.git", exact: "7.52.0"),
+        .package(url: "https://github.com/superuser404notfound/AetherEngine.git", exact: "7.79.1"),
         .package(url: "https://github.com/mihai8804858/swift-libass", exact: "1.4.0"),
     ],
     targets: [

@@ -6,6 +6,17 @@ enum DiscRangeError: Error {
     case unavailable
 }
 
+/// 原盘的读取方式和视频解码方式分开选。线路慢时保留直接定位，4K 不必交给 CPU 逐帧解码。
+enum DiscVideoRoute: Sendable {
+    case native, accelerated, software
+
+    init(fastDolbyVision: Bool, width: Int32, height: Int32) {
+        if fastDolbyVision { self = .native }
+        else if width >= 3840 || height >= 2160 { self = .accelerated }
+        else { self = .software }
+    }
+}
+
 /// 远程 ISO 的共享字节源。
 ///
 /// 引擎自带的读取器每段都请求原地址，重新走一遍跳转；网盘 CDN 每次还会分到不同节点，连接也复用不上。
@@ -40,13 +51,14 @@ final class RemoteDiscSource: @unchecked Sendable {
     private let originURL: URL
     private let headers: [String: String]
     private let session: URLSession
-    private let lock = NSLock()
+    private let lock = NSCondition()
+    private var lastVideoRequest: ContinuousClock.Instant?
     private var resolvedURL: URL
     private var blocks: [Int64: Block] = [:]
     private var useCounter: UInt64 = 0
     private var readerCount = 1
     private var statistics = Stats()
-    private var hardware: Bool?
+    private var route: DiscVideoRoute?
 
     /// 同步等待网络，不要在主线程调用。
     init(url: URL, headers: [String: String], configuration: URLSessionConfiguration? = nil) throws {
@@ -82,10 +94,9 @@ final class RemoteDiscSource: @unchecked Sendable {
         return statistics
     }
 
-    /// 是否走硬件路径，nil 表示还没探测。只有杜比视界原盘需要，而且线路要够快。
-    var prefersHardware: Bool? {
+    var videoRoute: DiscVideoRoute? {
         lock.lock(); defer { lock.unlock() }
-        return hardware
+        return route
     }
 
     /// 读取光盘结构和流信息，结果留在块缓存里，正式打开时不用再下载。会阻塞，不要在主线程调用。
@@ -96,7 +107,8 @@ final class RemoteDiscSource: @unchecked Sendable {
         defer { reader.close() }
         guard let info = try? AetherEngine.probe(source: .custom(reader)) else { return false }
         let fast = info.isDolbyVision && isFastEnough(duration: info.durationSeconds)
-        lock.lock(); hardware = fast; lock.unlock()
+        let selected = DiscVideoRoute(fastDolbyVision: fast, width: info.videoWidth, height: info.videoHeight)
+        lock.lock(); route = selected; lock.unlock()
         return true
     }
 
@@ -146,6 +158,24 @@ final class RemoteDiscSource: @unchecked Sendable {
         if isLast { session.invalidateAndCancel() }
     }
 
+    func noteVideoRequest() {
+        lock.lock(); defer { lock.unlock() }
+        lastVideoRequest = .now
+    }
+
+    /// 4K 原盘的一条字幕回查可能从跳转点之前 15 秒开始，重复拉取上百 MB。
+    /// 正片连续下载时先等共享缓存；等不到也只取一小块，暂停或缓存充足时照常读。
+    func waitForVideo(at offset: Int64, cancelled: () -> Bool) -> Bool {
+        let start = Self.blockStart(of: offset)
+        let deadline = ContinuousClock.now + .seconds(1.5)
+        lock.lock(); defer { lock.unlock() }
+        while blocks[start] == nil, let lastVideoRequest, lastVideoRequest.duration(to: .now) < .seconds(1) {
+            if cancelled() || ContinuousClock.now >= deadline { return true }
+            _ = lock.wait(until: Date().addingTimeInterval(0.1))
+        }
+        return false
+    }
+
     /// `offset` 所在块的缓存内容，以及它在块内的位置。
     func cached(at offset: Int64) -> (data: Data, offset: Int)? {
         let start = Self.blockStart(of: offset)
@@ -162,7 +192,7 @@ final class RemoteDiscSource: @unchecked Sendable {
 
     /// `start` 必须按块对齐。
     func store(_ data: Data, at start: Int64) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock(); defer { lock.broadcast(); lock.unlock() }
         var cursor = data.startIndex
         var blockOffset = start
         while cursor < data.endIndex {
@@ -347,6 +377,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     /// 同时提前下载的块数。只有主读取器开启，字幕等读取器读的多是同一段，不再抢带宽。
     private static let maxAhead = 2
     private let readsAhead: Bool
+    private let yieldsToVideo: Bool
     private var aheads: [Ahead] = []
 
     private let cancelLock = NSLock()
@@ -369,9 +400,10 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         url.pathExtension.lowercased() == "iso"
     }
 
-    init(source: RemoteDiscSource, readsAhead: Bool = false) {
+    init(source: RemoteDiscSource, readsAhead: Bool = false, yieldsToVideo: Bool = false) {
         self.source = source
         self.readsAhead = readsAhead
+        self.yieldsToVideo = yieldsToVideo
     }
 
     func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
@@ -394,6 +426,11 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
             return hit
         }
         let generation = currentGeneration()
+        let limitWindow = yieldsToVideo && source.waitForVideo(at: position) { currentGeneration() != generation }
+        if yieldsToVideo {
+            guard generation == currentGeneration() else { return nil }
+            if let hit = source.cached(at: position) { return hit }
+        }
         if let ahead = aheads.first(where: { $0.start <= position && position < $0.end }) {
             ahead.finished.wait()
             if let hit = source.cached(at: position) {
@@ -405,9 +442,10 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         // 跳到了别处，之前提前下载的内容用不上了。
         cancelAheads()
         let start = RemoteDiscSource.blockStart(of: position)
-        window = position == lastFetchEnd || start == lastFetchEnd
+        window = !limitWindow && (position == lastFetchEnd || start == lastFetchEnd)
             ? min(window * 4, Self.maxWindow) : Self.baseWindow
         let length = Int(min(Int64(window), source.totalSize - start))
+        if readsAhead { source.noteVideoRequest() }
         guard let data = source.fetch(offset: start, length: length,
                                       isCancelled: { [self] in currentGeneration() != generation },
                                       onTask: { [self] task in setActiveTask(task) }) else { return nil }
@@ -432,6 +470,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
             let ahead = Ahead(start: lastFetchEnd, end: min(lastFetchEnd + Int64(window), source.totalSize))
             cancelLock.lock(); aheads.append(ahead); cancelLock.unlock()
             lastFetchEnd = ahead.end
+            source.noteVideoRequest()
             source.retain()
             ahead.finished.enter()
             DispatchQueue.global(qos: .userInitiated).async { [source] in
@@ -491,7 +530,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
 
     func makeIndependentReader() -> IOReader? {
         source.retain()
-        return DiscRangeReader(source: source)
+        return DiscRangeReader(source: source, yieldsToVideo: source.videoRoute == .accelerated)
     }
 
     private func currentGeneration() -> Int {
