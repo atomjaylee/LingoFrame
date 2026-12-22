@@ -226,10 +226,9 @@ final class AppModel {
                 guard let self, generation == self.preparationGeneration, self.activeSession == nil else { return }
                 await PlaybackSession.prefetchSubtitles(client: client, itemID: item.id, source: stream.mediaSource)
             }
-            // 不绑定详情页 View 的生命周期：用户点击播放导致页面消失时，已经开始的预热仍能完成。
+            // 详情页常常刚打开就点播放。先拿默认的 8 MB，避免几十 MB 没下完就被取消、从头重读。
             prewarmTask = Task.detached(priority: .userInitiated) {
-                _ = await NativePlayerEngine.prewarm(url: stream.url, httpHeaders: client.playbackHTTPHeaders,
-                                                     bitrate: stream.mediaSource.bitrate)
+                _ = await NativePlayerEngine.prewarm(url: stream.url, httpHeaders: client.playbackHTTPHeaders)
             }
         } catch is CancellationError {
             return

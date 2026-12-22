@@ -128,6 +128,16 @@ private func read(_ reader: DiscRangeReader, at offset: Int64, count: Int) -> [U
 
 @Suite(.serialized)
 struct DiscRangeReaderTests {
+    @Test func openingRequestIncludesDiscSignaturesAndUDFAnchor() throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        for offset in [16 * 2048, 256 * 2048] {
+            #expect(read(reader, at: Int64(offset), count: 2048) == (offset..<(offset + 2048)).map(byte(at:)))
+        }
+        #expect(StubProtocol.counts().edge == 1)
+    }
+
     @Test func probeReusesClipInfoAcrossBlocksOnlyOnce() throws {
         StubProtocol.reset()
         let main = try makeReader()
@@ -183,7 +193,7 @@ struct DiscRangeReaderTests {
     @Test func seekingAwayAbandonsReadAhead() throws {
         StubProtocol.reset()
         let reader = try makeReader(readsAhead: true)
-        #expect(read(reader, at: 0, count: 300_000).count == 300_000)
+        #expect(read(reader, at: 800_000, count: 300_000).count == 300_000)
         #expect(read(reader, at: 2_900_000, count: 3000) == (2_900_000..<2_903_000).map(byte(at:)))
         #expect(read(reader, at: 1_400_000, count: 3000) == (1_400_000..<1_403_000).map(byte(at:)))
         reader.close()
@@ -201,10 +211,10 @@ struct DiscRangeReaderTests {
     @Test func independentReaderSharesCache() throws {
         StubProtocol.reset()
         let reader = try makeReader()
-        #expect(read(reader, at: 700_000, count: 4096).count == 4096)
+        #expect(read(reader, at: 900_000, count: 4096).count == 4096)
         let before = StubProtocol.counts()
         let other = try #require(reader.makeIndependentReader() as? DiscRangeReader)
-        #expect(read(other, at: 700_000, count: 4096).count == 4096)
+        #expect(read(other, at: 900_000, count: 4096).count == 4096)
         #expect(StubProtocol.counts().edge == before.edge)
         reader.close()
         // 第一个读取器关闭后，另一个仍能继续读。
@@ -221,9 +231,9 @@ struct DiscRangeReaderTests {
         source.retain()
         defer { side.close() }
         source.noteVideoRequest()
-        let pending = Task.detached { read(side, at: 0, count: 16) }
+        let pending = Task.detached { read(side, at: 1_048_576, count: 16) }
         try await Task.sleep(for: .milliseconds(50))
-        source.store(Data(repeating: 42, count: 16), at: 0)
+        source.store(Data(repeating: 42, count: 16), at: 1_048_576)
         #expect(await pending.value == Array(repeating: 42, count: 16))
         #expect(source.stats.requests == 1)
     }
@@ -242,21 +252,37 @@ struct DiscRangeReaderTests {
         #expect(throws: DiscRangeError.self) { _ = try makeReader() }
     }
 
-    @Test func prewarmStoreHandsSourceOverOnce() throws {
+    @Test func prewarmStoreHandsSourceOverOnce() async throws {
         StubProtocol.reset()
         let config = RemoteDiscSource.defaultConfiguration()
         config.protocolClasses = [StubProtocol.self]
         let source = try RemoteDiscSource(url: originURL, headers: [:], configuration: config)
         let store = DiscPrewarmStore()
-        store.store(source, for: originURL)
+        let opening = Task<RemoteDiscSource?, Never> { source }
+        store.store(opening, for: originURL)
         #expect(!store.isReady(originURL))
-        store.markReady(source)
+        store.markReady(opening)
         #expect(store.isReady(originURL))
         #expect(store.take(edgeURL) == nil)
         let taken = try #require(store.take(originURL))
         #expect(store.take(originURL) == nil)
         #expect(!store.isReady(originURL))
-        DiscRangeReader(source: taken).close()
+        let disc = try #require(await taken.value)
+        #expect(disc === source)
+        disc.release()
+    }
+
+    @Test func playbackTakesOverUnfinishedDiscOpen() {
+        let store = DiscPrewarmStore()
+        let opening = Task<RemoteDiscSource?, Never> { nil }
+        store.store(opening, for: originURL)
+        #expect(!store.isReady(originURL))
+        #expect(store.take(originURL) == opening)
+        let next = Task<RemoteDiscSource?, Never> { nil }
+        store.store(next, for: edgeURL)
+        store.markReady(opening)
+        #expect(!store.isReady(edgeURL))
+        #expect(store.take(edgeURL) == next)
     }
 
     @Test func parsesContentRange() {

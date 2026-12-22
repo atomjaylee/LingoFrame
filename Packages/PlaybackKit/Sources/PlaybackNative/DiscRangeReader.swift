@@ -68,7 +68,9 @@ final class RemoteDiscSource: @unchecked Sendable {
         session = URLSession(configuration: config)
         originURL = url
         self.headers = headers
-        guard let response = Self.send(session: session, url: url, headers: headers, offset: 0, length: 1, onTask: { _ in }),
+        // 首次请求同时拿到第 16 扇区的光盘标识和第 256 扇区的 UDF 锚点。
+        let headSize = 3 * Self.blockSize
+        guard let response = Self.send(session: session, url: url, headers: headers, offset: 0, length: headSize, onTask: { _ in }),
               response.status == 206,
               let total = Self.totalSize(fromContentRange: response.contentRange),
               total > 0,
@@ -80,6 +82,11 @@ final class RemoteDiscSource: @unchecked Sendable {
         resolvedURL = finalURL
         statistics.requests = 1
         statistics.resolves = 1
+        statistics.bytes = Int64(response.body.count)
+        if Self.startOffset(fromContentRange: response.contentRange) == 0,
+           response.body.count == min(Int64(headSize), total) {
+            store(response.body, at: 0)
+        }
     }
 
     static func defaultConfiguration() -> URLSessionConfiguration {
@@ -310,24 +317,27 @@ final class DiscPrewarmStore: @unchecked Sendable {
 
     private struct Entry {
         var url: URL
-        var source: RemoteDiscSource
+        var opening: Task<RemoteDiscSource?, Never>
         var isReady: Bool
     }
 
     private let lock = NSLock()
     private var entry: Entry?
 
-    func store(_ source: RemoteDiscSource, for url: URL) {
+    func store(_ opening: Task<RemoteDiscSource?, Never>, for url: URL) {
         lock.lock()
-        let previous = entry?.source
-        entry = Entry(url: url, source: source, isReady: false)
+        let previous = entry?.opening
+        entry = Entry(url: url, opening: opening, isReady: false)
         lock.unlock()
-        previous?.release()
+        if let previous {
+            previous.cancel()
+            Task { await previous.value?.release() }
+        }
     }
 
-    func markReady(_ source: RemoteDiscSource) {
+    func markReady(_ opening: Task<RemoteDiscSource?, Never>) {
         lock.lock(); defer { lock.unlock() }
-        if entry?.source === source { entry?.isReady = true }
+        if entry?.opening == opening { entry?.isReady = true }
     }
 
     func isReady(_ url: URL) -> Bool {
@@ -335,12 +345,12 @@ final class DiscPrewarmStore: @unchecked Sendable {
         return entry?.url == url && entry?.isReady == true
     }
 
-    /// 取走数据源，调用方接手它的引用。
-    func take(_ url: URL) -> RemoteDiscSource? {
+    /// 连接和探测途中也能接手同一个任务，避免点击播放时再开一条连接、再测一次速。
+    func take(_ url: URL) -> Task<RemoteDiscSource?, Never>? {
         lock.lock(); defer { lock.unlock() }
         guard entry?.url == url else { return nil }
         defer { entry = nil }
-        return entry?.source
+        return entry?.opening
     }
 }
 
@@ -407,15 +417,20 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     private var cancelGeneration = 0
     private var activeTask: URLSessionTask?
 
-    /// 提前读好光盘结构和流信息，放进共享块缓存。预热失败不影响播放，点击后会重新打开。
+    static func open(url: URL, headers: [String: String]) -> Task<RemoteDiscSource?, Never> {
+        Task.detached(priority: .userInitiated) {
+            guard let source = try? RemoteDiscSource(url: url, headers: headers) else { return nil }
+            if !Task.isCancelled { source.probe() }
+            return source
+        }
+    }
+
     static func prewarm(url: URL, headers: [String: String]) async -> Bool {
-        await Task.detached(priority: .userInitiated) {
-            guard let source = try? RemoteDiscSource(url: url, headers: headers) else { return false }
-            DiscPrewarmStore.shared.store(source, for: url)
-            guard source.probe() else { return false }
-            DiscPrewarmStore.shared.markReady(source)
-            return true
-        }.value
+        let opening = open(url: url, headers: headers)
+        DiscPrewarmStore.shared.store(opening, for: url)
+        guard await opening.value?.videoRoute != nil else { return false }
+        DiscPrewarmStore.shared.markReady(opening)
+        return true
     }
 
     /// 只有地址看起来是光盘镜像时才走这条路。
@@ -482,8 +497,10 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         // 4K 正片换位置后直接读 1 MB，省掉首块到下一块间的一轮等待。
         let initial = readsAhead && lastFetchEnd >= 0 && source.videoRoute == .accelerated
             ? Self.baseWindow * 4 : Self.baseWindow
+        // 探测会在目录、片头和片尾之间来回跳，别为几次连续小读就等整块 4 MB。
+        let maxWindow = probing ? Self.baseWindow * 4 : Self.maxWindow
         window = !limitWindow && (position == lastFetchEnd || start == lastFetchEnd)
-            ? min(window * 4, Self.maxWindow) : initial
+            ? min(window * 4, maxWindow) : initial
         let length = Int(min(Int64(window), source.totalSize - start))
         if readsAhead { source.noteVideoRequest() }
         guard let data = source.fetch(offset: start, length: length,

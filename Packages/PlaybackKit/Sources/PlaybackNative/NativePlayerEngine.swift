@@ -229,7 +229,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             }
             configureASSRenderer(force: true)
             startLearningSubtitleChannel()
-            startWhenBuffered()
+            startWhenBuffered(remoteStart: source.autoplay && !url.isFileURL)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -246,12 +246,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         guard !source.url.isFileURL, DiscRangeReader.handles(source.url) else { return nil }
         let url = source.url
         let headers = source.httpHeaders
-        let warmed = DiscPrewarmStore.shared.take(url)
-        return await Task.detached(priority: .userInitiated) {
-            guard let disc = try? warmed ?? RemoteDiscSource(url: url, headers: headers) else { return nil }
-            if disc.videoRoute == nil { disc.probe() }
+        if let opening = DiscPrewarmStore.shared.take(url), let disc = await opening.value {
             return DiscRangeReader(source: disc, readsAhead: true)
-        }.value
+        }
+        guard let disc = await DiscRangeReader.open(url: url, headers: headers).value else { return nil }
+        return DiscRangeReader(source: disc, readsAhead: true)
     }
 
     public func load(url: URL, id: String? = nil, startAt: Double? = nil, autoplay: Bool = true,
@@ -292,14 +291,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func play() { backend.play() }
     public func pause() { backend.pause() }
 
-    /// 手里有这么多秒的缓冲就起播。
-    private static let startBufferSeconds: Double = 2
-
-    /// 原盘码率高，AVPlayer 会为了防卡顿先囤十秒左右才起播。走到这里的线路已测过够快，不必等。
-    /// 起播和跳转后各催一次，之后真的断粮仍由 AVPlayer 自己等待。
-    private func startWhenBuffered() {
+    /// 普通远程视频只在起播时提前结束防卡顿等待。原盘已经测过线速，跳转后也可以提前播放。
+    private func startWhenBuffered(remoteStart: Bool = false) {
         startTask?.cancel()
-        guard discSource != nil else { return }
+        guard remoteStart || discSource != nil else { return }
+        let minimumBuffer: Double = discSource == nil ? 3 : 2
         startTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -309,7 +305,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                       player.reasonForWaitingToPlay == .toMinimizeStalls,
                       let item = player.currentItem, item.status == .readyToPlay, !item.isPlaybackBufferEmpty,
-                      Self.bufferedSeconds(of: item) >= Self.startBufferSeconds else { continue }
+                      Self.bufferedSeconds(of: item) >= minimumBuffer else { continue }
                 player.playImmediately(atRate: Float(rate))
                 return
             }
