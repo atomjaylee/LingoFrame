@@ -12,7 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { BLOCK = 1, IMAGE, PLAYLIST, VIDEO, END, ERROR_DISC, TRACKS, MENU, DVD_STILL, TITLE };
+enum { BLOCK = 1, IMAGE, PLAYLIST, VIDEO, END, ERROR_DISC, TRACKS, MENU, DVD_STILL, TITLE, SELECTION };
 enum { PULL = 1, CONTINUE, POINTER, CLICK, KEY, ROOT, SKIP };
 // 与 DiscMenuTransport 的错误提示一一对应。
 enum { NO_MENU, NO_JAVA, ENCRYPTED, UNREADABLE, JAVA_FAILED, MENU_FAILED };
@@ -284,6 +284,7 @@ open_disc:;
 
     unsigned serial=0, playlist=0, audio=0, sub=0, show_sub=0;
     int pending=0, reading=0, waiting=0, still=0, draining=0, notifyEnd=0;
+    int menu_open=0, menu_input=0;
     uint8_t data[61440];
     struct pollfd fd={control,POLLIN,0};
     for (;;) {
@@ -294,6 +295,7 @@ open_disc:;
         if (ready) {
             uint32_t cmd[3];
             transfer(control,cmd,sizeof(cmd),0);
+            if (menu_open && (cmd[0]==CLICK || cmd[0]==KEY)) menu_input=1;
             switch (cmd[0]) {
                 case PULL: if (waiting) continue; if (cmd[1]==serial) reading=1; break;
                 case CONTINUE:
@@ -362,16 +364,29 @@ open_disc:;
                 if (++broken>64) return fail(UNREADABLE,8);
                 break;
             case BD_EVENT_PLAYLIST:
+                menu_input=0;
                 playlist=ev.param;
                 pending=1; reading=waiting=still=draining=notifyEnd=0;
                 break;
             case BD_EVENT_SEEK:
                 if (playlist || serial) {pending=1; waiting=still=0;}
                 break;
-            case BD_EVENT_MENU: send_packet(MENU,ev.param,0,0,NULL,0); break;
-            case BD_EVENT_AUDIO_STREAM: audio=ev.param; break;
-            case BD_EVENT_PG_TEXTST_STREAM: sub=ev.param; break;
-            case BD_EVENT_PG_TEXTST: show_sub=ev.param; break;
+            case BD_EVENT_MENU:
+                menu_open=ev.param;
+                send_packet(MENU,ev.param,0,0,NULL,0);
+                break;
+            // 部分盘选择后停在设置页，不会立刻打开正片。把变化单独传回，不能用菜单背景的轨道覆盖正片。
+            case BD_EVENT_AUDIO_STREAM:
+                audio=ev.param;
+                if (menu_input && !pending && audio>=1 && audio<=32)
+                    send_packet(SELECTION,audio,0,0,NULL,0);
+                break;
+            case BD_EVENT_PG_TEXTST_STREAM: case BD_EVENT_PG_TEXTST:
+                if (ev.event==BD_EVENT_PG_TEXTST_STREAM) sub=ev.param;
+                else show_sub=ev.param;
+                if (menu_input && !pending && (!show_sub || (sub>=1 && sub<=255)))
+                    send_packet(SELECTION,0,show_sub ? sub : 0,1,NULL,0);
+                break;
             case BD_EVENT_STILL_TIME: case BD_EVENT_END_OF_TITLE:
                 if (draining && ev.event==BD_EVENT_END_OF_TITLE) {
                     draining=0; pending=0; notifyEnd=info->bdj_detected;

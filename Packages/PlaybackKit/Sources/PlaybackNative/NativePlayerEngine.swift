@@ -147,6 +147,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var nativeCues: [NativeCue] = []
     @ObservationIgnored private var learningNativeCues: [NativeCue] = []
     @ObservationIgnored private var nativeSubtitlesVisible = true
+    @ObservationIgnored private var subtitlesDisabled = false
     @ObservationIgnored private var bitmapRecognitionEnabled = false {
         didSet { backend.maximumSubtitleAdvanceSeconds = bitmapRecognitionEnabled ? 60 : 0 }
     }
@@ -201,6 +202,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         activeLearningSubtitleID = nil
         learningScanPositions = [:]
         lastError = nil
+        subtitlesDisabled = false
         resetASSRenderer()
         startTask?.cancel()
         remotePlayback = !source.url.isFileURL
@@ -417,6 +419,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func selectSubtitle(_ id: Int?) {
+        subtitlesDisabled = id == nil
         if id != selectedSubtitleID {
             if bitmapRecognitionTrackID == nil { resetBitmapSubtitleRecognition(disable: false) }
             nativeCues = []
@@ -692,7 +695,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         backend.$subtitleTracks.sink { [weak self] tracks in
             guard let self else { return }
             subtitleOptions = tracks.map { TrackOption(id: $0.id, title: $0.name, language: $0.language) }
-            if selectedSubtitleID == nil, let automatic = tracks.first(where: \.isDefault) ?? tracks.first {
+            if !subtitlesDisabled, selectedSubtitleID == nil, let automatic = tracks.first(where: \.isDefault) ?? tracks.first {
                 selectSubtitle(automatic.id)
             }
             startLearningSubtitleChannel()

@@ -22,11 +22,13 @@ public final class DiscMenuPlayer {
     @ObservationIgnored private var timeout: Task<Void, Never>?
     private var audio = 0
     private var subtitle: Int?
+    private var changedAudio: Int?
+    private var changedSubtitle: Int?
     private var hadMenu = false
     private var still = false
     private var hold = 0
     private var serial: UInt32 = 0
-    /// 菜单出现前，连续多少秒没有任何播放进展就放弃。
+    /// 打开菜单或切换内容时，连续多少秒没有任何播放进展就放弃。
     var stallLimit = 55
 
     public init(primary: NativePlayerEngine, finished: @escaping (String?) -> Void) {
@@ -49,12 +51,13 @@ public final class DiscMenuPlayer {
 
     private func armTimeout() {
         timeout?.cancel()
-        guard !hadMenu else { return }
         timeout = Task { [weak self] in
             var idle = 0, last = -1.0
             while true {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                guard let self, !self.hadMenu else { return }
+                guard let self else { return }
+                // 停在可操作的菜单或原盘指定的静止画面时，用户可以一直等待。
+                if hadMenu && !loading && (interactive || still || showingDVDStill) { return }
                 // 片头可能长达几分钟，只要画面还在走就继续等。
                 if let video = self.video, video.state == .playing, video.currentTime != last {
                     last = video.currentTime
@@ -88,7 +91,7 @@ public final class DiscMenuPlayer {
         transport?.send(click ? 4 : 3, UInt32(x * Double(overlay.width)), UInt32(y * Double(overlay.height)))
     }
 
-    private func handle(_ message: DiscMessage) {
+    func handle(_ message: DiscMessage) {
         switch message {
         case .dvdStill(let serial, let seconds, let bytes):
             showStill(bytes, serial: serial, seconds: seconds)
@@ -101,7 +104,12 @@ public final class DiscMenuPlayer {
             }
             if bg { background = image } else { overlay = image }
             if image != nil { loading = false; hadMenu = true }
-        case .menu(let value): interactive = value
+        case .menu(let value):
+            interactive = value
+            if !value { armTimeout() }
+        case .selection(let audio, let subtitle):
+            if let audio { changedAudio = audio }
+            if let subtitle { changedSubtitle = subtitle }
         case .tracks(let audio, let subtitle): self.audio = audio; self.subtitle = subtitle
         case .playlist(let stream, let duration, let start, let title):
             serial = stream.serial
@@ -115,25 +123,27 @@ public final class DiscMenuPlayer {
                 if !hadMenu { finish("此原盘没有可用菜单，已返回正片"); return }
                 let target = start < 1 ? 0 : start
                 stop()
+                loading = true
+                interactive = false
+                overlay = nil
+                background = nil
+                armTimeout()
                 playback = Task { [weak self] in
                     guard let self else { return }
                     if primary.discTitles.contains(where: { $0.id == feature }) {
-                        loading = true
                         guard await primary.selectDiscTitle(feature) else {
                             if !Task.isCancelled { finish("无法打开所选版本") }
                             return
                         }
                     }
-                    if primary.audioOptions.indices.contains(audio-1) {
-                        let id = primary.audioOptions[audio-1].id
-                        if primary.selectedAudioID != id { primary.selectAudio(id) }
-                    }
-                    if let subtitle, primary.subtitleOptions.indices.contains(subtitle-1) {
-                        primary.selectSubtitle(primary.subtitleOptions[subtitle-1].id)
-                    }
-                    await primary.seek(to: target, exact: true)
                     guard !Task.isCancelled else { return }
+                    if abs(primary.currentTime - target) > 0.1 {
+                        await primary.seek(to: target, exact: true)
+                    }
+                    guard !Task.isCancelled else { return }
+                    timeout?.cancel()
                     primary.play()
+                    applyTracks(audio: audio, subtitle: subtitle ?? 0)
                     finished(nil)
                 }
             } else {
@@ -212,7 +222,27 @@ public final class DiscMenuPlayer {
         }
     }
 
-    public func dismiss() { finish(nil) }
+    /// 盘内轨道从 1 开始编号。换音轨会异步重建播放会话，必须在定位和字幕选择之后执行。
+    private func applyTracks(audio: Int?, subtitle: Int?) {
+        if let subtitle {
+            if subtitle == 0 { primary.selectSubtitle(nil) }
+            else if primary.subtitleOptions.indices.contains(subtitle - 1) {
+                let id = primary.subtitleOptions[subtitle - 1].id
+                if primary.selectedSubtitleID != id { primary.selectSubtitle(id) }
+            }
+        }
+        if let audio, primary.audioOptions.indices.contains(audio - 1) {
+            let id = primary.audioOptions[audio - 1].id
+            if primary.selectedAudioID != id { primary.selectAudio(id) }
+        }
+    }
+
+    public func dismiss() {
+        stop()
+        if wasPlaying { primary.play() }
+        applyTracks(audio: changedAudio, subtitle: changedSubtitle)
+        finished(nil)
+    }
     private func finish(_ message: String?) {
         stop()
         if wasPlaying { primary.play() }

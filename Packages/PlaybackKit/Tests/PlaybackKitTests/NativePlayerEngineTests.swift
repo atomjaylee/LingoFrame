@@ -3,6 +3,7 @@ import AVFoundation
 import SwiftUI
 import Testing
 @testable import PlaybackKit
+@testable import PlaybackNative
 
 private let ffmpeg = "/usr/local/bin/ffmpeg"
 
@@ -161,6 +162,41 @@ struct NativePlayerEngineTests {
         // 原盘的首帧可能从第 600 秒开始，画面上的字幕仍应在第一秒出现。
         try await waitUntil(timeout: 5) { engine.currentSubtitleText == "Hello, welcome back." }
         #expect(engine.currentTime < 4)
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func discMenuAppliesOnlyChangedTracksAndRespectsSubtitlesOff() async throws {
+        let video = try makeTestMKV(duration: 8)
+        let text = video.appendingPathExtension("srt")
+        let muxed = video.appendingPathExtension("tracks.mkv")
+        defer { for file in [video, text, muxed] { try? FileManager.default.removeItem(at: file) } }
+        try "1\n00:00:00,000 --> 00:00:07,000\nTest\n".write(to: text, atomically: true, encoding: .utf8)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpeg)
+        process.arguments = ["-v", "error", "-i", video.path, "-i", text.path, "-map", "0", "-map", "0:a",
+                             "-map", "1", "-map", "1", "-c", "copy", muxed.path]
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        let player = try NativePlayerEngine()
+        defer { player.stop() }
+        player.isMuted = true
+        try await player.load(url: muxed, autoplay: false)
+        try await waitUntil { player.state == .paused && player.subtitleOptions.count == 2 && player.audioOptions.count == 2 }
+        let second = player.subtitleOptions[1].id
+        let audio = player.audioOptions[1].id
+        let menu = DiscMenuPlayer(primary: player) { _ in }
+        menu.handle(.tracks(audio: 1, subtitle: 1))
+        menu.handle(.selection(audio: nil, subtitle: 2))
+        menu.handle(.selection(audio: 2, subtitle: nil))
+        menu.dismiss()
+        try await waitUntil { player.backend.activeAudioTrackIndex == audio && player.state == .paused }
+        #expect(player.selectedSubtitleID == second)
+        let next = DiscMenuPlayer(primary: player) { _ in }
+        next.handle(.selection(audio: nil, subtitle: 0))
+        next.dismiss()
+        #expect(player.selectedSubtitleID == nil)
+        #expect(player.selectedAudioID == audio)
     }
 
     @Test func bitmapSubtitleKeepsDiscCanvasPosition() throws {

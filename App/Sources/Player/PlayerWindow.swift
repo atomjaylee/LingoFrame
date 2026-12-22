@@ -488,6 +488,10 @@ private struct DiscMenuScreen: View {
                     Button { menu.skipIntro() } label: { Label("跳过片头", systemImage: "forward.end") }
                         .help("跳过片头（S）")
                 }
+                if menu.interactive {
+                    Text("方向键选择，回车确认。选好设置后从盘内开始播放。")
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
                 Spacer()
                 Button { menu.topMenu() } label: { Label("主菜单", systemImage: "opticaldisc") }
                     .help("返回原盘主菜单（删除键）")

@@ -99,6 +99,8 @@ enum DiscMessage: Sendable {
     case playlist(MenuStream, duration: Double, start: Double, title: Int?)
     case end(still: Bool, seconds: Int)
     case tracks(audio: Int, subtitle: Int?)
+    /// 菜单内的单项变动。nil 表示未改，字幕 0 表示关闭。
+    case selection(audio: Int?, subtitle: Int?)
     case menu(Bool)
     case failure(String)
 }
@@ -278,6 +280,7 @@ final class DiscMenuTransport: @unchecked Sendable {
                 stream?.close()
                 publish(.dvdStill(serial: a, seconds: Int(b), bytes: try pipe.readPacket(length)))
             case 10: title = Int(Int32(bitPattern: a))
+            case 11: publish(.selection(audio: a == 0 ? nil : Int(a), subtitle: c == 0 ? nil : Int(b)))
             default: throw DiscRangeError.unavailable
             }
         }

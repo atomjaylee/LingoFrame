@@ -12,6 +12,22 @@ import Testing
     #expect(player.volume == 1)
 }
 
+@Test @MainActor func discMenuTimesOutOnlyWhenNavigationStopsResponding() async throws {
+    let primary = try NativePlayerEngine()
+    defer { primary.stop() }
+    var returns = 0
+    let menu = DiscMenuPlayer(primary: primary) { _ in returns += 1 }
+    menu.stallLimit = 1
+    menu.handle(.image(width: 1, height: 1, background: false, bytes: Data(count: 4)))
+    menu.handle(.menu(false))
+    menu.handle(.menu(true))
+    try await Task.sleep(for: .milliseconds(1200))
+    #expect(returns == 0)
+    menu.handle(.menu(false))
+    try await Task.sleep(for: .milliseconds(1300))
+    #expect(returns == 1)
+}
+
 @Test func menuStreamHonorsPartialReadsAndStopsAtPlaylistBoundary() {
     let stream = MenuStream(serial: 1) { Issue.record("不应跨过播放列表继续预读") }
     stream.supply(Data([1, 2, 3, 4]))
