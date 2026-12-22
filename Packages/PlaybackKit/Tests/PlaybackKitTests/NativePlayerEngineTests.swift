@@ -1,6 +1,7 @@
 import AetherEngine
 import AppKit
 import AVFoundation
+import Network
 import SwiftUI
 import Testing
 @testable import PlaybackKit
@@ -40,6 +41,40 @@ private func waitUntil(timeout: Double = 20, _ condition: () -> Bool) async thro
     }
 }
 
+// 软件解码直接读取本地文件，不建立网络缓存。只在回环地址提供这一段测试片，支持按字节读取。
+private func serveVideo(_ file: URL) throws -> NWListener {
+    let video = try Data(contentsOf: file)
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+    let server = try NWListener(using: parameters)
+    server.newConnectionHandler = { connection in
+        connection.start(queue: .global())
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { data, _, _, _ in
+            guard let data, let request = String(data: data, encoding: .utf8) else {
+                connection.cancel()
+                return
+            }
+            let range = request.lowercased().components(separatedBy: "\r\n")
+                .first { $0.hasPrefix("range: bytes=") }?.dropFirst("range: bytes=".count)
+                .split(separator: "-", omittingEmptySubsequences: false)
+            let last = range?.last.flatMap { Int($0) }
+            let suffix = range?.first?.isEmpty == true
+            let start = suffix ? max(0, video.count - (last ?? 0)) : range?.first.flatMap { Int($0) } ?? 0
+            let end = suffix ? video.count - 1 : min(last ?? video.count - 1, video.count - 1)
+            guard start >= 0, start <= end else { connection.cancel(); return }
+            var headers = ["HTTP/1.1 " + (range == nil ? "200 OK" : "206 Partial Content"),
+                           "Accept-Ranges: bytes", "Content-Type: video/x-matroska",
+                           "Content-Length: \(end - start + 1)", "Connection: close"]
+            if range != nil { headers.append("Content-Range: bytes \(start)-\(end)/\(video.count)") }
+            var response = Data((headers.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+            if !request.hasPrefix("HEAD ") { response.append(video[start...end]) }
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+    server.start(queue: .global())
+    return server
+}
+
 @MainActor
 @Suite(.serialized)
 struct NativePlayerEngineTests {
@@ -75,7 +110,8 @@ struct NativePlayerEngineTests {
         engine.setBitmapSubtitleRecognitionEnabled(true, language: "eng")
         try await engine.load(url: muxed)
         try await waitUntil {
-            !engine.currentSubtitleImages.isEmpty && engine.recognizedSubtitleCues.count >= 2
+            (0.5...3).contains(engine.backend.sourceTime)
+                && !engine.currentSubtitleImages.isEmpty && engine.recognizedSubtitleCues.count >= 2
         }
         #expect(engine.currentSubtitleText == nil)
         #expect(engine.recognizedSubtitleCues.contains { $0.text == "Styled dialogue" })
@@ -311,8 +347,8 @@ struct NativePlayerEngineTests {
         #expect(engine.diagnostics().playbackType?.contains("Apple") == true)
     }
 
-    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)))
-    func cachedVideoClicksDragsAndSkipsRemainExact() async throws {
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)), arguments: [false, true])
+    func cachedVideoClicksDragsAndSkipsRemainExact(direct: Bool) async throws {
         let video = try makeTestMKV(duration: 12)
         defer { try? FileManager.default.removeItem(at: video) }
         let engine = try NativePlayerEngine()
@@ -320,7 +356,16 @@ struct NativePlayerEngineTests {
         defer { engine.stop(); window.close() }
         engine.isMuted = true
 
-        try await engine.load(url: video)
+        let server = try serveVideo(video)
+        defer { server.cancel() }
+        try await waitUntil { server.port?.rawValue ?? 0 > 0 }
+        let port = try #require(server.port)
+        let stream = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/video.mkv"))
+        var probe = URLRequest(url: stream)
+        probe.httpMethod = "HEAD"
+        let (_, response) = try await URLSession.shared.data(for: probe)
+        try #require(response.expectedContentLength > 0)
+        try await engine.load(url: stream, preferDirectVideo: direct)
         func hasCachedTarget() -> Bool {
             engine.state == .playing && engine.duration > 7.3
                 && engine.bufferedRanges.contains { $0.lowerBound <= 7.3 && 7.3 < $0.upperBound }
