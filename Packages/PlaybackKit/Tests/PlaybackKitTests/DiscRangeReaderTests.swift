@@ -129,6 +129,37 @@ private func read(_ reader: DiscRangeReader, at offset: Int64, count: Int) -> [U
 
 @Suite(.serialized)
 struct DiscRangeReaderTests {
+    @Test func discCacheDefaultsTo512MBAndHonorsChangesDuringPlayback() throws {
+        let suite = "DiscCacheTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        StubProtocol.reset()
+        let config = RemoteDiscSource.defaultConfiguration()
+        config.protocolClasses = [StubProtocol.self]
+        let source = try RemoteDiscSource(url: originURL, headers: [:], configuration: config, defaults: defaults)
+        defer { source.release() }
+        let block = Int64(RemoteDiscSource.blockSize)
+        let count = 512 * 1024 * 1024 / block
+        // 每个块只写一个字节，验证容量边界和淘汰顺序，无需实际占用 512 MB。
+        for index in 0..<count { source.store(Data([1]), at: index * block) }
+        #expect(source.cached(at: 0) != nil)
+        source.store(Data([2]), at: count * block)
+        #expect(source.cached(at: block) == nil)
+        #expect(source.cached(at: 0) != nil)
+
+        defaults.set(96, forKey: DiscCacheLimit.defaultsKey)
+        source.setMenuActive(true)
+        source.store(Data([3]), at: (count + 1) * block)
+        #expect(source.cached(at: 2 * block) != nil)
+        #expect(source.cached(at: (count - 400) * block) == nil)
+        #expect(source.cached(at: count * block)?.data == Data([2]))
+        defaults.set(1024, forKey: DiscCacheLimit.defaultsKey)
+        for index in (count + 2)..<(count + 402) { source.store(Data([4]), at: index * block) }
+        #expect(source.cached(at: count * block)?.data == Data([2]))
+        defaults.set(-1, forKey: DiscCacheLimit.defaultsKey)
+        #expect(DiscCacheLimit.current(in: defaults) == .mb512)
+    }
+
     @Test func openingRequestIncludesDiscSignaturesAndUDFAnchor() throws {
         StubProtocol.reset()
         let reader = try makeReader()

@@ -6,6 +6,18 @@ enum DiscRangeError: Error {
     case unavailable
 }
 
+/// 每个远程原盘的共享读取缓存上限，单位为 MB。只保留实际读取的数据。
+public enum DiscCacheLimit: Int, CaseIterable, Sendable {
+    case mb96 = 96, mb128 = 128, mb256 = 256, mb512 = 512, gb1 = 1024, gb2 = 2048
+
+    public static let defaultsKey = "disc.readCacheMB"
+    public static let defaultLimit = DiscCacheLimit.mb512
+
+    static func current(in defaults: UserDefaults) -> DiscCacheLimit {
+        DiscCacheLimit(rawValue: defaults.integer(forKey: defaultsKey)) ?? defaultLimit
+    }
+}
+
 /// 原盘的读取方式和视频解码方式分开选。线路慢时保留直接定位，4K 不必交给 CPU 逐帧解码。
 enum DiscVideoRoute: Sendable {
     case native, accelerated, software
@@ -24,8 +36,6 @@ enum DiscVideoRoute: Sendable {
 /// 块缓存由主读取器和字幕等独立读取器共用。
 final class RemoteDiscSource: @unchecked Sendable {
     static let blockSize = 256 * 1024
-    /// 约 96 MB，足够放下目录结构和近期读过的视频数据。
-    static let maxCachedBlocks = 384
     private static let maxAttempts = 3
 
     struct Response {
@@ -51,6 +61,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private let originURL: URL
     private let headers: [String: String]
     private let session: URLSession
+    private let defaults: UserDefaults
     private let lock = NSCondition()
     private var menuActive = false
     private var lastVideoRequest: ContinuousClock.Instant?
@@ -64,7 +75,9 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var scrubIndex: DiscScrubIndex?
 
     /// 同步等待网络，不要在主线程调用。
-    init(url: URL, headers: [String: String], configuration: URLSessionConfiguration? = nil) throws {
+    init(url: URL, headers: [String: String], configuration: URLSessionConfiguration? = nil,
+         defaults: UserDefaults = .standard) throws {
+        self.defaults = defaults
         let config = configuration ?? Self.defaultConfiguration()
         session = URLSession(configuration: config)
         originURL = url
@@ -243,6 +256,8 @@ final class RemoteDiscSource: @unchecked Sendable {
 
     /// `start` 必须按块对齐。
     func store(_ data: Data, at start: Int64) {
+        // 播放中调整上限，下一次写入就按新容量淘汰旧块。
+        let maxCachedBlocks = DiscCacheLimit.current(in: defaults).rawValue * 1024 * 1024 / Self.blockSize
         lock.lock(); defer { lock.broadcast(); lock.unlock() }
         var cursor = data.startIndex
         var blockOffset = start
@@ -253,8 +268,8 @@ final class RemoteDiscSource: @unchecked Sendable {
             cursor = end
             blockOffset += Int64(Self.blockSize)
         }
-        guard blocks.count > Self.maxCachedBlocks else { return }
-        let overflow = blocks.count - Self.maxCachedBlocks
+        guard blocks.count > maxCachedBlocks else { return }
+        let overflow = blocks.count - maxCachedBlocks
         // 保留盘头的目录，菜单翻页回查时不用打断正在进行的视频预读。
         let keepHead = menuActive ? Int64(DiscRangeReader.maxWindow) : 0
         let oldest = blocks.lazy.filter { $0.key >= keepHead }.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(overflow)

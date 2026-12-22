@@ -11,6 +11,7 @@ struct SettingsView: View {
     @Environment(ThemeStore.self) private var store
     @Environment(\.theme) private var theme
     @AppStorage(DiscRegion.defaultsKey) private var discRegion = DiscRegion.automatic
+    @AppStorage(DiscCacheLimit.defaultsKey) private var discCacheLimit = DiscCacheLimit.defaultLimit
     @State private var showsAdvanced = false
     @State private var token = ""
     @State private var apiBase = ""
@@ -54,6 +55,24 @@ struct SettingsView: View {
                             Text("A 区").tag(DiscRegion.a)
                             Text("B 区").tag(DiscRegion.b)
                             Text("C 区").tag(DiscRegion.c)
+                        }
+                        .labelsHidden()
+                        .frame(width: 160)
+                    }
+                    Divider()
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("读取缓存上限")
+                            Text("远程原盘按需占用内存，正片、菜单和字幕共用")
+                                .font(.system(size: 12))
+                                .foregroundStyle(theme.colors.inkMuted.color)
+                        }
+                        Spacer(minLength: 20)
+                        Picker("读取缓存上限", selection: $discCacheLimit) {
+                            ForEach(DiscCacheLimit.allCases, id: \.self) { limit in
+                                let size = limit.rawValue < 1024 ? "\(limit.rawValue) MB" : "\(limit.rawValue / 1024) GB"
+                                Text(limit == .defaultLimit ? size + "（默认）" : size).tag(limit)
+                            }
                         }
                         .labelsHidden()
                         .frame(width: 160)
