@@ -12,7 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { BLOCK = 1, IMAGE, PLAYLIST, VIDEO, END, ERROR_DISC, TRACKS, MENU };
+enum { BLOCK = 1, IMAGE, PLAYLIST, VIDEO, END, ERROR_DISC, TRACKS, MENU, DVD_STILL };
 enum { PULL = 1, CONTINUE, POINTER, CLICK, KEY, ROOT };
 static int control, output;
 static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -152,6 +152,8 @@ static int isolate(void) {
     return result == 0;
 }
 
+#include "dvd.h"
+
 int main(void) {
     // 留出标准输出和错误输出给 JVM，避免日志混进二进制消息。
     output=dup(1);
@@ -160,13 +162,18 @@ int main(void) {
     if (output<0 || control<0 || null<0 || dup2(null,1)<0 || dup2(null,2)<0) return 1;
     close(null);
     if (!isolate()) return 2;
+    int firstPlay = 0;
+open_disc:;
     BLURAY *bd=bd_init();
     if (!bd) return 3;
     bd_set_player_setting(bd,BLURAY_PLAYER_SETTING_PERSISTENT_STORAGE,0);
     bd_set_player_setting_str(bd,BLURAY_PLAYER_CACHE_ROOT,getenv("TMPDIR"));
     bd_set_player_setting_str(bd,BLURAY_PLAYER_SETTING_MENU_LANG,"zho");
     bd_set_player_setting_str(bd,BLURAY_PLAYER_SETTING_COUNTRY_CODE,"CN");
-    if (!bd_open_stream(bd,NULL,blocks)) return 4;
+    if (!bd_open_stream(bd,NULL,blocks)) {
+        bd_close(bd);
+        return play_dvd();
+    }
     const BLURAY_DISC_INFO *info=bd_get_disc_info(bd);
     if (!info || !info->bluray_detected || info->no_menu_support ||
         info->aacs_detected || info->bdplus_detected) return 5;
@@ -178,7 +185,7 @@ int main(void) {
     bd_register_overlay_proc(bd,NULL,overlay);
     bd_register_argb_overlay_proc(bd,NULL,argb,NULL);
     if (!bd_play(bd)) return 7;
-    if (info->top_menu_supported) bd_menu_call(bd,0);
+    if (info->top_menu_supported && !firstPlay) bd_menu_call(bd,0);
 
     unsigned serial=0, playlist=0, audio=0, sub=0, show_sub=0;
     int pending=0, reading=0, waiting=0, still=0, draining=0, notifyEnd=0;
@@ -232,6 +239,13 @@ int main(void) {
                 length=(unsigned)(size-offset-6144);
             }
             n=bd_read_ext(bd,data,length,&ev);
+        }
+        // 部分 HDMV 光盘必须先运行片头中的初始化指令。直达菜单失败时，从干净的导航状态重试一次。
+        if ((n<0 || ev.event==BD_EVENT_ERROR) && !firstPlay && !serial &&
+            !info->bdj_detected && info->first_play_supported && info->top_menu_supported) {
+            firstPlay=1;
+            bd_close(bd);
+            goto open_disc;
         }
         if (n<0) break;
         switch (ev.event) {

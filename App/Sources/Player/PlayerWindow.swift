@@ -458,7 +458,9 @@ private struct DiscMenuScreen: View {
                 PlayerSurface(engine: video).id(ObjectIdentifier(video))
             }
             if let background = menu.background {
-                Image(decorative: background, scale: 1).resizable().scaledToFit()
+                Image(decorative: background, scale: 1).resizable()
+                    .aspectRatio(menu.showingDVDStill ? menu.overlay.map { CGFloat($0.width) / CGFloat($0.height) } : nil,
+                                 contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if let overlay = menu.overlay {
@@ -474,11 +476,15 @@ private struct DiscMenuScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if menu.loading {
-                ProgressView("正在读取蓝光菜单").controlSize(.small)
+                ProgressView("正在读取原盘菜单").controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
             }
             HStack {
                 CloseButton(window: window)
+                if menu.playingIntro {
+                    Text("正在播放原盘片头，稍后进入菜单")
+                        .font(.system(size: 12)).lineLimit(1)
+                }
                 Spacer()
                 Button { menu.topMenu() } label: { Label("主菜单", systemImage: "opticaldisc") }
                     .help("返回原盘主菜单（删除键）")
@@ -491,8 +497,8 @@ private struct DiscMenuScreen: View {
             .font(.system(size: 13, weight: .medium))
             .padding(12)
             .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
-            .opacity(showTools || menu.loading ? 1 : 0)
-            .allowsHitTesting(showTools || menu.loading)
+            .opacity(showTools || menu.loading || menu.playingIntro ? 1 : 0)
+            .allowsHitTesting(showTools || menu.loading || menu.playingIntro)
         }
         .foregroundStyle(.white)
         .contentShape(Rectangle())
@@ -764,7 +770,7 @@ private struct ControlBar: View {
                     HStack(spacing: compact ? 2 : 8) {
                         Spacer()
                         if session.hasDiscMenu {
-                            icon("opticaldisc", size: 18, label: "蓝光原盘菜单") { session.openDiscMenu() }
+                            icon("opticaldisc", size: 18, label: "原盘菜单") { session.openDiscMenu() }
                                 .disabled(!engine.state.isActive)
                         }
                         speedMenu(compact: compact)

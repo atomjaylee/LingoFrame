@@ -29,11 +29,11 @@ xcodebuild -project ELEnglish.xcodeproj -scheme ELEnglish -derivedDataPath build
 
 单个模块可以在它的目录里直接 `swift test`，例如 `Packages/LearningCore`。
 
-## 蓝光原盘菜单
+## 蓝光和 DVD 原盘菜单
 
-本地和 Emby 的蓝光 ISO 默认直接播放正片。点控制栏的光碟按钮进入碟片菜单，使用鼠标或方向键和回车操作。按 Esc 返回原播放位置，按删除键回到碟片主菜单，M 调出碟片提供的弹出菜单。
+本地和 Emby 的蓝光和 DVD ISO 默认直接播放正片。点控制栏的光碟按钮进入碟片菜单，使用鼠标或方向键和回车操作。按 Esc 返回原播放位置，按删除键回到碟片主菜单，M 调出碟片提供的弹出菜单。
 
-普通图形菜单无需安装 Java。使用 Java 交互菜单（BD-J）时，需在 `/Library/Java/JavaVirtualMachines` 中安装与电脑架构匹配的 JDK 17。安装包只包含菜单组件。加密盘不支持，部分原盘没有可用菜单。修改 `Tools/DiscMenu/main.c` 后需重新运行 `Tools/DiscMenu/build.sh`。
+普通图形菜单无需安装 Java。使用 Java 交互菜单（BD-J）时，需在 `/Library/Java/JavaVirtualMachines` 中安装与电脑架构匹配的 JDK 17。安装包只包含菜单组件。加密盘不支持，部分原盘没有可用菜单。修改 `Tools/DiscMenu/` 下的菜单进程代码后需重新运行 `Tools/DiscMenu/build.sh`。
 
 ## 自动打包与版本
 

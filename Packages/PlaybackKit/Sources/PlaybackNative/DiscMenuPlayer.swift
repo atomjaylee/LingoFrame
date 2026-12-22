@@ -12,6 +12,8 @@ public final class DiscMenuPlayer {
     public private(set) var video: NativePlayerEngine?
     public private(set) var loading = true
     public private(set) var interactive = false
+    public private(set) var showingDVDStill = false
+    public var playingIntro: Bool { !hadMenu && video != nil }
     private let primary: NativePlayerEngine
     private let wasPlaying: Bool
     private let finished: (String?) -> Void
@@ -39,6 +41,12 @@ public final class DiscMenuPlayer {
         let channel = DiscMenuTransport(contents: contents) { [weak self] message in self?.handle(message) }
         transport = channel
         channel.start(url: url, headers: headers)
+        armTimeout()
+    }
+
+    private func armTimeout() {
+        timeout?.cancel()
+        guard !hadMenu else { return }
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(55)) } catch { return }
             guard let self, !self.hadMenu else { return }
@@ -55,6 +63,8 @@ public final class DiscMenuPlayer {
 
     private func handle(_ message: DiscMessage) {
         switch message {
+        case .dvdStill(let serial, let seconds, let bytes):
+            showStill(bytes, serial: serial, seconds: seconds)
         case .image(let w, let h, let bg, let bytes):
             var image: CGImage?
             if w > 0, h > 0, let provider = CGDataProvider(data: bytes as CFData) {
@@ -67,6 +77,8 @@ public final class DiscMenuPlayer {
         case .menu(let value): interactive = value
         case .tracks(let audio, let subtitle): self.audio = audio; self.subtitle = subtitle
         case .playlist(let stream, let duration, let start):
+            if showingDVDStill { background = nil; showingDVDStill = false }
+            armTimeout()
             still = false
             hold = 0
             // 选择正片或章节时交还原播放管线，保留原有音轨、字幕、快进和 Emby 上报。
@@ -93,6 +105,26 @@ public final class DiscMenuPlayer {
             }
         case .end(let freeze, let seconds): still = freeze; hold = seconds
         case .failure(let reason): finish(reason)
+        }
+    }
+
+    private func showStill(_ bytes: Data, serial: UInt32, seconds: Int) {
+        playback?.cancel()
+        video?.stop()
+        video = nil
+        showingDVDStill = true
+        loading = true
+        playback = Task { [weak self] in
+            let extractor = FrameExtractor(reader: DVDMenuFrameReader(bytes), formatHint: "mpeg")
+            let image = await extractor.snapshot(at: 0)
+            guard !Task.isCancelled else { return }
+            guard let image else { self?.finish("无法读取 DVD 菜单画面，已返回正片"); return }
+            self?.background = image
+            self?.loading = false
+            if seconds > 0 && seconds < 255 {
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                self?.transport?.send(2, serial)
+            }
         }
     }
 

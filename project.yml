@@ -51,12 +51,14 @@ targets:
       - package: PlaybackKit
       - package: TMDBKit
     postBuildScripts:
-      - name: 嵌入蓝光菜单
+      - name: 嵌入原盘菜单
         inputFiles:
           - $(SRCROOT)/build/DiscMenu/Contents/Helpers/PixonDisc
           - $(SRCROOT)/build/DiscMenu/Contents/Frameworks/libbluray.4.dylib
           - $(SRCROOT)/build/DiscMenu/Contents/Resources/DiscMenu/COPYING
           - $(SRCROOT)/build/DiscMenu/Contents/Resources/DiscMenu/COPYING.udfread
+          - $(SRCROOT)/build/DiscMenu/Contents/Resources/DiscMenu/COPYING.dvdnav
+          - $(SRCROOT)/build/DiscMenu/Contents/Resources/DiscMenu/PixonDisc-source.tar.gz
           - $(SRCROOT)/build/DiscMenu/Contents/Resources/DiscMenu/Source.txt
           - $(SRCROOT)/build/DiscMenu/Contents/Resources/DiscMenu/libbluray-j2se-1.5.0.jar
           - $(SRCROOT)/build/DiscMenu/Contents/Resources/DiscMenu/libbluray-awt-j2se-1.5.0.jar
@@ -65,6 +67,8 @@ targets:
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Frameworks/libbluray.4.dylib
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/DiscMenu/COPYING
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/DiscMenu/COPYING.udfread
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/DiscMenu/COPYING.dvdnav
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/DiscMenu/PixonDisc-source.tar.gz
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/DiscMenu/Source.txt
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/DiscMenu/libbluray-j2se-1.5.0.jar
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/DiscMenu/libbluray-awt-j2se-1.5.0.jar

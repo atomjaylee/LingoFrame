@@ -52,7 +52,47 @@ final class MenuStream: IOReader, @unchecked Sendable {
     }
 }
 
+/// DVD 静止菜单由一段短 MPEG 数据组成，解码器需要能回到开头读取首帧。
+final class DVDMenuFrameReader: IOReader {
+    let discImageProbeEnabled = false
+    private let bytes: Data
+    private let cursor = Mutex(0)
+
+    init(_ bytes: Data) { self.bytes = bytes }
+
+    func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
+        guard let buffer, size > 0 else { return -1 }
+        return cursor.withLock { position in
+            let count = min(bytes.count - position, Int(size))
+            guard count > 0 else { return 0 }
+            let start = bytes.startIndex + position
+            bytes.copyBytes(to: UnsafeMutableBufferPointer(start: buffer, count: count), from: start..<(start + count))
+            position += count
+            return Int32(count)
+        }
+    }
+
+    func seek(offset: Int64, whence: Int32) -> Int64 {
+        cursor.withLock { position in
+            let base: Int
+            switch whence {
+            case 65536: return Int64(bytes.count)
+            case SEEK_SET: base = 0
+            case SEEK_CUR: base = position
+            case SEEK_END: base = bytes.count
+            default: return -1
+            }
+            guard offset >= -base, offset <= bytes.count - base else { return -1 }
+            position = base + Int(offset)
+            return Int64(position)
+        }
+    }
+
+    func close() {}
+}
+
 enum DiscMessage: Sendable {
+    case dvdStill(serial: UInt32, seconds: Int, bytes: Data)
     case image(width: Int, height: Int, background: Bool, bytes: Data)
     case playlist(MenuStream, duration: Double, start: Double)
     case end(still: Bool, seconds: Int)
@@ -213,6 +253,10 @@ final class DiscMenuTransport: @unchecked Sendable {
                 return
             case 7: publish(.tracks(audio: Int(a), subtitle: c == 0 ? nil : Int(b)))
             case 8: publish(.menu(a != 0))
+            case 9:
+                guard length > 0, length <= 512 * 1024, b <= 255 else { throw DiscRangeError.unavailable }
+                stream?.close()
+                publish(.dvdStill(serial: a, seconds: Int(b), bytes: try pipe.readPacket(length)))
             default: throw DiscRangeError.unavailable
             }
         }

@@ -23,3 +23,18 @@ import Testing
     #expect(bytes == [3, 4])
     #expect(stream.read(&bytes, size: 2) == 0)
 }
+
+@Test func dvdMenuStillAllowsDecoderToRewindWithoutCrossingFrame() {
+    let reader = DVDMenuFrameReader(Data([0, 1, 2, 3, 4]).dropFirst())
+    #expect(reader.seek(offset: 0, whence: 65536) == 4)
+    #expect(reader.seek(offset: -2, whence: SEEK_END) == 2)
+    var bytes = [UInt8](repeating: 0, count: 2)
+    #expect(reader.read(&bytes, size: 2) == 2)
+    #expect(bytes == [3, 4])
+    #expect(reader.read(&bytes, size: 2) == 0)
+    #expect(reader.seek(offset: .max, whence: SEEK_CUR) == -1)
+    #expect(reader.seek(offset: -5, whence: SEEK_CUR) == -1)
+    #expect(reader.seek(offset: 0, whence: SEEK_SET) == 0)
+    #expect(reader.read(&bytes, size: 2) == 2)
+    #expect(bytes == [1, 2])
+}
