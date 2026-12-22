@@ -31,8 +31,6 @@ jobs:
           - { name: Apple Silicon, target: arm64 }
     env:
       TARGET: ${{ matrix.target }}
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      HOMEBREW_NO_INSTALL_CLEANUP: '1'
     outputs:
       version: ${{ steps.version.outputs.APP_VERSION }}
       tag: ${{ steps.version.outputs.RELEASE_TAG }}
@@ -65,11 +63,22 @@ jobs:
       - name: Prepare tools and Blu-ray components
         run: |
           set -euo pipefail
-          tools=(xcodegen)
-          if [[ "$TARGET" == tests ]]; then tools+=(ffmpeg); fi
-          if [[ "${{ steps.menu.outputs.cache-hit }}" != true ]]; then tools+=(meson ninja ant); fi
-          brew install "${tools[@]}"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          if [[ "$TARGET" == tests || "${{ steps.menu.outputs.cache-hit }}" != true ]]; then
+            python3 -m venv "$RUNNER_TEMP/tools"
+            source "$RUNNER_TEMP/tools/bin/activate"
+          fi
+          if [[ "$TARGET" == tests ]]; then
+            python3 -m pip install --only-binary=:all: imageio-ffmpeg==0.6.0
+            ln -s "$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$VIRTUAL_ENV/bin/ffmpeg"
+            echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          fi
           if [[ "${{ steps.menu.outputs.cache-hit }}" != true ]]; then
+            python3 -m pip install --only-binary=:all: meson==1.10.2
             Tools/DiscMenu/build.sh
             if [[ "$TARGET" == tests ]]; then python3 Tools/DiscMenu/test/make_discs.py; fi
           fi
