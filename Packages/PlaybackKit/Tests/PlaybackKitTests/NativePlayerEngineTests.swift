@@ -325,8 +325,13 @@ struct NativePlayerEngineTests {
             engine.state == .playing && engine.duration > 7.3
                 && engine.bufferedRanges.contains { $0.lowerBound <= 7.3 && 7.3 < $0.upperBound }
         }
-        for _ in 0..<400 where !hasCachedTarget() { try await Task.sleep(for: .milliseconds(50)) }
-        try #require(hasCachedTarget(), "状态 \(engine.state)，时长 \(engine.duration)，缓存 \(engine.bufferedRanges)")
+        let deadline = ContinuousClock.now + .seconds(20)
+        var furthest = 0.0
+        while !hasCachedTarget(), ContinuousClock.now < deadline {
+            furthest = max(furthest, engine.bufferedRanges.map(\.upperBound).max() ?? 0)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(hasCachedTarget(), "状态 \(engine.state)，时长 \(engine.duration)，缓存最远到 \(furthest)，\(engine.diagnostics().playbackType ?? "")")
 
         await engine.scrub(to: 7.3, dragged: false)
         #expect(abs(engine.currentTime - 7.3) < 0.1)

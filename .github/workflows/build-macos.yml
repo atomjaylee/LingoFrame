@@ -19,14 +19,13 @@ permissions:
 jobs:
   mac:
     name: ${{ matrix.name }}
-    # 不依赖 ARM 构建机的可用容量。使用 macOS 15 编译两个原生版本，在 macOS 26 上测试。
-    runs-on: ${{ matrix.target == 'tests' && 'macos-26-intel' || 'macos-15-intel' }}
+    runs-on: macos-15-intel
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Tests, target: tests }
+          - { name: PlaybackKit tests, target: tests }
           - { name: Intel, target: x86_64 }
           - { name: Apple Silicon, target: arm64 }
     env:
@@ -127,7 +126,7 @@ jobs:
           echo "Pixon $APP_VERSION (build $BUILD_VERSION)"
           python3 .github/scripts/build-times.py restore
 
-      - name: Run all five test suites
+      - name: Run PlaybackKit tests
         if: matrix.target == 'tests'
         run: |
           set -euo pipefail
@@ -136,27 +135,7 @@ jobs:
           export PIXON_TEST_FFMPEG="$(command -v ffmpeg)"
           test -x "$PIXON_TEST_FFMPEG"
           # 播放器和蓝光菜单测试共用窗口与音视频设备，组内按顺序执行。
-          swift test --package-path Packages/PlaybackKit --jobs 2 --no-parallel &
-          player_tests=$!
-          # 新建的虚拟机可能还没有英文词形库，在执行字幕测试前请求系统加载。
-          swift - <<'SWIFT'
-          import Foundation
-          import NaturalLanguage
-          for scheme in [NLTagScheme.lexicalClass, .lemma] {
-              let ready = DispatchSemaphore(value: 0)
-              NLTagger.requestAssets(for: .english, tagScheme: scheme) { result, error in
-                  print(scheme.rawValue, result.rawValue, error?.localizedDescription ?? "")
-                  ready.signal()
-              }
-              _ = ready.wait(timeout: .now() + 30)
-          }
-          SWIFT
-          status=0
-          for package in LearningCore Workspace MediaServerKit PlaybackCore; do
-            swift test --package-path "Packages/$package" --jobs 2 || status=1
-          done
-          wait "$player_tests" || status=1
-          exit "$status"
+          swift test --package-path Packages/PlaybackKit --no-parallel
 
       - name: Build Release app
         if: matrix.target != 'tests'
@@ -194,9 +173,61 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  modules:
+    name: Module tests
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 26.3
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="/Applications/Xcode_26.3.app/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          echo "TOOLCHAIN=$(sw_vers -buildVersion)-$(uname -m)-$(xcodebuild -version | awk '/Build version/{print $3}')" >> "$GITHUB_ENV"
+
+      - name: Restore module builds
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/input-times.json
+            Packages/*/.build/*-apple-macosx
+            Packages/*/.build/build.db
+            Packages/*/.build/debug.yaml
+          key: modules-v1-${{ env.TOOLCHAIN }}-${{ hashFiles('Packages/*/Package.swift', 'Packages/*/Sources/**', 'Packages/*/Tests/**') }}
+          restore-keys: modules-v1-${{ env.TOOLCHAIN }}-
+
+      - name: Run four module test suites
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/build-times.py restore
+          # 新建的虚拟机可能还没有英文词形库，在执行字幕测试前请求系统加载。
+          swift - <<'SWIFT'
+          import Foundation
+          import NaturalLanguage
+          for scheme in [NLTagScheme.lexicalClass, .lemma] {
+              let ready = DispatchSemaphore(value: 0)
+              NLTagger.requestAssets(for: .english, tagScheme: scheme) { result, error in
+                  print(scheme.rawValue, result.rawValue, error?.localizedDescription ?? "")
+                  ready.signal()
+              }
+              _ = ready.wait(timeout: .now() + 30)
+          }
+          SWIFT
+          status=0
+          for package in LearningCore Workspace MediaServerKit PlaybackCore; do
+            swift test --package-path "Packages/$package" || status=1
+          done
+          python3 .github/scripts/build-times.py save
+          exit "$status"
+
   publish:
     name: Publish both DMGs
-    needs: mac
+    needs: [mac, modules]
     if: github.event_name != 'workflow_dispatch' || inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
