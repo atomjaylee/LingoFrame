@@ -135,7 +135,8 @@ jobs:
           test -s build/DiscMenu/test/java/BDMV/JAR/00000.jar
           export PIXON_TEST_FFMPEG="$(command -v ffmpeg)"
           test -x "$PIXON_TEST_FFMPEG"
-          swift test --package-path Packages/PlaybackKit --jobs 2 &
+          # 播放器和蓝光菜单测试共用窗口与音视频设备，组内按顺序执行。
+          swift test --package-path Packages/PlaybackKit --jobs 2 --no-parallel &
           player_tests=$!
           # 新建的虚拟机可能还没有英文词形库，在执行字幕测试前请求系统加载。
           swift - <<'SWIFT'

@@ -1,3 +1,4 @@
+import AetherEngine
 import AppKit
 import AVFoundation
 import SwiftUI
@@ -42,6 +43,15 @@ private func waitUntil(timeout: Double = 20, _ condition: () -> Bool) async thro
 @MainActor
 @Suite(.serialized)
 struct NativePlayerEngineTests {
+    private func playbackWindow(for engine: NativePlayerEngine) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: PlayerSurface(engine: engine))
+        window.orderFront(nil)
+        return window
+    }
+
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)))
     func styledASSKeepsAuthoredAppearanceAndPlainLearningText() async throws {
         let video = try makeTestMKV(duration: 8)
@@ -229,13 +239,9 @@ struct NativePlayerEngineTests {
         }
 
         let engine = try NativePlayerEngine()
-        let host = NSHostingView(rootView: PlayerSurface(engine: engine))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFront(nil)
+        let window = playbackWindow(for: engine)
         defer { engine.stop(); window.close() }
+        let host = try #require(window.contentView)
 
         try await engine.load(url: h264, autoplay: false)
         try await waitUntil {
@@ -252,8 +258,16 @@ struct NativePlayerEngineTests {
             }
             return nil
         }
+        // SwiftUI 的装饰视图可能随系统版本和布局变化，直接检查承载画面的播放器视图。
+        func playerView(in view: NSView) -> AetherPlayerView? {
+            if let player = view as? AetherPlayerView { return player }
+            for child in view.subviews {
+                if let player = playerView(in: child) { return player }
+            }
+            return nil
+        }
         let root = try #require(host.layer)
-        let originalView = try #require(host.subviews.first)
+        let originalView = try #require(playerView(in: host))
         let surface = try #require(videoLayer(in: root))
         let canvas = surface.bounds.size
         #expect(canvas.width > 0 && canvas.height > 0)
@@ -291,7 +305,8 @@ struct NativePlayerEngineTests {
 
         try await engine.load(url: hevc, autoplay: false)
         try await waitUntil { engine.state == .paused && engine.videoDescription?.contains("HEVC") == true }
-        #expect(host.subviews.first === originalView)
+        #expect(window.contentView === host)
+        #expect(playerView(in: host) === originalView)
         #expect(videoLayer(in: root) != nil)
         #expect(engine.diagnostics().playbackType?.contains("Apple") == true)
     }
@@ -301,13 +316,17 @@ struct NativePlayerEngineTests {
         let video = try makeTestMKV(duration: 12)
         defer { try? FileManager.default.removeItem(at: video) }
         let engine = try NativePlayerEngine()
-        defer { engine.stop() }
+        let window = playbackWindow(for: engine)
+        defer { engine.stop(); window.close() }
+        engine.isMuted = true
 
         try await engine.load(url: video)
-        try await waitUntil {
-            engine.duration > 7.3
+        func hasCachedTarget() -> Bool {
+            engine.state == .playing && engine.duration > 7.3
                 && engine.bufferedRanges.contains { $0.lowerBound <= 7.3 && 7.3 < $0.upperBound }
         }
+        for _ in 0..<400 where !hasCachedTarget() { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(hasCachedTarget(), "状态 \(engine.state)，时长 \(engine.duration)，缓存 \(engine.bufferedRanges)")
 
         await engine.scrub(to: 7.3, dragged: false)
         #expect(abs(engine.currentTime - 7.3) < 0.1)
