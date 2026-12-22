@@ -10,8 +10,8 @@ enum DiscRangeError: Error {
 enum DiscVideoRoute: Sendable {
     case native, accelerated, software
 
-    init(fastDolbyVision: Bool, width: Int32, height: Int32) {
-        if fastDolbyVision { self = .native }
+    init(fastNative: Bool, width: Int32, height: Int32) {
+        if fastNative { self = .native }
         else if width >= 3840 || height >= 2160 { self = .accelerated }
         else { self = .software }
     }
@@ -127,8 +127,11 @@ final class RemoteDiscSource: @unchecked Sendable {
         let reader = DiscRangeReader(source: self, probing: true)
         defer { reader.close() }
         guard let info = try? AetherEngine.probe(source: .custom(reader)) else { return false }
-        let fast = info.isDolbyVision && isFastEnough(duration: info.durationSeconds)
-        let selected = DiscVideoRoute(fastDolbyVision: fast, width: info.videoWidth, height: info.videoHeight)
+        // 蓝光的分段缓存可直接交给系统硬解。线路不足以支撑预读时仍直接读盘，避免起播和冷跳转长时间等待。
+        let bluray = info.discTitles.contains { $0.playlist != nil }
+        let supported = bluray && info.videoHeight >= 720 && ["h264", "hevc"].contains(info.videoCodecName ?? "")
+        let fast = (info.isDolbyVision || supported) && isFastEnough(duration: info.durationSeconds)
+        let selected = DiscVideoRoute(fastNative: fast, width: info.videoWidth, height: info.videoHeight)
         let index = selected == .accelerated ? DiscScrubIndex(reader.clipInfo) : nil
         lock.lock()
         route = selected

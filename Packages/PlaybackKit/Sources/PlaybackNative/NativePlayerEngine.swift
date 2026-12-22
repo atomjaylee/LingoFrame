@@ -430,10 +430,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let generation = seekGeneration
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
 
-        // 普通视频由内核直接复用缓存并解码到目标时间。只有原盘点按保留关键帧快跳。
-        let disc = backend.selectedDiscTitle != nil
+        // 蓝光和普通视频直接复用缓存，避免先解码预览图再跳到片段开头。DVD 保持原有行为。
+        let dvd = backend.selectedDiscTitle?.titleSet != nil
         let cached = bufferedRanges.contains { $0.lowerBound <= target && target < $0.upperBound }
-        if disc, !exact, cached,
+        if dvd, !exact, cached,
            backend.supportsCacheBackedStills,
            let preview = await backend.scrubPreviewFrame(
                atSeconds: target, refined: false, maxWidth: 16,
@@ -446,8 +446,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }
 
         guard generation == seekGeneration, !Task.isCancelled else { return }
-        let cachedClick = !disc && !exact && cached && state == .playing
-        await backend.seek(to: target, exact: !disc || exact)
+        let cachedClick = !dvd && !exact && cached && state == .playing
+        await backend.seek(to: target, exact: !dvd || exact)
         if generation == seekGeneration { startWhenBuffered(cachedClick: cachedClick) }
     }
 

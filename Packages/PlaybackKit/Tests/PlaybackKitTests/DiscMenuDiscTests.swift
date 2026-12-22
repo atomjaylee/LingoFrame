@@ -126,6 +126,28 @@ struct DiscMenuDiscTests {
         #expect((34...37).contains(s.primary.currentTime))
     }
 
+    @Test func cachedDiscClicksLandAtRequestedTimeAndRespectPause() async throws {
+        let player = try NativePlayerEngine()
+        defer { player.stop() }
+        player.isMuted = true
+        try await player.load(url: discs.appendingPathComponent("menu.iso"))
+        func hasCachedTargets() -> Bool {
+            player.currentTime > 0.2 && player.bufferedRanges.contains { $0.lowerBound <= 3.37 && $0.upperBound > 7.72 }
+        }
+        for _ in 0..<200 where !hasCachedTargets() {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(hasCachedTargets())
+        await player.scrub(to: 7.72, dragged: false)
+        #expect(abs(player.currentTime - 7.72) < 0.1)
+        #expect(player.state == .playing)
+        player.pause()
+        try #require(player.bufferedRanges.contains { $0.lowerBound <= 3.37 && $0.upperBound > 3.37 })
+        await player.scrub(to: 3.37, dragged: false)
+        #expect(abs(player.currentTime - 3.37) < 0.1)
+        #expect(player.state == .paused)
+    }
+
     @Test func titleAndChapterSelectionWork() async throws {
         let player = try NativePlayerEngine()
         defer { player.stop() }

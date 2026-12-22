@@ -34,10 +34,11 @@ import Testing
 }
 
 @Test func remoteDiscKeepsFastSeekingWhileOffloadingUHDVideo() {
-    #expect(DiscVideoRoute(fastDolbyVision: false, width: 3840, height: 2160) == .accelerated)
-    #expect(DiscVideoRoute(fastDolbyVision: true, width: 3840, height: 2160) == .native)
-    #expect(DiscVideoRoute(fastDolbyVision: false, width: 1920, height: 1080) == .software)
-    #expect(DiscVideoRoute(fastDolbyVision: false, width: 720, height: 480) == .software)
+    #expect(DiscVideoRoute(fastNative: false, width: 3840, height: 2160) == .accelerated)
+    #expect(DiscVideoRoute(fastNative: true, width: 3840, height: 2160) == .native)
+    #expect(DiscVideoRoute(fastNative: false, width: 1920, height: 1080) == .software)
+    #expect(DiscVideoRoute(fastNative: true, width: 1920, height: 1080) == .native)
+    #expect(DiscVideoRoute(fastNative: false, width: 720, height: 480) == .software)
 }
 
 private let totalBytes = 3 * 1024 * 1024 + 123

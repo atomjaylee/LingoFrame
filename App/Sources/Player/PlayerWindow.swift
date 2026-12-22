@@ -1118,7 +1118,7 @@ private struct Scrubber: View {
                 .onEnded { gesture in
                     let target = min(max(gesture.location.x / width, 0), 1) * duration
                     dragValue = target
-                    // 原盘区分点按和拖动，普通视频都按选中的时间定位。
+                    // 缓存区点按可加速续播，普通视频和蓝光都按选中的时间定位。
                     let dragged = abs(gesture.translation.width) >= 3
                     seekTask = Task {
                         guard !Task.isCancelled else { return }
