@@ -29,9 +29,13 @@ xcodebuild -project ELEnglish.xcodeproj -scheme ELEnglish -derivedDataPath build
 
 ## 蓝光和 DVD 原盘菜单
 
-本地和 Emby 的蓝光和 DVD ISO 默认直接播放正片，本地 BDMV 文件夹也能打开。点控制栏的光碟按钮进入碟片菜单，使用鼠标或方向键和回车操作。按 Esc 返回原播放位置，按删除键回到碟片主菜单，M 调出碟片提供的弹出菜单，S 跳过片头。旁边的标题按钮可以直接选择其他版本、花絮和章节。
+在「设置 → 蓝光原盘 → 默认进入方式」选择「正片」或「蓝光菜单」。本地和 Emby 蓝光 ISO、本地 BDMV 文件夹默认播放正片。选择蓝光菜单后，如果碟片没有可用菜单，会自动播放正片。DVD 仍默认播放正片。
 
-Java 交互菜单（BD-J）使用随应用附带的精简 Java 17，无需另外安装。菜单提示区域不符时，在设置里更改播放区域。加密盘不支持，部分原盘没有可用菜单。修改 `Tools/DiscMenu/` 下的菜单进程代码后需重新运行 `Tools/DiscMenu/build.sh`。菜单测试还需要 ffmpeg，先运行 `python3 Tools/DiscMenu/test/make_discs.py` 生成测试盘，缺少时相关测试会跳过。
+远程原盘的正片、菜单和字幕共用本机磁盘读取缓存，默认上限 512 MB。可在「设置 → 蓝光原盘 → 磁盘缓存上限」调整，最后一个读取器关闭时自动释放。
+
+点控制栏的光碟按钮进入碟片菜单，使用鼠标或方向键和回车操作。按 Esc 返回原播放位置，按删除键回到碟片主菜单，M 调出碟片提供的弹出菜单，S 跳过片头。旁边的标题按钮可以直接选择其他版本、花絮和章节。
+
+Java 交互菜单（BD-J）使用随应用附带的精简 Java 17，无需另外安装。加密盘不支持。修改 `Tools/DiscMenu/` 下的菜单进程代码后需重新运行 `Tools/DiscMenu/build.sh`。菜单测试还需要 ffmpeg，先运行 `python3 Tools/DiscMenu/test/make_discs.py` 生成测试盘，缺少时相关测试会跳过。
 
 ## 自动打包与版本
 

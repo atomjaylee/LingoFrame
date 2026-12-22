@@ -173,6 +173,43 @@ struct DiscMenuDiscTests {
         #expect((34...37).contains(s.primary.currentTime))
     }
 
+    @Test func initialMenuKeepsFeaturePausedUntilPlayAndResumesPosition() async throws {
+        let player = try NativePlayerEngine()
+        player.isMuted = true
+        let url = discs.appendingPathComponent("menu.iso")
+        var closed = false
+        try await player.load(url: url, startAt: 35, autoplay: false)
+        defer { player.stop() }
+        for _ in 0..<200 where !player.state.isActive { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(player.isBluRay && player.state == .paused)
+        let menu = DiscMenuPlayer(primary: player, atStartup: true) { _ in closed = true }
+        defer { menu.stop() }
+        menu.open(url: url, headers: [:], contents: discBuild.appendingPathComponent("Contents"))
+        for _ in 0..<200 where !menu.interactive || menu.overlay == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(menu.interactive && player.state == .paused)
+        menu.pointer(x: 100.0 / 640, y: 80.0 / 360, click: true)
+        for _ in 0..<200 where !closed || player.currentTime < 35.2 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(closed && player.state == .playing)
+        #expect((35...38).contains(player.currentTime))
+    }
+
+    @Test func unavailableInitialMenuStartsFeature() async throws {
+        let player = try NativePlayerEngine()
+        defer { player.stop() }
+        player.isMuted = true
+        try await player.load(url: discs.appendingPathComponent("menu.iso"), autoplay: false)
+        for _ in 0..<200 where !player.state.isActive { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(player.state == .paused)
+        let menu = DiscMenuPlayer(primary: player, atStartup: true) { _ in }
+        menu.handle(.failure("无可用菜单"))
+        for _ in 0..<100 where player.currentTime < 0.2 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(player.state == .playing && player.currentTime >= 0.2)
+    }
+
     @Test func cachedDiscClicksLandAtRequestedTimeAndRespectPause() async throws {
         let player = try NativePlayerEngine()
         defer { player.stop() }

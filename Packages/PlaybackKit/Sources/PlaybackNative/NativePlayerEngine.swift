@@ -79,6 +79,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var selectedSubtitleID: Int?
     public private(set) var discTitles: [DiscTitleOption] = []
     public private(set) var selectedDiscTitleID: Int?
+    public var isBluRay: Bool { backend.selectedDiscTitle?.playlist != nil }
     public private(set) var discChapters: [DiscChapterOption] = []
     public private(set) var videoDescription: String?
     public private(set) var nativeSubtitleDescription: String?

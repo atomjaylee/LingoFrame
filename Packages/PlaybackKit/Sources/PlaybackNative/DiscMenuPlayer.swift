@@ -15,6 +15,7 @@ public final class DiscMenuPlayer {
     public private(set) var showingDVDStill = false
     public var playingIntro: Bool { !hadMenu && video != nil }
     private let primary: NativePlayerEngine
+    public private(set) var atStartup: Bool
     private var wasPlaying: Bool
     private var returnPosition: Double
     private let region = DiscRegion.current
@@ -37,9 +38,10 @@ public final class DiscMenuPlayer {
     /// 打开菜单或切换内容时，连续多少秒没有任何播放进展就放弃。
     var stallLimit = 55
 
-    public init(primary: NativePlayerEngine, finished: @escaping (String?) -> Void) {
+    public init(primary: NativePlayerEngine, atStartup: Bool = false, finished: @escaping (String?) -> Void) {
         self.primary = primary
-        self.wasPlaying = primary.state == .playing
+        self.atStartup = atStartup
+        self.wasPlaying = atStartup || primary.state == .playing
         self.returnPosition = primary.currentTime
         self.finished = finished
     }
@@ -53,7 +55,7 @@ public final class DiscMenuPlayer {
     }
 
     func open(url: URL, headers: [String: String], contents: URL) {
-        if wasPlaying { primary.pause() }
+        if primary.state == .playing { primary.pause() }
         let channel = DiscMenuTransport(contents: contents, region: region) { [weak self] message in self?.handle(message) }
         transport = channel
         menuSource = primary.shareDiscSource()
@@ -66,6 +68,7 @@ public final class DiscMenuPlayer {
     public func reopen() -> Bool {
         guard suspended, region == .current, primary.state.isActive,
               transport?.resume() == true else { return false }
+        atStartup = false
         returning = false
         changedAudio = nil
         changedSubtitle = nil
@@ -176,9 +179,9 @@ public final class DiscMenuPlayer {
             if let feature = Self.feature(title: title, duration: duration, in: primary.discTitles,
                                           selected: primary.selectedDiscTitleID, current: primary.duration) {
                 if !hadMenu { finish("此原盘没有可用菜单，已返回正片"); return }
-                // 设置页确认后，部分盘会用从零开始的 PLAY 交还正片。切章节或版本仍按盘内目标定位。
+                // 从菜单续播或确认设置后，盘内 PLAY 可能给出零秒。切章节或版本仍按盘内目标定位。
                 if start < 1, primary.selectedDiscTitleID == feature, primary.isPlayingFeature,
-                   changedAudio != nil || changedSubtitle != nil {
+                   (atStartup && returnPosition > 0) || changedAudio != nil || changedSubtitle != nil {
                     returnToFeature(play: true)
                     return
                 }
@@ -355,7 +358,7 @@ public final class DiscMenuPlayer {
         guard !returning else { return }
         returning = true
         if keepMenu, interactive, !loading, overlay != nil, !showingDVDStill,
-           primary.backend.selectedDiscTitle?.playlist != nil,
+           primary.isBluRay,
            video?.state.isFailed != true, video?.state != .ended || (still && hold == 0),
            transport?.suspend() == true {
             timeout?.cancel()

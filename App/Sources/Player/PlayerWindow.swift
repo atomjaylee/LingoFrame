@@ -218,6 +218,12 @@ private struct PlayerScreen: View {
             }
             if let menu = session.discMenu {
                 DiscMenuScreen(menu: menu, window: window)
+            } else if session.openingDiscMenu {
+                Color.black
+                ProgressView("正在读取蓝光菜单").controlSize(.small)
+                CloseButton(window: window)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 stage
                 episodesDrawer
@@ -251,6 +257,7 @@ private struct PlayerScreen: View {
                     }
                     return true
                 }
+                if session.openingDiscMenu { return false }
                 if chord == KeyChord("escape"), showsEpisodes {
                     showsEpisodes = false
                     return true
@@ -509,7 +516,9 @@ private struct DiscMenuScreen: View {
                     .help("返回原盘主菜单（删除键）")
                 Button { menu.key(.popup) } label: { Image(systemName: "list.bullet.rectangle") }
                     .help("弹出菜单（M）").accessibilityLabel("弹出菜单")
-                Button { menu.dismiss() } label: { Label("返回正片", systemImage: "arrow.uturn.backward") }
+                Button { menu.dismiss() } label: {
+                    Label(menu.atStartup ? "播放正片" : "返回正片", systemImage: menu.atStartup ? "play.fill" : "arrow.uturn.backward")
+                }
                     .help("退出原盘菜单（Esc）")
             }
             .buttonStyle(.borderless)

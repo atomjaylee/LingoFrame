@@ -14,6 +14,11 @@ enum PlayRequest: Codable, Hashable {
     case study(serverID: String, itemID: String, position: Double?)
 }
 
+enum BluRayStart: String {
+    case feature, menu
+    static let defaultsKey = "disc.bluRayStart"
+}
+
 private actor SubtitleCueCache {
     static let shared = SubtitleCueCache()
     private var inFlight: [URL: Task<[SubtitleCue]?, Never>] = [:]
@@ -53,6 +58,7 @@ final class PlaybackSession {
     private(set) var siblings: [EmbyItem] = []
     private(set) var localURL: URL?
     private(set) var discMenu: DiscMenuPlayer?
+    private(set) var openingDiscMenu = false
     @ObservationIgnored private var suspendedMenu: DiscMenuPlayer?
     var hasDiscMenu: Bool {
         stream?.isDisc == true || localURL?.pathExtension.lowercased() == "iso" || isDiscFolder
@@ -171,7 +177,7 @@ final class PlaybackSession {
             isDiscFolder = LocalDiscFolder.root(of: url) != nil
             subtitleNote = "本地视频暂不支持逐句学习，请从资源库打开带字幕的影片"
             do {
-                try await engine.load(url: url)
+                try await loadVideo(url: url, generation: generation)
             } catch {
                 guard generation == loadGeneration else { return }
                 errorMessage = error.localizedDescription
@@ -187,7 +193,7 @@ final class PlaybackSession {
                 }
                 return
             }
-            await play(itemID: id, resume: true, studyPosition: position)
+            await play(itemID: id, resume: true, studyPosition: position, studying: true)
         case .emby(_, let id, let resume):
             if let prepared, prepared.item.id == id {
                 await play(prepared: prepared, resume: resume)
@@ -201,8 +207,8 @@ final class PlaybackSession {
         if let lastRequest { await start(lastRequest) }
     }
 
-    func play(itemID: String, resume: Bool, studyPosition: Double? = nil) async {
-        if studyPosition == nil, let preparedNext, preparedNext.item.id == itemID {
+    func play(itemID: String, resume: Bool, studyPosition: Double? = nil, studying: Bool = false) async {
+        if !studying, studyPosition == nil, let preparedNext, preparedNext.item.id == itemID {
             self.preparedNext = nil
             nextPreparationTask?.cancel()
             nextPreparationTask = nil
@@ -219,7 +225,7 @@ final class PlaybackSession {
         engine.beginStartupMeasurement(context: "Emby 冷启动")
         errorMessage = nil
         if let serverID {
-            lastRequest = if let studyPosition {
+            lastRequest = if studying || studyPosition != nil {
                 .study(serverID: serverID, itemID: itemID, position: studyPosition)
             } else {
                 .emby(serverID: serverID, itemID: itemID, resume: resume)
@@ -247,9 +253,8 @@ final class PlaybackSession {
             playMode = direct ? "直接解码" : "Apple 原生显示管线"
             log.info("播放 \(itemID, privacy: .public) 路线 \(self.playMode, privacy: .public)")
             mark("开始播放器")
-            try await engine.load(url: stream.url, id: item.id, startAt: start, durationHint: durationHint,
-                                  httpHeaders: client.playbackHTTPHeaders, preferDirectVideo: direct)
-            await restoreDiscTitle(at: start)
+            try await loadVideo(url: stream.url, generation: generation, start: start,
+                                allowMenu: !studying && studyPosition == nil)
             guard generation == loadGeneration else { return }
             startReporting(generation: generation)
             if item.kind == .episode, let seriesID = item.seriesId {
@@ -290,15 +295,12 @@ final class PlaybackSession {
         let path = direct ? "直接解码" : "Apple 原生显示管线"
         playMode = path + (prepared.isPrewarmed ? "（预热命中）" : "（元数据命中）")
         do {
-            try await engine.load(url: prepared.stream.url, id: prepared.item.id,
-                                  startAt: start, durationHint: durationHint, httpHeaders: client.playbackHTTPHeaders,
-                                  preferDirectVideo: direct)
+            try await loadVideo(url: prepared.stream.url, generation: generation, start: start)
         } catch {
             guard generation == loadGeneration else { return }
             errorMessage = error.localizedDescription
             return
         }
-        await restoreDiscTitle(at: start)
         guard generation == loadGeneration else { return }
         startReporting(generation: generation)
         if prepared.item.kind == .episode, let seriesID = prepared.item.seriesId {
@@ -309,6 +311,26 @@ final class PlaybackSession {
         } else {
             siblings = []
         }
+    }
+
+    /// 本地、媒体库和预热入口共用。先静默准备正片，确认是蓝光后才打开菜单。
+    private func loadVideo(url: URL, generation: UInt64, start: Double? = nil, allowMenu: Bool = true) async throws {
+        let menuFirst = allowMenu && hasDiscMenu &&
+            UserDefaults.standard.string(forKey: BluRayStart.defaultsKey) == BluRayStart.menu.rawValue
+        openingDiscMenu = menuFirst
+        defer { if generation == loadGeneration { openingDiscMenu = false } }
+        try await engine.load(url: url, id: item?.id, startAt: start, autoplay: !menuFirst,
+                              durationHint: durationHint, httpHeaders: client?.playbackHTTPHeaders ?? [:],
+                              preferDirectVideo: stream?.prefersDirectVideo ?? false)
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        await restoreDiscTitle(at: start)
+        guard menuFirst else { return }
+        while generation == loadGeneration && engine.state == .loading {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard generation == loadGeneration, !Task.isCancelled, engine.state.isActive else { return }
+        if engine.isBluRay { openDiscMenu(atStartup: true) }
+        else { engine.play() }
     }
 
     private var durationHint: Double? {
@@ -354,11 +376,13 @@ final class PlaybackSession {
     }
 
     private func finishCurrent() {
+        openingDiscMenu = false
+        let wasInMenu = discMenu?.atStartup == true
         discMenu?.stop()
         discMenu = nil
         suspendedMenu?.stop()
         suspendedMenu = nil
-        let startedDisc = reporter != nil && stream?.isDisc == true && (engine.state == .playing || engine.state == .paused)
+        let startedDisc = !wasInMenu && reporter != nil && stream?.isDisc == true && engine.state.isActive
         reporter?.cancel()
         reporter = nil
         let stopped = reportedStart || startedDisc ? makeReport(.stopped, ended: engine.state == .ended && engine.isPlayingFeature) : nil
@@ -828,7 +852,7 @@ final class PlaybackSession {
 
     // MARK: 控制
 
-    func openDiscMenu() {
+    func openDiscMenu(atStartup: Bool = false) {
         guard hasDiscMenu, discMenu == nil, let url = stream?.url ?? localURL,
               engine.state.isActive else { return }
         if let menu = suspendedMenu {
@@ -839,7 +863,7 @@ final class PlaybackSession {
             }
             menu.stop()
         }
-        let menu = DiscMenuPlayer(primary: engine) { [weak self] message in
+        let menu = DiscMenuPlayer(primary: engine, atStartup: atStartup) { [weak self] message in
             if let menu = self?.discMenu, menu.suspended { self?.suspendedMenu = menu }
             self?.discMenu = nil
             self?.rememberDiscTitle()

@@ -10,7 +10,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(ThemeStore.self) private var store
     @Environment(\.theme) private var theme
-    @AppStorage(DiscRegion.defaultsKey) private var discRegion = DiscRegion.automatic
+    @AppStorage(BluRayStart.defaultsKey) private var bluRayStart = BluRayStart.feature
     @AppStorage(DiscCacheLimit.defaultsKey) private var discCacheLimit = DiscCacheLimit.defaultLimit
     @State private var showsAdvanced = false
     @State private var token = ""
@@ -44,20 +44,19 @@ struct SettingsView: View {
                 settingsSection("蓝光原盘", icon: "opticaldisc") {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("播放区域")
-                            Text("原盘菜单提示区域不符时，改成光盘包装上标注的区域")
+                            Text("默认进入方式")
+                            Text("没有可用的蓝光菜单时，自动播放正片")
                                 .font(.system(size: 12))
                                 .foregroundStyle(theme.colors.inkMuted.color)
                         }
                         Spacer(minLength: 20)
-                        Picker("播放区域", selection: $discRegion) {
-                            Text("跟随系统").tag(DiscRegion.automatic)
-                            Text("A 区").tag(DiscRegion.a)
-                            Text("B 区").tag(DiscRegion.b)
-                            Text("C 区").tag(DiscRegion.c)
+                        Picker("默认进入方式", selection: $bluRayStart) {
+                            Text("正片").tag(BluRayStart.feature)
+                            Text("蓝光菜单").tag(BluRayStart.menu)
                         }
+                        .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 160)
+                        .frame(width: 200)
                     }
                     Divider()
                     HStack {
