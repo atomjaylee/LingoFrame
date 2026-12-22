@@ -51,7 +51,9 @@ bash Tools/package-macos.sh "$app" x86_64 build/Pixon-Intel-x86_64.dmg
 bash Tools/package-macos.sh "$app" arm64 build/Pixon-Apple-Silicon-arm64.dmg
 ```
 
-推送 `master`、推送 `v*` 标签或手动运行 `Build unsigned Pixon app`，会生成两个独立的安装包，并发布到同一个 [GitHub Release](https://github.com/atomjaylee/LingoFrame/releases)。
+推送 `master`、推送 `v*` 标签或手动运行 `Build unsigned Pixon app`，会并行执行测试、Intel 编译和 Apple Silicon 编译。五个模块的测试和两个安装包的校验全部通过后，才会发布到同一个 [GitHub Release](https://github.com/atomjaylee/LingoFrame/releases)。手动运行时取消勾选「发布到 GitHub Release」可只测试和打包。
+
+构建机按工具链和目标架构缓存蓝光组件、依赖和编译中间文件。每次都会运行测试，重新写入版本号、打包并校验镜像。缓存命中情况可在运行摘要中查看。
 
 - 普通构建：以 `project.yml` 的 `CFBundleShortVersionString` 为基础，补丁号加上本工作流的 `GITHUB_RUN_NUMBER`。例如基础版本 `0.1.0` 的第 12 次运行得到 `0.1.12`。
 - 构建号：`运行序号.重试次数`，例如 `12.1`；重跑同一次任务时应用版本不变，构建号成为 `12.2`，新的 DMG 追加到同一个 Release。

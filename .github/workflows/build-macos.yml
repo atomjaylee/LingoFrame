@@ -2,6 +2,11 @@ name: Build unsigned Pixon app
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 发布到 GitHub Release（关闭时仍完整测试并打包）
+        type: boolean
+        default: true
   push:
     branches:
       - master
@@ -9,106 +14,181 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    name: Build Intel and Apple Silicon DMGs
+  mac:
+    name: ${{ matrix.name }}
     runs-on: macos-15
     timeout-minutes: 45
-
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Tests, target: tests }
+          - { name: Intel, target: x86_64 }
+          - { name: Apple Silicon, target: arm64 }
+    env:
+      TARGET: ${{ matrix.target }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    outputs:
+      version: ${{ steps.version.outputs.APP_VERSION }}
+      tag: ${{ steps.version.outputs.RELEASE_TAG }}
+      intel: ${{ steps.version.outputs.DMG_INTEL }}
+      silicon: ${{ steps.version.outputs.DMG_APPLE_SILICON }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Select Xcode 26
-        shell: bash
         run: |
           set -euo pipefail
+          XCODE_APP="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' -print | sort -V | tail -1)"
+          test -n "$XCODE_APP"
+          export DEVELOPER_DIR="$XCODE_APP/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          echo "TOOLCHAIN=$(sw_vers -buildVersion)-$(uname -m)-$(xcodebuild -version | awk '/Build version/{print $3}')" >> "$GITHUB_ENV"
 
-          XCODE_APP="$({ find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' -print || true; } | head -n 1)"
-          if [[ -z "$XCODE_APP" ]]; then
-            echo "Xcode 26 is not installed on this runner." >&2
-            exit 1
+      - name: Restore Blu-ray helper and test fixtures
+        id: menu
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/DiscMenu/Contents
+            build/DiscMenu/test
+          key: menu-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Tools/DiscMenu/**') }}
+
+      - name: Prepare tools and Blu-ray components
+        run: |
+          set -euo pipefail
+          tools=(xcodegen)
+          if [[ "$TARGET" == tests ]]; then tools+=(ffmpeg); fi
+          if [[ "${{ steps.menu.outputs.cache-hit }}" != true ]]; then tools+=(meson ninja ant); fi
+          brew install "${tools[@]}"
+          if [[ "${{ steps.menu.outputs.cache-hit }}" != true ]]; then
+            Tools/DiscMenu/build.sh
+            if [[ "$TARGET" == tests ]]; then python3 Tools/DiscMenu/test/make_discs.py; fi
           fi
+          test -x build/DiscMenu/Contents/Helpers/PixonDisc
 
-          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
-          "$XCODE_APP/Contents/Developer/usr/bin/xcodebuild" -version
+      - name: Restore Swift dependencies
+        id: packages
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/DerivedData/SourcePackages
+            ELEnglish.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+            Packages/PlaybackKit/Package.resolved
+            Packages/PlaybackKit/.build/checkouts
+            Packages/PlaybackKit/.build/repositories
+            Packages/PlaybackKit/.build/workspace-state.json
+          key: packages-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml') }}
 
-      - name: Build native Blu-ray menu helper
-        run: |
-          brew install xcodegen meson ninja ant ffmpeg
-          Tools/DiscMenu/build.sh
+      - name: Restore incremental build
+        id: incremental
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/input-times.json
+            build/DerivedData/Build
+            !build/DerivedData/Build/Products/Release/Pixon.app*
+            build/DerivedData/ModuleCache.noindex
+            build/DerivedData/SDKStatCaches.noindex
+            Packages/*/.build/*-apple-macosx
+            Packages/*/.build/build.db
+            Packages/*/.build/debug.yaml
+          key: compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml') }}-${{ hashFiles('App/**', 'Packages/*/Sources/**', 'Packages/*/Tests/**', 'Tools/DiscMenu/**') }}
+          restore-keys: |
+            compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml') }}-
 
-      - name: Run tests
+      - name: Generate project and version
+        id: version
         run: |
           set -euo pipefail
-          python3 Tools/DiscMenu/test/make_discs.py
-          test -f build/DiscMenu/test/menu.iso
-          for package in LearningCore Workspace MediaServerKit PlaybackCore PlaybackKit; do
-            swift test --package-path "Packages/$package"
-          done
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Set automatic version
-        run: |
-          set -euo pipefail
+          xcodegen generate
           BASE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' App/Info.plist)"
           bash .github/scripts/version.sh "$BASE_VERSION" > build-version.env
           cat build-version.env >> "$GITHUB_ENV"
+          cat build-version.env >> "$GITHUB_OUTPUT"
           source build-version.env
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" App/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_VERSION" App/Info.plist
           echo "Pixon $APP_VERSION (build $BUILD_VERSION)"
+          python3 .github/scripts/build-times.py restore
+
+      - name: Run all five test suites
+        if: matrix.target == 'tests'
+        run: |
+          set -euo pipefail
+          test -s build/DiscMenu/test/menu.iso
+          test -s build/DiscMenu/test/java/BDMV/JAR/00000.jar
+          export PIXON_TEST_FFMPEG="$(command -v ffmpeg)"
+          test -x "$PIXON_TEST_FFMPEG"
+          swift test --package-path Packages/PlaybackKit --jobs 2 &
+          player_tests=$!
+          for package in LearningCore Workspace MediaServerKit PlaybackCore; do
+            swift test --package-path "Packages/$package" --jobs 2
+          done
+          wait "$player_tests"
 
       - name: Build Release app
+        if: matrix.target != 'tests'
         run: |
           set -euo pipefail
+          xcodebuild -project ELEnglish.xcodeproj -scheme ELEnglish -configuration Release \
+            -destination "generic/platform=macOS" -derivedDataPath build/DerivedData \
+            -skipPackageUpdates -showBuildTimingSummary ARCHS="$TARGET" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO build
 
-          xcodebuild \
-            -project ELEnglish.xcodeproj \
-            -scheme ELEnglish \
-            -configuration Release \
-            -destination 'generic/platform=macOS' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            clean build
+      - name: Save input times and summarize cache reuse
+        run: |
+          python3 .github/scripts/build-times.py save
+          echo "$TARGET: menu=${{ steps.menu.outputs.cache-hit }}, packages=${{ steps.packages.outputs.cache-hit }}, build=${{ steps.incremental.outputs.cache-hit }}" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify app architecture
+      - name: Package and verify DMG
+        if: matrix.target != 'tests'
         run: |
           set -euo pipefail
+          app=build/DerivedData/Build/Products/Release/Pixon.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$APP_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = "$BUILD_VERSION"
+          test "$(lipo -archs "$app/Contents/MacOS/Pixon")" = "$TARGET"
+          if [[ "$TARGET" == arm64 ]]; then dmg="$DMG_APPLE_SILICON"; else dmg="$DMG_INTEL"; fi
+          bash Tools/package-macos.sh "$app" "$TARGET" "build/$dmg"
+          echo "DMG_NAME=$dmg" >> "$GITHUB_ENV"
 
-          APP_PATH="build/DerivedData/Build/Products/Release/Pixon.app"
-          test -d "$APP_PATH"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")" = "$APP_VERSION"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Contents/Info.plist")" = "$BUILD_VERSION"
-          file "$APP_PATH/Contents/MacOS/Pixon"
-          lipo "$APP_PATH/Contents/MacOS/Pixon" -verify_arch x86_64 arm64
-
-      - name: Create and verify both DMGs
-        run: |
-          set -euo pipefail
-          APP_PATH="build/DerivedData/Build/Products/Release/Pixon.app"
-          bash Tools/package-macos.sh "$APP_PATH" x86_64 "build/$DMG_INTEL"
-          bash Tools/package-macos.sh "$APP_PATH" arm64 "build/$DMG_APPLE_SILICON"
-
-      - name: Upload Intel DMG
+      - name: Upload verified DMG
+        if: matrix.target != 'tests'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.DMG_INTEL }}
-          path: build/${{ env.DMG_INTEL }}
+          name: ${{ env.DMG_NAME }}
+          path: build/${{ env.DMG_NAME }}
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Apple Silicon DMG
-        uses: actions/upload-artifact@v7
+  publish:
+    name: Publish both DMGs
+    needs: mac
+    if: github.event_name != 'workflow_dispatch' || inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      APP_VERSION: ${{ needs.mac.outputs.version }}
+      RELEASE_TAG: ${{ needs.mac.outputs.tag }}
+      DMG_INTEL: ${{ needs.mac.outputs.intel }}
+      DMG_APPLE_SILICON: ${{ needs.mac.outputs.silicon }}
+    steps:
+      - name: Download both verified DMGs
+        uses: actions/download-artifact@v8
         with:
-          name: ${{ env.DMG_APPLE_SILICON }}
-          path: build/${{ env.DMG_APPLE_SILICON }}
-          if-no-files-found: error
-          retention-days: 14
+          path: build
+          merge-multiple: true
 
       - name: Publish GitHub Release
         env:
@@ -116,8 +196,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-
           files=("build/$DMG_INTEL" "build/$DMG_APPLE_SILICON")
+          for file in "${files[@]}"; do test -f "$file" && test -s "$file" || exit 1; done
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           else
@@ -126,7 +206,8 @@ jobs:
               --title "Pixon $APP_VERSION" \
               --notes "Choose Apple-Silicon-arm64 for Macs with Apple chips or Intel-x86_64 for Intel Macs. Requires macOS 15 or later. These builds have no Developer ID signature or Apple notarization. Source commit: $GITHUB_SHA."
           fi
-
+          gh release view "$RELEASE_TAG" --json assets | jq -e --arg intel "$DMG_INTEL" --arg arm "$DMG_APPLE_SILICON" \
+            '[.assets[] | select(.state == "uploaded" and .size > 0) | .name] | contains([$intel, $arm])'
           echo "### Pixon downloads" >> "$GITHUB_STEP_SUMMARY"
           echo "[Intel]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$DMG_INTEL)" >> "$GITHUB_STEP_SUMMARY"
           echo "[Apple Silicon]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$DMG_APPLE_SILICON)" >> "$GITHUB_STEP_SUMMARY"

@@ -5,18 +5,22 @@ import Testing
 @testable import PlaybackKit
 @testable import PlaybackNative
 
-private let ffmpeg = "/usr/local/bin/ffmpeg"
+private let ffmpeg = ProcessInfo.processInfo.environment["PIXON_TEST_FFMPEG"] ?? "/usr/local/bin/ffmpeg"
 
 private func makeTestMKV(duration: Int = 4, videoCodec: String = "h264_videotoolbox") throws -> URL {
     let url = FileManager.default.temporaryDirectory
         .appendingPathComponent("elenglish-native-\(UUID().uuidString).mkv")
     let process = Process()
     process.executableURL = URL(fileURLWithPath: ffmpeg)
+    // 构建机可能没有硬件编码器。仅生成测试片时使用软件编码，播放器仍按正式路径解码。
+    let useSoftwareEncoder = ProcessInfo.processInfo.environment["PIXON_TEST_FFMPEG"] != nil
+    let encoder = useSoftwareEncoder ? (videoCodec == "hevc_videotoolbox" ? "libx265" : "libx264") : videoCodec
     var arguments = [
         "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-        "-t", "\(duration)", "-c:v", videoCodec, "-b:v", "1M", "-g", "12",
+        "-t", "\(duration)", "-c:v", encoder, "-b:v", "1M", "-g", "12",
     ]
+    if useSoftwareEncoder { arguments += ["-preset", "ultrafast"] }
     if videoCodec == "hevc_videotoolbox" { arguments += ["-tag:v", "hvc1"] }
     arguments += ["-c:a", "aac", "-shortest", url.path]
     process.arguments = arguments
