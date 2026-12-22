@@ -59,6 +59,8 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var readerCount = 1
     private var statistics = Stats()
     private var route: DiscVideoRoute?
+    private var isSD = false
+    private var scrubIndex: DiscScrubIndex?
 
     /// 同步等待网络，不要在主线程调用。
     init(url: URL, headers: [String: String], configuration: URLSessionConfiguration? = nil) throws {
@@ -99,16 +101,32 @@ final class RemoteDiscSource: @unchecked Sendable {
         return route
     }
 
+    var isStandardDefinition: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return isSD
+    }
+
+    func scrubLanding(at target: Double, title: TitleInfo) -> Double? {
+        guard title.clips.count == 1, let clip = title.clips.first, clip.stcID == 0 else { return nil }
+        lock.lock(); let index = scrubIndex; lock.unlock()
+        return index?.landing(at: target, start: Double(clip.inTicks) / 45_000, duration: clip.durationSeconds)
+    }
+
     /// 读取光盘结构和流信息，结果留在块缓存里，正式打开时不用再下载。会阻塞，不要在主线程调用。
     @discardableResult
     func probe() -> Bool {
         retain()
-        let reader = DiscRangeReader(source: self)
+        let reader = DiscRangeReader(source: self, probing: true)
         defer { reader.close() }
         guard let info = try? AetherEngine.probe(source: .custom(reader)) else { return false }
         let fast = info.isDolbyVision && isFastEnough(duration: info.durationSeconds)
         let selected = DiscVideoRoute(fastDolbyVision: fast, width: info.videoWidth, height: info.videoHeight)
-        lock.lock(); route = selected; lock.unlock()
+        let index = selected == .accelerated ? DiscScrubIndex(reader.clipInfo) : nil
+        lock.lock()
+        route = selected
+        isSD = (1...720).contains(info.videoWidth) && (1...576).contains(info.videoHeight)
+        scrubIndex = index
+        lock.unlock()
         return true
     }
 
@@ -337,6 +355,10 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     private var position: Int64 = 0
     private var lastFetchEnd: Int64 = -1
     private var window = DiscRangeReader.baseWindow
+    private let probing: Bool
+    private(set) var clipInfo: [UInt8] = []
+    private var clipStart: Int64?
+    private var clipLength = 0
 
     /// 正在提前下载的一块。读取线程用完手里的数据时，它往往已经到了。
     private final class Ahead: @unchecked Sendable {
@@ -377,6 +399,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     /// 同时提前下载的块数。只有主读取器开启，字幕等读取器读的多是同一段，不再抢带宽。
     private static let maxAhead = 2
     private let readsAhead: Bool
+    private let prefetches: Bool
     private let yieldsToVideo: Bool
     private var aheads: [Ahead] = []
 
@@ -400,10 +423,13 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         url.pathExtension.lowercased() == "iso"
     }
 
-    init(source: RemoteDiscSource, readsAhead: Bool = false, yieldsToVideo: Bool = false) {
+    init(source: RemoteDiscSource, readsAhead: Bool = false, yieldsToVideo: Bool = false, probing: Bool = false) {
         self.source = source
         self.readsAhead = readsAhead
+        // DVD 定位会前后试读多次。引擎自身已有连续缓存，再并行预取反而会堵住下一次试读。
+        self.prefetches = readsAhead && !source.isStandardDefinition
         self.yieldsToVideo = yieldsToVideo
+        self.probing = probing
     }
 
     func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
@@ -415,6 +441,17 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         guard count > 0 else { return 0 }
         data.withUnsafeBytes { bytes in
             buffer.update(from: bytes.bindMemory(to: UInt8.self).baseAddress!.advanced(by: offset), count: count)
+        }
+        // 复用探测时已读的 CLPI。文件可能跨缓存块，只拼接连续部分，不为定位额外请求。
+        if probing {
+            let bytes = UnsafeBufferPointer(start: buffer, count: count)
+            if clipStart == nil, size <= 1_048_576, bytes.starts(with: "HDMV".utf8) {
+                clipStart = position
+                clipLength = Int(size)
+            }
+            if let clipStart, position - clipStart == clipInfo.count, clipInfo.count + count <= clipLength {
+                clipInfo.append(contentsOf: bytes)
+            }
         }
         position += Int64(count)
         return Int32(count)
@@ -442,8 +479,11 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         // 跳到了别处，之前提前下载的内容用不上了。
         cancelAheads()
         let start = RemoteDiscSource.blockStart(of: position)
+        // 4K 正片换位置后直接读 1 MB，省掉首块到下一块间的一轮等待。
+        let initial = readsAhead && lastFetchEnd >= 0 && source.videoRoute == .accelerated
+            ? Self.baseWindow * 4 : Self.baseWindow
         window = !limitWindow && (position == lastFetchEnd || start == lastFetchEnd)
-            ? min(window * 4, Self.maxWindow) : Self.baseWindow
+            ? min(window * 4, Self.maxWindow) : initial
         let length = Int(min(Int64(window), source.totalSize - start))
         if readsAhead { source.noteVideoRequest() }
         guard let data = source.fetch(offset: start, length: length,
@@ -457,7 +497,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
 
     /// 连续读取时保持后面两块在下载，线路延迟和解析时间不再让下载停下来。
     private func fetchAhead() {
-        guard readsAhead, window > Self.baseWindow else { return }
+        guard prefetches, window > Self.baseWindow else { return }
         // 只有接着上次的位置往后读才算连续，回头读缓存里的旧内容不触发。
         let remaining = lastFetchEnd - position
         guard remaining >= 0, remaining <= Int64(Self.maxAhead * Self.maxWindow) else { return }
@@ -530,7 +570,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
 
     func makeIndependentReader() -> IOReader? {
         source.retain()
-        return DiscRangeReader(source: source, yieldsToVideo: source.videoRoute == .accelerated)
+        return DiscRangeReader(source: source, yieldsToVideo: source.videoRoute == .accelerated || source.isStandardDefinition)
     }
 
     private func currentGeneration() -> Int {

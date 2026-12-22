@@ -362,6 +362,18 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         state == .playing ? pause() : play()
     }
 
+    /// 只对进度条的远距离冷跳转就近选帧。续播、字幕和固定步长快进仍直接调用 seek。
+    public func scrub(to seconds: Double, dragged: Bool) async {
+        if abs(seconds - currentTime) >= 30,
+           !bufferedRanges.contains(where: { $0.lowerBound <= seconds && seconds < $0.upperBound }),
+           let title = backend.selectedDiscTitle,
+           let landing = discSource?.scrubLanding(at: seconds, title: title) {
+            await seek(to: landing, exact: true)
+        } else {
+            await seek(to: seconds, exact: dragged)
+        }
+    }
+
     public func seek(to seconds: Double, exact: Bool = false) async {
         seekGeneration &+= 1
         let generation = seekGeneration

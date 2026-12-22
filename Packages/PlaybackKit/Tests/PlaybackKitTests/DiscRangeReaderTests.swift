@@ -2,6 +2,37 @@ import Foundation
 import Testing
 @testable import PlaybackNative
 
+@Test func longDiscScrubUsesNearbyVideoEntryOnly() throws {
+    // 一个主视频轨，两个粗索引。第一帧位于第 600 秒附近，第二段跨过时间戳高位。
+    var clip = Array("HDMV0300".utf8) + [UInt8](repeating: 0, count: 76)
+    func put(_ at: Int, _ value: Int) {
+        for i in 0..<4 { clip[at+i] = UInt8(truncatingIfNeeded: value >> (24 - i * 8)) }
+    }
+    put(16, 32)
+    put(32, 48)
+    clip[39] = 1
+    clip[40] = 0x10
+    clip[41] = 0x11
+    put(44, (2 << 18) | 3)
+    put(48, 14)
+    put(52, 20)
+    put(56, 102)
+    put(64, (1 << 14) | 162)
+    let middle = 950.0956444444445
+    for (i, time) in [600.0, middle, 951.0].enumerated() {
+        put(72 + i * 4, ((Int((time * 45000).rounded()) >> 8) & 2047) << 17)
+    }
+    let index = try #require(DiscScrubIndex(clip))
+    let target = try #require(index.landing(at: 350, start: 600, duration: 351.1))
+    #expect(abs(target - 350.096) < 0.003)
+    #expect(index.landing(at: 200, start: 600, duration: 351.1) == nil)
+    #expect(index.landing(at: 350, start: 610, duration: 351.1) == nil)
+    #expect(index.landing(at: 350, start: 600, duration: 500) == nil)
+    for end in 0..<clip.count { #expect(DiscScrubIndex(Array(clip.prefix(end))) == nil) }
+    put(48, 0xffff_ffff)
+    #expect(DiscScrubIndex(clip) == nil)
+}
+
 @Test func remoteDiscKeepsFastSeekingWhileOffloadingUHDVideo() {
     #expect(DiscVideoRoute(fastDolbyVision: false, width: 3840, height: 2160) == .accelerated)
     #expect(DiscVideoRoute(fastDolbyVision: true, width: 3840, height: 2160) == .native)
@@ -97,6 +128,24 @@ private func read(_ reader: DiscRangeReader, at offset: Int64, count: Int) -> [U
 
 @Suite(.serialized)
 struct DiscRangeReaderTests {
+    @Test func probeReusesClipInfoAcrossBlocksOnlyOnce() throws {
+        StubProtocol.reset()
+        let main = try makeReader()
+        defer { main.close() }
+        let source = main.source
+        source.retain()
+        let probe = DiscRangeReader(source: source, probing: true)
+        defer { probe.close() }
+        let start = RemoteDiscSource.blockSize - 8
+        let clip = Array("HDMV0300".utf8) + Array(repeating: UInt8(1), count: 64)
+        source.store(Data(repeating: 0, count: start) + Data(clip), at: 0)
+        for _ in 0..<2 {
+            #expect(read(probe, at: Int64(start), count: clip.count) == clip)
+            #expect(probe.clipInfo == clip)
+        }
+        #expect(source.stats.requests == 1)
+    }
+
     @Test func scatteredReadsResolveRedirectOnce() throws {
         StubProtocol.reset()
         let reader = try makeReader()

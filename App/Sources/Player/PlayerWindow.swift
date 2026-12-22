@@ -1095,11 +1095,11 @@ private struct Scrubber: View {
                 .onEnded { gesture in
                     let target = min(max(gesture.location.x / width, 0), 1) * duration
                     dragValue = target
-                    // 点按保留缓存快跳；主动拖动按预览时间定位，避免松手后回退数秒。
+                    // 点按保留缓存快跳，拖动不回退到缓存中较远的关键帧。
                     let dragged = abs(gesture.translation.width) >= 3
                     seekTask = Task {
                         guard !Task.isCancelled else { return }
-                        await engine.seek(to: target, exact: dragged)
+                        await engine.scrub(to: target, dragged: dragged)
                         guard !Task.isCancelled else { return }
                         isScrubbing = false
                         seekTask = nil
