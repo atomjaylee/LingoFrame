@@ -17,6 +17,7 @@ public final class DiscMenuPlayer {
     private let primary: NativePlayerEngine
     private let wasPlaying: Bool
     private let finished: (String?) -> Void
+    @ObservationIgnored private var menuSource: RemoteDiscSource?
     @ObservationIgnored private var transport: DiscMenuTransport?
     @ObservationIgnored private var playback: Task<Void, Never>?
     @ObservationIgnored private var timeout: Task<Void, Never>?
@@ -45,7 +46,9 @@ public final class DiscMenuPlayer {
         if wasPlaying { primary.pause() }
         let channel = DiscMenuTransport(contents: contents, region: .current) { [weak self] message in self?.handle(message) }
         transport = channel
-        channel.start(url: url, headers: headers, shared: primary.shareDiscSource())
+        menuSource = primary.shareDiscSource()
+        menuSource?.setMenuActive(true)
+        channel.start(url: url, headers: headers, shared: menuSource)
         armTimeout()
     }
 
@@ -95,13 +98,7 @@ public final class DiscMenuPlayer {
         switch message {
         case .dvdStill(let serial, let seconds, let bytes):
             showStill(bytes, serial: serial, seconds: seconds)
-        case .image(let w, let h, let bg, let bytes):
-            var image: CGImage?
-            if w > 0, h > 0, let provider = CGDataProvider(data: bytes as CFData) {
-                image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w*4,
-                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-            }
+        case .image(let bg, let image):
             if bg { background = image } else { overlay = image }
             if image != nil { loading = false; hadMenu = true }
         case .menu(let value):
@@ -197,8 +194,9 @@ public final class DiscMenuPlayer {
         loading = overlay == nil
         playback = Task { [weak self] in
             do {
-                let options = LoadOptions(declaredDurationSeconds: duration > 0 ? duration : nil,
-                                          autoplay: true, preferredDecodePath: .software)
+                var options = LoadOptions(declaredDurationSeconds: duration > 0 ? duration : nil,
+                                           autoplay: true, preferredDecodePath: .software)
+                options.softwarePathHardwareDecode = true
                 try await player.backend.load(source: .custom(stream), startPosition: nil, options: options)
                 guard !Task.isCancelled else { return }
                 self?.loading = false
@@ -252,6 +250,8 @@ public final class DiscMenuPlayer {
     public func stop() {
         transport?.stop()
         transport = nil
+        menuSource?.setMenuActive(false)
+        menuSource = nil
         timeout?.cancel()
         playback?.cancel()
         video?.stop()

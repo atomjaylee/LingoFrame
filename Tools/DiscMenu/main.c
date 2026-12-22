@@ -37,9 +37,7 @@ static void send_packet(uint32_t type, uint32_t a, uint32_t b, uint32_t c, void 
     pthread_mutex_unlock(&output_lock);
 }
 
-static int blocks(void *ctx, void *buf, int lba, int count) {
-    if (lba < 0 || count < 1) return -1;
-    pthread_mutex_lock(&disk_lock);
+static int read_blocks(void *buf, int lba, int count) {
     int done = 0;
     while (done < count) {
         unsigned n = count - done > 512 ? 512 : count - done;
@@ -50,6 +48,28 @@ static int blocks(void *ctx, void *buf, int lba, int count) {
         transfer(0, (char *)buf + (size_t)done * 2048, got * 2048, 0);
         done += got;
         if (got != n) break;
+    }
+    return done;
+}
+
+static int blocks(void *ctx, void *buf, int lba, int count) {
+    if (lba < 0 || count < 1) return -1;
+    pthread_mutex_lock(&disk_lock);
+    // 蓝光一次只读 3 个扇区，连读时合并成一包视频的大小，减少进程间往返。
+    static uint8_t cache[30 * 2048];
+    static int first, available;
+    int done;
+    if (count == 3) {
+        int offset = lba - first;
+        if (offset < 0 || offset > available - count) {
+            first = lba;
+            available = read_blocks(cache, lba, 30);
+            offset = 0;
+        }
+        done = available < count ? available : count;
+        memcpy(buf, cache + offset * 2048, done * 2048);
+    } else {
+        done = read_blocks(buf, lba, count);
     }
     pthread_mutex_unlock(&disk_lock);
     return done;
@@ -116,7 +136,7 @@ static void display(Plane *p) {
     pthread_mutex_unlock(&image_lock);
 }
 
-// 每秒最多约 30 次，多余的刷新合并成一块区域，不挤占同一条管道里的视频和扇区。
+// 每秒最多约 60 次，多余的刷新合并成一块区域，不挤占同一条管道里的视频和扇区。
 static void *send_images(void *unused) {
     Plane *planes[] = {&background, &ig, &java};
     for (;;) {
@@ -142,7 +162,7 @@ static void *send_images(void *unused) {
             if (packet || !size) send_packet(IMAGE, w, h, p->id, packet, size);
             free(packet);
         }
-        usleep(33000);
+        usleep(16667);
     }
     return NULL;
 }
@@ -288,7 +308,7 @@ open_disc:;
     uint8_t data[61440];
     struct pollfd fd={control,POLLIN,0};
     for (;;) {
-        int ready=poll(&fd,1,(pending || reading) ? 0 : 30);
+        int ready=poll(&fd,1,(pending || reading) ? 0 : 16);
         if (ready<0 || (fd.revents & (POLLHUP|POLLERR|POLLNVAL))) break;
         // 暂停导航虚拟机，等待解码器把已读取的画面播完，避免短菜单循环重载。
         if (waiting==1 && !ready) continue;

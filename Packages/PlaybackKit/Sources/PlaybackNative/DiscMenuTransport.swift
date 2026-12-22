@@ -1,4 +1,5 @@
 import AetherEngine
+import CoreGraphics
 import Foundation
 import Synchronization
 
@@ -94,7 +95,20 @@ final class DVDMenuFrameReader: IOReader {
 
 enum DiscMessage: Sendable {
     case dvdStill(serial: UInt32, seconds: Int, bytes: Data)
-    case image(width: Int, height: Int, background: Bool, bytes: Data)
+    case image(background: Bool, frame: CGImage?)
+
+    /// 在读盘线程准备好图层，主线程只替换当前画面。
+    static func image(width: Int, height: Int, background: Bool, bytes: Data) -> DiscMessage {
+        guard width > 0, height > 0, let provider = CGDataProvider(data: bytes as CFData) else {
+            return .image(background: background, frame: nil)
+        }
+        let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        return .image(background: background, frame: image)
+    }
+
     /// `title` 是播放器的标题编号：-1 表示这段不是标题，nil 表示菜单进程没有提供。
     case playlist(MenuStream, duration: Double, start: Double, title: Int?)
     case end(still: Bool, seconds: Int)
@@ -141,7 +155,7 @@ final class DiscMenuTransport: @unchecked Sendable {
     }
 
     private func publish(_ message: DiscMessage) {
-        if case .image(_, _, let bg, _) = message {
+        if case .image(let bg, _) = message {
             let scheduled = frames.withLock { $0.updateValue(message, forKey: bg) != nil }
             if scheduled { return }
             DispatchQueue.main.async { [self] in
@@ -258,8 +272,12 @@ final class DiscMenuTransport: @unchecked Sendable {
                 canvases[c] = bytes
                 publish(.image(width: Int(a), height: Int(b), background: c == 1, bytes: bytes))
             case 3:
+                disc.remote?.beginMenuVideo()
                 stream?.close()
-                let next = MenuStream(serial: a) { [weak self] in self?.send(1, a) }
+                let next = MenuStream(serial: a) { [weak self, weak reader = disc.remote] in
+                    guard let reader else { self?.send(1, a); return }
+                    reader.scheduleMenuRead(size: 61440) { [weak self] in self?.send(1, a) }
+                }
                 stream = next
                 activeStream.withLock { $0 = next }
                 publish(.playlist(next, duration: Double(b)/1000, start: Double(c)/1000, title: title))

@@ -138,6 +138,43 @@ struct DiscRangeReaderTests {
         #expect(StubProtocol.counts().edge == 1)
     }
 
+    @Test func menuTakesNetworkPriorityAndReturnsItToTheFeature() async throws {
+        StubProtocol.reset()
+        let feature = try makeReader(readsAhead: true)
+        let source = feature.source
+        source.retain()
+        let menu = DiscRangeReader(source: source)
+        defer { menu.close(); feature.close() }
+        source.setMenuActive(true)
+        let pending = Task.detached { read(feature, at: 1_000_000, count: 16) }
+        #expect(read(menu, at: 2_500_000, count: 16) == (2_500_000..<2_500_016).map(byte(at:)))
+        #expect(source.stats.requests == 2)
+        source.setMenuActive(false)
+        #expect(await pending.value == (1_000_000..<1_000_016).map(byte(at:)))
+        #expect(source.stats.requests == 3)
+    }
+
+    @Test func menuRequestsNextPacketOnlyAfterItsBlocksAreReady() async throws {
+        StubProtocol.reset()
+        let menu = try makeReader()
+        defer { menu.close() }
+        menu.beginMenuVideo()
+        let block = RemoteDiscSource.blockSize
+        // 先读一个块，接着读 4 块，触发从第 8 块开始的预取。
+        #expect(read(menu, at: Int64(3 * block), count: 16).count == 16)
+        #expect(read(menu, at: Int64(4 * block), count: 16).count == 16)
+        let boundary = Int64(8 * block)
+        _ = menu.seek(offset: boundary - 2048, whence: SEEK_SET)
+        let ready = await withCheckedContinuation { continuation in
+            menu.scheduleMenuRead(size: 61_440) {
+                continuation.resume(returning: menu.source.cached(at: boundary) != nil)
+            }
+        }
+        #expect(ready)
+        #expect(read(menu, at: boundary, count: 16) == (Int(boundary)..<Int(boundary)+16).map(byte(at:)))
+        #expect(menu.source.stats.requests == 4)
+    }
+
     @Test func probeReusesClipInfoAcrossBlocksOnlyOnce() throws {
         StubProtocol.reset()
         let main = try makeReader()

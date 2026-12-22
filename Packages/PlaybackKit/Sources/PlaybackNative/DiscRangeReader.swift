@@ -52,6 +52,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private let headers: [String: String]
     private let session: URLSession
     private let lock = NSCondition()
+    private var menuActive = false
     private var lastVideoRequest: ContinuousClock.Instant?
     private var resolvedURL: URL
     private var blocks: [Int64: Block] = [:]
@@ -183,6 +184,28 @@ final class RemoteDiscSource: @unchecked Sendable {
         if isLast { session.invalidateAndCancel() }
     }
 
+    /// 正片暂停后内核仍会继续填充缓存，菜单关闭前把网络让给菜单视频。
+    func setMenuActive(_ active: Bool) {
+        lock.lock()
+        menuActive = active
+        if !active { lock.broadcast() }
+        lock.unlock()
+    }
+
+    func waitForMenu(cancelled: () -> Bool) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        while menuActive {
+            if cancelled() { return false }
+            _ = lock.wait(until: Date().addingTimeInterval(0.1))
+        }
+        return !cancelled()
+    }
+
+    var menuHasPriority: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return menuActive
+    }
+
     func noteVideoRequest() {
         lock.lock(); defer { lock.unlock() }
         lastVideoRequest = .now
@@ -229,7 +252,9 @@ final class RemoteDiscSource: @unchecked Sendable {
         }
         guard blocks.count > Self.maxCachedBlocks else { return }
         let overflow = blocks.count - Self.maxCachedBlocks
-        let oldest = blocks.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(overflow)
+        // 保留盘头的目录，菜单翻页回查时不用打断正在进行的视频预读。
+        let keepHead = menuActive ? Int64(DiscRangeReader.maxWindow) : 0
+        let oldest = blocks.lazy.filter { $0.key >= keepHead }.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(overflow)
         for (key, _) in oldest { blocks[key] = nil }
     }
 
@@ -406,8 +431,9 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         }
     }
 
-    /// 同时提前下载的块数。只有主读取器开启，字幕等读取器读的多是同一段，不再抢带宽。
-    private static let maxAhead = 2
+    /// 菜单翻页和按键处理都依赖读盘线程，视频需要多留几块余量。目录和字幕不预取。
+    private var menuVideo = false
+    private var maxAhead: Int { menuVideo ? 3 : 2 }
     private let readsAhead: Bool
     private let prefetches: Bool
     private let yieldsToVideo: Bool
@@ -472,12 +498,31 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         return Int32(count)
     }
 
+    /// 只有菜单进程开始送视频才预读，避免打开目录时为零散的小文件拉取整段数据。
+    func beginMenuVideo() {
+        lock.lock(); defer { lock.unlock() }
+        menuVideo = !source.isStandardDefinition
+    }
+
+    /// 等下一包所需的数据到齐再通知菜单进程取视频。等待期间菜单进程仍能处理按键。
+    func scheduleMenuRead(size: Int, request: @escaping @Sendable () -> Void) {
+        guard lock.try() else { request(); return }
+        let pending = aheads.first { $0.start - position < Int64(size) && position < $0.end }
+        lock.unlock()
+        if let pending {
+            pending.finished.notify(queue: .global(qos: .userInitiated), execute: request)
+        } else {
+            request()
+        }
+    }
+
     private func cachedOrFetched() -> (data: Data, offset: Int)? {
         if let hit = source.cached(at: position) {
             fetchAhead()
             return hit
         }
         let generation = currentGeneration()
+        if readsAhead && !source.waitForMenu(cancelled: { currentGeneration() != generation }) { return nil }
         let limitWindow = yieldsToVideo && source.waitForVideo(at: position) { currentGeneration() != generation }
         if yieldsToVideo {
             guard generation == currentGeneration() else { return nil }
@@ -512,22 +557,25 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         return source.cached(at: position)
     }
 
-    /// 连续读取时保持后面两块在下载，线路延迟和解析时间不再让下载停下来。
+    /// 连续读取时提前下载后面的数据，避免每读完一块都等一次网络往返。
     private func fetchAhead() {
-        guard prefetches, window > Self.baseWindow else { return }
+        guard prefetches || menuVideo, window > Self.baseWindow else { return }
         // 只有接着上次的位置往后读才算连续，回头读缓存里的旧内容不触发。
+        if readsAhead && source.menuHasPriority { return }
+        // 已经下载好的缓存和并发连接分开限制，避免刚点开菜单就排满连接。
+        let limit = Int64((menuVideo ? 8 : maxAhead) * Self.maxWindow)
         let remaining = lastFetchEnd - position
-        guard remaining >= 0, remaining <= Int64(Self.maxAhead * Self.maxWindow) else { return }
+        guard remaining >= 0, remaining <= limit else { return }
         cancelLock.lock()
         aheads.removeAll { $0.finished.wait(timeout: .now()) == .success }
         cancelLock.unlock()
-        while aheads.count < Self.maxAhead, lastFetchEnd < source.totalSize,
-              lastFetchEnd - position <= Int64(Self.maxAhead * Self.maxWindow) {
+        while aheads.count < maxAhead, lastFetchEnd < source.totalSize,
+              lastFetchEnd - position <= limit {
             window = min(window * 4, Self.maxWindow)
             let ahead = Ahead(start: lastFetchEnd, end: min(lastFetchEnd + Int64(window), source.totalSize))
             cancelLock.lock(); aheads.append(ahead); cancelLock.unlock()
             lastFetchEnd = ahead.end
-            source.noteVideoRequest()
+            if readsAhead { source.noteVideoRequest() }
             source.retain()
             ahead.finished.enter()
             DispatchQueue.global(qos: .userInitiated).async { [source] in
