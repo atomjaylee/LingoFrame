@@ -19,8 +19,8 @@ permissions:
 jobs:
   mac:
     name: ${{ matrix.name }}
-    # 英文词形还原测试沿用原来的 Apple 芯片环境。两份安装包由 Intel 构建机交叉编译。
-    runs-on: ${{ matrix.target == 'tests' && 'macos-15' || 'macos-15-intel' }}
+    # 不依赖 ARM 构建机的可用容量。使用 macOS 15 编译两个原生版本，在 macOS 26 上测试。
+    runs-on: ${{ matrix.target == 'tests' && 'macos-26-intel' || 'macos-15-intel' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -139,6 +139,19 @@ jobs:
           test -x "$PIXON_TEST_FFMPEG"
           swift test --package-path Packages/PlaybackKit --jobs 2 &
           player_tests=$!
+          # 新建的虚拟机可能还没有英文词形库，在执行字幕测试前请求系统加载。
+          swift - <<'SWIFT'
+          import Foundation
+          import NaturalLanguage
+          for scheme in [NLTagScheme.lexicalClass, .lemma] {
+              let ready = DispatchSemaphore(value: 0)
+              NLTagger.requestAssets(for: .english, tagScheme: scheme) { result, error in
+                  print(scheme.rawValue, result.rawValue, error?.localizedDescription ?? "")
+                  ready.signal()
+              }
+              _ = ready.wait(timeout: .now() + 30)
+          }
+          SWIFT
           status=0
           for package in LearningCore Workspace MediaServerKit PlaybackCore; do
             swift test --package-path "Packages/$package" --jobs 2 || status=1
