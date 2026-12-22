@@ -53,6 +53,7 @@ final class PlaybackSession {
     private(set) var siblings: [EmbyItem] = []
     private(set) var localURL: URL?
     private(set) var discMenu: DiscMenuPlayer?
+    @ObservationIgnored private var suspendedMenu: DiscMenuPlayer?
     var hasDiscMenu: Bool {
         stream?.isDisc == true || localURL?.pathExtension.lowercased() == "iso" || isDiscFolder
     }
@@ -355,6 +356,8 @@ final class PlaybackSession {
     private func finishCurrent() {
         discMenu?.stop()
         discMenu = nil
+        suspendedMenu?.stop()
+        suspendedMenu = nil
         let startedDisc = reporter != nil && stream?.isDisc == true && (engine.state == .playing || engine.state == .paused)
         reporter?.cancel()
         reporter = nil
@@ -828,7 +831,16 @@ final class PlaybackSession {
     func openDiscMenu() {
         guard hasDiscMenu, discMenu == nil, let url = stream?.url ?? localURL,
               engine.state.isActive else { return }
+        if let menu = suspendedMenu {
+            suspendedMenu = nil
+            if menu.reopen() {
+                discMenu = menu
+                return
+            }
+            menu.stop()
+        }
         let menu = DiscMenuPlayer(primary: engine) { [weak self] message in
+            if let menu = self?.discMenu, menu.suspended { self?.suspendedMenu = menu }
             self?.discMenu = nil
             self?.rememberDiscTitle()
             if let message { self?.flash(message) }

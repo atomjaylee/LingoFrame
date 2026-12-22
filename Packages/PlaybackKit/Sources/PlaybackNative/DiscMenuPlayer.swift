@@ -15,13 +15,16 @@ public final class DiscMenuPlayer {
     public private(set) var showingDVDStill = false
     public var playingIntro: Bool { !hadMenu && video != nil }
     private let primary: NativePlayerEngine
-    private let wasPlaying: Bool
-    private let returnPosition: Double
+    private var wasPlaying: Bool
+    private var returnPosition: Double
+    private let region = DiscRegion.current
+    public var suspended: Bool { transport?.suspended == true }
     private var returning = false
     private let finished: (String?) -> Void
     @ObservationIgnored private var menuSource: RemoteDiscSource?
     @ObservationIgnored private var transport: DiscMenuTransport?
     @ObservationIgnored private var playback: Task<Void, Never>?
+    @ObservationIgnored private var trackChange: Task<Void, Never>?
     @ObservationIgnored private var timeout: Task<Void, Never>?
     private var audio = 0
     private var subtitle: Int?
@@ -41,18 +44,46 @@ public final class DiscMenuPlayer {
         self.finished = finished
     }
 
+    isolated deinit {
+        if suspended { stop() }
+    }
+
     public func start(url: URL, headers: [String: String]) {
         open(url: url, headers: headers, contents: Bundle.main.bundleURL.appendingPathComponent("Contents"))
     }
 
     func open(url: URL, headers: [String: String], contents: URL) {
         if wasPlaying { primary.pause() }
-        let channel = DiscMenuTransport(contents: contents, region: .current) { [weak self] message in self?.handle(message) }
+        let channel = DiscMenuTransport(contents: contents, region: region) { [weak self] message in self?.handle(message) }
         transport = channel
         menuSource = primary.shareDiscSource()
         menuSource?.setMenuActive(true)
         channel.start(url: url, headers: headers, shared: menuSource)
         armTimeout()
+    }
+
+    /// 只复用已显示的蓝光菜单。每次重新进入都以当前正片的进度、播放状态和音量为准。
+    public func reopen() -> Bool {
+        guard suspended, region == .current, primary.state.isActive,
+              transport?.resume() == true else { return false }
+        returning = false
+        changedAudio = nil
+        changedSubtitle = nil
+        wasPlaying = primary.state == .playing
+        returnPosition = primary.currentTime
+        if wasPlaying { primary.pause() }
+        menuSource?.setMenuActive(true)
+        loading = false
+        interactive = true
+        if let video {
+            video.volume = primary.volume
+            video.isMuted = primary.isMuted
+            if video.state == .paused {
+                video.play()
+                watchVideo(video, serial: serial)
+            }
+        }
+        return true
     }
 
     private func armTimeout() {
@@ -113,6 +144,15 @@ public final class DiscMenuPlayer {
     }
 
     func handle(_ message: DiscMessage) {
+        if suspended {
+            // 已发出的消息可能晚于返回操作到达。后台不能接管正片，也不能复用已切走的页面。
+            switch message {
+            case .failure, .playlist, .menu(false), .image(false, nil): releaseMenu()
+            case .end(let freeze, let seconds): still = freeze; hold = seconds
+            default: break
+            }
+            return
+        }
         switch message {
         case .dvdStill(let serial, let seconds, let bytes):
             showStill(bytes, serial: serial, seconds: seconds)
@@ -223,23 +263,36 @@ public final class DiscMenuPlayer {
                 options.softwarePathHardwareDecode = true
                 try await player.backend.load(source: .custom(stream), startPosition: nil, options: options)
                 guard !Task.isCancelled else { return }
-                self?.loading = false
-                while !Task.isCancelled {
-                    if case .failed = player.state { throw DiscRangeError.unavailable }
-                    if player.state == .ended {
-                        if self?.still == true {
-                            guard let seconds = self?.hold, seconds > 0 else { return }
-                            try await Task.sleep(for: .seconds(seconds))
-                        }
-                        self?.transport?.send(2, stream.serial)
-                        return
-                    }
-                    try await Task.sleep(for: .milliseconds(100))
+                if self?.suspended == true {
+                    player.pause()
+                    return
                 }
+                self?.loading = false
+                self?.watchVideo(player, serial: stream.serial)
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.loading = false
                 if self.overlay == nil { self.finish("菜单视频不可用，已返回正片") }
+            }
+        }
+    }
+
+    private func watchVideo(_ player: NativePlayerEngine, serial: UInt32) {
+        playback = Task { [weak self] in
+            while !Task.isCancelled {
+                if player.state.isFailed {
+                    if self?.overlay == nil { self?.finish("菜单视频不可用，已返回正片") }
+                    return
+                }
+                if player.state == .ended {
+                    if self?.still == true {
+                        guard let seconds = self?.hold, seconds > 0 else { return }
+                        do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                    }
+                    self?.transport?.send(2, serial)
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             }
         }
     }
@@ -295,13 +348,28 @@ public final class DiscMenuPlayer {
 
     public func dismiss() {
         if let overlay { primary.readMenuLabels(overlay) }
-        returnToFeature(play: wasPlaying)
+        returnToFeature(play: wasPlaying, keepMenu: true)
     }
 
-    private func returnToFeature(play: Bool) {
+    private func returnToFeature(play: Bool, keepMenu: Bool = false) {
         guard !returning else { return }
         returning = true
-        stop()
+        if keepMenu, interactive, !loading, overlay != nil, !showingDVDStill,
+           primary.backend.selectedDiscTitle?.playlist != nil,
+           video?.state.isFailed != true, video?.state != .ended || (still && hold == 0),
+           transport?.suspend() == true {
+            timeout?.cancel()
+            labelTask?.cancel()
+            // 有的盘先画按钮再加载背景。保留正在打开的流，就绪后仍需保持静音和暂停。
+            video?.isMuted = true
+            if video?.state == .playing {
+                playback?.cancel()
+                video?.pause()
+            }
+            menuSource?.setMenuActive(false)
+        } else {
+            stop()
+        }
         guard let audioID = applyTracks(audio: changedAudio, subtitle: changedSubtitle) else {
             if play { primary.play() }
             finished(nil)
@@ -310,7 +378,7 @@ public final class DiscMenuPlayer {
         // audioOptions 的选择会先变，但换轨重载完成时才有可靠的播放位置。
         loading = true
         interactive = false
-        playback = Task { [weak self] in
+        trackChange = Task { [weak self] in
             guard let self else { return }
             for _ in 0..<400 {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
@@ -336,12 +404,17 @@ public final class DiscMenuPlayer {
 
     public func stop() {
         labelTask?.cancel()
+        timeout?.cancel()
+        trackChange?.cancel()
+        releaseMenu()
+    }
+
+    private func releaseMenu() {
+        playback?.cancel()
         transport?.stop()
         transport = nil
         menuSource?.setMenuActive(false)
         menuSource = nil
-        timeout?.cancel()
-        playback?.cancel()
         video?.stop()
         video = nil
     }

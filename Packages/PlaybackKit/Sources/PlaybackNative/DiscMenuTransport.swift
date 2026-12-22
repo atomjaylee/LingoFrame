@@ -211,8 +211,24 @@ final class DiscMenuTransport: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    // 只暂停本次打开的菜单子进程，避免后台继续读盘或执行盘内定时跳转。
+    @MainActor private(set) var suspended = false
+
+    @MainActor func suspend() -> Bool {
+        guard !suspended, process.isRunning, process.suspend() else { return false }
+        suspended = true
+        return true
+    }
+
+    @MainActor func resume() -> Bool {
+        guard suspended, process.isRunning, process.resume() else { return false }
+        suspended = false
+        return true
+    }
+
+    @MainActor func stop() {
         cancelled.withLock { $0 = true }
+        if suspended { _ = resume() }
         activeStream.withLock { $0 }?.close()
         activeReader.withLock { $0 }?.cancel()
         if process.isRunning { process.terminate() }

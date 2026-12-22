@@ -87,6 +87,53 @@ struct DiscMenuDiscTests {
         #expect(await s.wait { s.primary.state == .playing })
     }
 
+    @Test func reopeningBluRayKeepsLiveMenuAndUsesLatestPosition() async throws {
+        let s = try await Session("menu.iso", startAt: 35)
+        defer { s.close() }
+        try #require(await s.wait { s.menu.interactive && s.menu.overlay != nil && !s.menu.loading })
+        let video = s.menu.video
+        let original = pixel(s.menu.overlay, 100, 170)
+        s.menu.key(.down)
+        try #require(await s.wait { pixel(s.menu.overlay, 100, 170) != original })
+        let selected = pixel(s.menu.overlay, 100, 170)
+        s.menu.handle(.selection(audio: nil, subtitle: 0))
+        s.menu.dismiss()
+        try #require(await s.wait { s.result != nil && s.primary.state == .playing && s.primary.currentTime > 35.5 })
+        s.primary.pause()
+        await s.primary.seek(to: 49.25, exact: true)
+        try #require(await s.wait { s.primary.state == .paused && abs(s.primary.currentTime - 49.25) < 0.2 })
+        s.result = nil
+        try #require(s.menu.reopen())
+        #expect(!s.menu.loading && s.menu.interactive)
+        #expect(s.menu.video === video)
+        #expect(pixel(s.menu.overlay, 100, 170) == selected)
+        #expect(s.menu.changedSubtitle == nil)
+        s.menu.key(.up)
+        try #require(await s.wait(2) { pixel(s.menu.overlay, 100, 170) == original })
+        try #require(await s.wait { s.menu.video?.state == .playing || s.menu.video?.state == .ended })
+        s.menu.dismiss()
+        #expect(s.result == .some(nil))
+        #expect(s.primary.state == .paused)
+        #expect(abs(s.primary.currentTime - 49.25) < 0.2)
+        #expect(s.menu.suspended)
+        s.menu.stop()
+        #expect(!s.menu.reopen())
+    }
+
+    @Test func inactiveMenuFailureCannotInterruptFeature() async throws {
+        let s = try await Session("menu.iso")
+        defer { s.close() }
+        try #require(await s.wait { s.menu.interactive && s.menu.overlay != nil && !s.menu.loading })
+        s.menu.dismiss()
+        try #require(s.menu.suspended)
+        s.primary.pause()
+        s.result = nil
+        s.menu.handle(.failure("菜单已退出"))
+        #expect(s.result == nil)
+        #expect(s.primary.state == .paused)
+        #expect(!s.menu.reopen())
+    }
+
     @Test func playingIntroIsNotTreatedAsStalled() async throws {
         let s = try await Session("intro", stallLimit: 4)
         defer { s.close() }
