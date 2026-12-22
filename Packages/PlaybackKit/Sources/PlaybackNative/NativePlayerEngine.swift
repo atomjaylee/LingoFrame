@@ -147,7 +147,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var nativeCues: [NativeCue] = []
     @ObservationIgnored private var learningNativeCues: [NativeCue] = []
     @ObservationIgnored private var nativeSubtitlesVisible = true
-    @ObservationIgnored private var bitmapRecognitionEnabled = false
+    @ObservationIgnored private var bitmapRecognitionEnabled = false {
+        didSet { backend.maximumSubtitleAdvanceSeconds = bitmapRecognitionEnabled ? 60 : 0 }
+    }
     @ObservationIgnored private var bitmapRecognitionLanguage: String?
     @ObservationIgnored private var bitmapRecognitionTrackID: Int?
     @ObservationIgnored private var activeLearningSubtitleID: Int?
@@ -168,6 +170,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var subtitleClockSampleTime = CACurrentMediaTime()
     @ObservationIgnored private var segmentGeneration: UInt64 = 0
     @ObservationIgnored private var seekGeneration: UInt64 = 0
+    @ObservationIgnored private var remotePlayback = false
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var startupStartedAt: ContinuousClock.Instant?
     @ObservationIgnored private var startupGeneration: UInt64?
@@ -176,6 +179,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     public init() throws {
         backend = try AetherEngine()
+        // 普通播放跟随画面取字幕。默认提前一分钟读字幕，会把同一段远程视频再下载一次。
+        backend.maximumSubtitleAdvanceSeconds = 0
         bindState()
     }
 
@@ -197,6 +202,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         learningScanPositions = [:]
         lastError = nil
         resetASSRenderer()
+        startTask?.cancel()
+        remotePlayback = !source.url.isFileURL
         state = .loading
         let discReader = await Self.discReader(for: source)
         guard !Task.isCancelled else {
@@ -219,6 +226,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             escalatesToSoftwarePath: true)
         // 保持直接读盘和快速跳转，只由 VideoToolbox 加速解码，不支持的格式由引擎退回软解。
         options.softwarePathHardwareDecode = route == .accelerated
+        // 进度条只在点击时按需取已有的缓存帧。
+        if remotePlayback { options.generatesBackgroundScrubPreviews = false }
         do {
             if let discReader {
                 try await backend.load(source: .custom(discReader), startPosition: source.startAt, options: options)
@@ -229,7 +238,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             }
             configureASSRenderer(force: true)
             startLearningSubtitleChannel()
-            startWhenBuffered(remoteStart: source.autoplay && !url.isFileURL)
+            if source.autoplay { startWhenBuffered() }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -291,21 +300,23 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func play() { backend.play() }
     public func pause() { backend.pause() }
 
-    /// 普通远程视频只在起播时提前结束防卡顿等待。原盘已经测过线速，跳转后也可以提前播放。
-    private func startWhenBuffered(remoteStart: Bool = false) {
+    /// 起播和跳转后各催一次。缓冲够用且系统仅在防卡顿时才播放，后续卡顿交还系统处理。
+    private func startWhenBuffered() {
         startTask?.cancel()
-        guard remoteStart || discSource != nil else { return }
-        let minimumBuffer: Double = discSource == nil ? 3 : 2
+        guard remotePlayback else { return }
+        let minimumBuffer: Double = discSource == nil ? 1.25 : 2
         startTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard let self, !Task.isCancelled, state.isActive, let player = backend.currentAVPlayer else { return }
-                guard !isSeeking, state == .playing else { continue }
+            for _ in 0..<150 {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard let self, !Task.isCancelled, let player = backend.currentAVPlayer else { return }
+                if state == .loading || isSeeking { continue }
+                guard state == .playing else { return }
                 if player.timeControlStatus == .playing { return }
+                // 首帧已出现且缓冲有数据时，item.status 仍可能是 unknown，等到 ready 已经错过起播时机。
                 guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                       player.reasonForWaitingToPlay == .toMinimizeStalls,
-                      let item = player.currentItem, item.status == .readyToPlay, !item.isPlaybackBufferEmpty,
-                      Self.bufferedSeconds(of: item) >= minimumBuffer else { continue }
+                      let item = player.currentItem, item.status != .failed, !item.isPlaybackBufferEmpty,
+                      Self.bufferedSeconds(of: item) >= minimumBuffer * max(1, rate) else { continue }
                 player.playImmediately(atRate: Float(rate))
                 return
             }
@@ -314,8 +325,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     private static func bufferedSeconds(of item: AVPlayerItem) -> Double {
         let now = item.currentTime()
-        for case let range as CMTimeRange in item.loadedTimeRanges where range.containsTime(now) {
-            return (range.end - now).seconds
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            if range.containsTime(now) { return (range.end - now).seconds }
         }
         return 0
     }
@@ -371,6 +383,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func seek(to seconds: Double, exact: Bool = false) async {
+        startTask?.cancel()
         seekGeneration &+= 1
         let generation = seekGeneration
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
