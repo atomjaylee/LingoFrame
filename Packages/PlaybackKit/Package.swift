@@ -9,7 +9,8 @@ let package = Package(
         .package(path: "../LearningCore"),
         .package(path: "../PlaybackCore"),
         .package(url: "https://github.com/superuser404notfound/AetherEngine.git", exact: "7.85.0"),
-        .package(url: "https://github.com/mihai8804858/swift-libass", exact: "1.4.0"),
+        // Tools/Subtitles/build.sh 构建 SwiftLibass 1.5.0 和重编译的双架构字幕库。
+        .package(path: "../../build/swift-libass"),
     ],
     targets: [
         .target(name: "PlaybackNative", dependencies: [
@@ -20,6 +21,9 @@ let package = Package(
         ], path: "Sources/PlaybackNative", resources: [.copy("Resources/SubtitleRenderingNotices.txt")]),
         .target(name: "PlaybackKit", dependencies: ["PlaybackCore", "PlaybackNative"],
                 path: "Sources/PlaybackKitFacade"),
-        .testTarget(name: "PlaybackKitTests", dependencies: ["PlaybackKit", "PlaybackNative"]),
+        .testTarget(name: "PlaybackKitTests", dependencies: [
+            "PlaybackKit", "PlaybackNative",
+            .product(name: "SwiftLibass", package: "swift-libass"),
+        ]),
     ]
 )

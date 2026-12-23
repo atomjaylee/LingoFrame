@@ -15,7 +15,8 @@ Pixon 支持播放 Emby 和本地视频，用于看剧学英语。需要 macOS 1
 安装 Xcode 26 后，在仓库根目录运行以下命令。菜单脚本会下载 JDK 17，修改菜单进程后需重跑该脚本。
 
 ```bash
-brew install xcodegen meson ninja ant ffmpeg
+brew install xcodegen meson ninja ant ffmpeg cmake nasm pkgconf
+Tools/Subtitles/build.sh
 Tools/DiscMenu/build.sh
 xcodegen generate
 open ELEnglish.xcodeproj
@@ -29,6 +30,8 @@ python3 Tools/DiscMenu/test/make_discs.py
 swift test --package-path Packages/PlaybackKit --no-parallel
 swift test --package-path App --scratch-path App/.build --no-parallel --filter PlaybackSessionTests
 ```
+
+字幕库需要 Meson 1.11 或更高版本。首次编译、清空 build 目录或更新字幕构建脚本后，先运行 `Tools/Subtitles/build.sh`。脚本校验源码并为 Intel 和 Apple 芯片重新编译六个库，生成 `build/swift-libass` 供 Xcode 和 Swift 测试使用。
 
 ## 代码与数据
 

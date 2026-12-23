@@ -1,4 +1,5 @@
 import AppKit
+import SwiftLibass
 import Testing
 @testable import PlaybackNative
 
@@ -14,6 +15,23 @@ struct ASSSubtitleRendererTests {
     [Events]
     Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     """
+
+    @Test func bundledRendererUsesPatchedLibass() {
+        // Swift 封装的版本与实际链接的 libass 版本无关。
+        #expect(ass_library_version() >= 0x01705000)
+    }
+
+    @Test func bilingualSubtitlesRenderBothLines() throws {
+        let renderer = try #require(ASSSubtitleRenderer(header: Self.header, fonts: []))
+        renderer.add(event: "0,0,Default,,0,0,0,,{\\pos(40,40)}Hello, world!", start: 0, end: 3)
+        renderer.add(event: "1,0,Default,,0,0,0,,{\\pos(40,160)}你好，世界！", start: 1, end: 2)
+        let size = CGSize(width: 640, height: 360)
+        let first = try #require(renderer.render(at: 0.5, size: size).image)
+        let both = try #require(renderer.render(at: 1.5, size: size).image)
+        #expect(both.position.height > first.position.height + 0.25)
+        let last = try #require(renderer.render(at: 2.5, size: size).image)
+        #expect(first.position == last.position)
+    }
 
     @Test func preservesPositionColorAndRepeatedReadOrder() throws {
         let renderer = try #require(ASSSubtitleRenderer(header: Self.header, fonts: []))

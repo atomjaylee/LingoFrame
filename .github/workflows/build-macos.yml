@@ -81,6 +81,25 @@ jobs:
           fi
           test -x build/DiscMenu/Contents/Helpers/PixonDisc
 
+      - name: Restore macOS subtitle libraries
+        id: subtitles
+        uses: actions/cache@v6
+        with:
+          path: build/swift-libass
+          key: subtitles-v1-${{ env.TOOLCHAIN }}-${{ hashFiles('Tools/Subtitles/**') }}
+
+      - name: Build macOS subtitle libraries
+        if: steps.subtitles.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          for tool in nasm pkgconf; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+          done
+          python3 -m venv "$RUNNER_TEMP/subtitles"
+          source "$RUNNER_TEMP/subtitles/bin/activate"
+          python3 -m pip install --only-binary=:all: cmake==4.2.3 meson==1.13.1 ninja==1.13.2
+          Tools/Subtitles/build.sh
+
       - name: Restore Swift dependencies
         id: packages
         uses: actions/cache@v6
@@ -92,7 +111,7 @@ jobs:
             Packages/PlaybackKit/.build/checkouts
             Packages/PlaybackKit/.build/repositories
             Packages/PlaybackKit/.build/workspace-state.json
-          key: packages-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml') }}
+          key: packages-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**') }}
 
       - name: Restore incremental build
         id: incremental
@@ -107,9 +126,9 @@ jobs:
             Packages/*/.build/*-apple-macosx
             Packages/*/.build/build.db
             Packages/*/.build/debug.yaml
-          key: compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml') }}-${{ hashFiles('App/**', 'Packages/*/Sources/**', 'Packages/*/Tests/**', 'Tools/DiscMenu/**') }}
+          key: compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**') }}-${{ hashFiles('App/**', 'Packages/*/Sources/**', 'Packages/*/Tests/**', 'Tools/DiscMenu/**') }}
           restore-keys: |
-            compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml') }}-
+            compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**') }}-
 
       - name: Generate project and version
         id: version
