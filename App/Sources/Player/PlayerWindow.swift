@@ -602,7 +602,8 @@ private struct SeekFeedbackOverlay: View {
 private struct StatusOverlay: View {
     let session: PlaybackSession
     @Environment(\.theme) private var theme
-    @State private var reconnecting = false
+    private enum WaitNotice { case delayed, timedOut }
+    @State private var waitNotice: WaitNotice?
 
     var body: some View {
         let engine = session.engine
@@ -611,7 +612,7 @@ private struct StatusOverlay: View {
             card {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 32))
                 Text("无法播放").themedFont(.title2)
-                Text(message).themedFont(.body).foregroundStyle(theme.colors.inkMuted.color)
+                Text(session.failureReason?.suggestion ?? message).themedFont(.body).foregroundStyle(theme.colors.inkMuted.color)
                     .multilineTextAlignment(.center).frame(maxWidth: 420)
                 Button { Task { await session.retry() } } label: { Text("重试").frame(minWidth: 160) }
                     .buttonStyle(RexPrimaryButtonStyle())
@@ -626,11 +627,16 @@ private struct StatusOverlay: View {
         } else if state != .ended && (state == .idle || engine.isWaitingForMedia) {
             // 首帧出来后 AVPlayer 还要预滚一小会儿才开始走，这段不算断粮；画面已经在了，短暂等待不再弹提示。
             let prerollingOnFrame = engine.isPrerolling && engine.startupMilliseconds != nil
-            let stalled = session.stream != nil && engine.isBuffering && !engine.isSeeking && !engine.isPrerolling
+            let stalled = session.waitingForRemoteMedia
             ZStack {
-                if stalled && reconnecting {
+                if stalled, let waitNotice {
                     card {
-                        Text("网络不稳定，正在重连…").themedFont(.body)
+                        if waitNotice == .timedOut {
+                            Text("等待片源超时，仍在尝试连接…").themedFont(.body)
+                        } else {
+                            Text(engine.isSeeking ? "跳转时间较长，正在等待片源…" : "网络不稳定，正在重连…")
+                                .themedFont(.body)
+                        }
                         Button("重试") { Task { await session.retry() } }.buttonStyle(RexPrimaryButtonStyle())
                     }
                 } else {
@@ -641,12 +647,17 @@ private struct StatusOverlay: View {
                 }
             }
             .task(id: stalled) {
-                reconnecting = false
+                waitNotice = nil
                 guard stalled else { return }
-                do { try await Task.sleep(for: .seconds(8)) } catch { return }
-                reconnecting = true
+                do {
+                    try await Task.sleep(for: .seconds(8))
+                    waitNotice = .delayed
+                    // 不抢先关闭仍在重连的内核，恢复后画面可以直接继续。
+                    try await Task.sleep(for: .seconds(22))
+                    waitNotice = .timedOut
+                } catch { return }
             }
-            .onDisappear { reconnecting = false }
+            .onDisappear { waitNotice = nil }
         } else if state == .ended {
             card {
                 if let next = session.nextItem {
@@ -732,6 +743,20 @@ private struct DelayedLoadingOverlay: View {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             visible = true
+        }
+    }
+}
+
+private extension PlaybackFailureReason {
+    var suggestion: String {
+        switch self {
+        case .network: "无法连接片源，请检查网络后重试。"
+        case .accessDenied: "服务器拒绝访问，请检查登录状态和播放权限。"
+        case .missing: "找不到片源，请检查资源库中的文件是否还在。"
+        case .busy: "服务器繁忙或限制了请求次数，请稍后重试。"
+        case .unsupported: "当前设备无法播放这种格式，请更换片源。"
+        case .certificate: "无法验证服务器证书，请检查服务器配置。"
+        case .storage: "磁盘空间不足，请释放空间后重试。"
         }
     }
 }

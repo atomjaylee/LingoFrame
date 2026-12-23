@@ -9,6 +9,33 @@ import os
 import PlaybackCore
 import QuartzCore
 
+/// 保留引擎给出的错误类别，未知情况继续显示原始错误。
+public enum PlaybackFailureReason: Sendable, Equatable {
+    case network, accessDenied, missing, busy, unsupported, certificate, storage
+
+    init?(_ info: PlaybackErrorInfo) {
+        switch info.kind {
+        case .sourceRefused:
+            switch info.underlyingCode {
+            case 401, 403: self = .accessDenied
+            case 404: self = .missing
+            case 429, 503: self = .busy
+            default: return nil
+            }
+        case .sourceRateLimited: self = .busy
+        case .sourceCertificateRejected: self = .certificate
+        case .storageExhausted: self = .storage
+        case .hlsFormatUnsupported, .dolbyVisionRequiresHardware, .demuxedAudioLiveUnsupported:
+            self = .unsupported
+        default:
+            guard info.underlyingDomain == NSURLErrorDomain, let code = info.underlyingCode,
+                  [URLError.timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+                   .notConnectedToInternet, .dnsLookupFailed].contains(where: { $0.rawValue == code }) else { return nil }
+            self = .network
+        }
+    }
+}
+
 public struct NativeSubtitleImage: Identifiable, @unchecked Sendable {
     public let id: Int
     public let cgImage: CGImage
@@ -65,6 +92,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     let backend: AetherEngine
 
     public private(set) var state: PlaybackCore.PlaybackState = .idle
+    public var failureReason: PlaybackFailureReason? {
+        guard state.isFailed, let info = backend.errorInfo else { return nil }
+        if info.kind == .vodSourceFailed && remotePlayback { return .network }
+        return PlaybackFailureReason(info)
+    }
     public private(set) var currentTime: Double = 0
     public private(set) var duration: Double = 0
     public private(set) var bufferedRanges: [BufferedRange] = []

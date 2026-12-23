@@ -93,6 +93,12 @@ final class PlaybackSession {
     @ObservationIgnored private var featurePosition: (title: Int, seconds: Double, duration: Double)?
 
     private(set) var errorMessage: String?
+    private var requestFailure: PlaybackFailureReason?
+    var failureReason: PlaybackFailureReason? { requestFailure ?? engine.failureReason }
+    var waitingForRemoteMedia: Bool {
+        stream != nil && (engine.isSeeking || (engine.isBuffering && !engine.isPrerolling))
+    }
+
     /// 这次播放的准备方式，诊断用：直接加载或详情页预热复用。
     private(set) var playMode = ""
     /// 学习窗口可用的原字幕轨，包含可直接读取的文字和需要识别的图片字幕。
@@ -216,6 +222,7 @@ final class PlaybackSession {
         lastRequest = request
         restartPosition = position
         errorMessage = nil
+        requestFailure = nil
         let itemID: String
         let resume: Bool
         var studyPosition: Double?
@@ -276,6 +283,16 @@ final class PlaybackSession {
         } catch {
             guard generation == loadGeneration else { return }
             errorMessage = error.localizedDescription
+            if let error = error as? EmbyError {
+                switch error {
+                case .unauthorized: requestFailure = .accessDenied
+                case .network: requestFailure = .network
+                case .http(404, _), .noPlayableSource: requestFailure = .missing
+                case .http(429, _), .http(503, _): requestFailure = .busy
+                case .serverConversionUnavailable: requestFailure = .unsupported
+                default: break
+                }
+            }
         }
         if let item, item.kind == .episode, let seriesID = item.seriesId {
             let loaded = (try? await client.episodes(of: seriesID, season: item.seasonId)) ?? []
