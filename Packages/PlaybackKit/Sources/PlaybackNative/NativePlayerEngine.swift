@@ -67,18 +67,6 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var currentTime: Double = 0
     public private(set) var duration: Double = 0
     public private(set) var bufferedRanges: [BufferedRange] = []
-    public var bufferedAheadSeconds: Double { Self.bufferedAhead(at: currentTime, in: bufferedRanges) }
-
-    /// 只计播放点之后连续可用的部分，跳转留下的远端缓存不能跨空档相加。
-    nonisolated static func bufferedAhead(at time: Double, in ranges: [BufferedRange]) -> Double {
-        var end = time
-        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
-            if range.lowerBound > end { break }
-            end = max(end, range.upperBound)
-        }
-        return end - time
-    }
-
     public private(set) var isSeeking = false
     public private(set) var isBuffering = false
     /// 起播后 AVPlayer 还没真正走起来的预滚阶段。引擎此时已把状态记为播放中，

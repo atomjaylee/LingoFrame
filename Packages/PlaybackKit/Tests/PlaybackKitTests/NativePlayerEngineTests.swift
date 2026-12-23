@@ -9,16 +9,6 @@ import Testing
 
 private let ffmpeg = ProcessInfo.processInfo.environment["PIXON_TEST_FFMPEG"] ?? "/usr/local/bin/ffmpeg"
 
-@Test func discCacheCountsOnlyContinuousTimeAhead() {
-    let ranges = [BufferedRange(lowerBound: 0, upperBound: 8.5),
-                  BufferedRange(lowerBound: 8.5, upperBound: 10),
-                  BufferedRange(lowerBound: 500, upperBound: 540)]
-    #expect(NativePlayerEngine.bufferedAhead(at: 5.25, in: ranges) == 4.75)
-    #expect(NativePlayerEngine.bufferedAhead(at: 10, in: ranges) == 0)
-    #expect(NativePlayerEngine.bufferedAhead(at: 515, in: ranges) == 25)
-    #expect(NativePlayerEngine.bufferedAhead(at: 0, in: []) == 0)
-}
-
 private func makeTestMKV(duration: Int = 4, videoCodec: String = "h264_videotoolbox") throws -> URL {
     let url = FileManager.default.temporaryDirectory
         .appendingPathComponent("elenglish-native-\(UUID().uuidString).mkv")

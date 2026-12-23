@@ -779,9 +779,6 @@ private struct ControlBar: View {
                                                   set: { session.setVolume(Float($0)) }))
                             .frame(width: compact ? 70 : 120)
                             .accessibilityLabel("音量")
-                        if session.stream?.isDisc == true {
-                            DiscCacheText(engine: engine)
-                        }
                         Spacer()
                     }
                     HStack(spacing: compact ? 4 : 14) {
@@ -1084,22 +1081,28 @@ private struct Scrubber: View {
             let duration = max(engine.duration, 1)
             let width = max(1, geo.size.width)
             let played = min(max((isScrubbing ? dragValue : engine.currentTime) / duration, 0), 1)
+            let playhead = width * CGFloat(played)
             let trackHeight: CGFloat = hoverPosition != nil || isScrubbing ? 6 : 4
+            let thumbRadius: CGFloat = 8
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.18)).frame(height: trackHeight)
                 ForEach(engine.bufferedRanges, id: \.self) { range in
-                    let start = min(max(range.lowerBound / duration, 0), 1)
-                    let end = min(max(range.upperBound / duration, start), 1)
+                    let start = width * CGFloat(min(max(range.lowerBound / duration, 0), 1))
+                    let end = min(width, max(width * CGFloat(range.upperBound / duration), start))
+                    // 长片的短缓存会被圆点完全盖住。只给当前连续缓存留出可见宽度，定位仍按真实时间。
+                    let ahead = !isScrubbing && start <= playhead && playhead < end
+                    let right = ahead ? min(width, max(end, playhead + thumbRadius + 5)) : end
                     Capsule().fill(.white.opacity(0.4))
-                        .frame(width: geo.size.width * (end - start), height: trackHeight)
-                        .offset(x: geo.size.width * start)
+                        .frame(width: right - start, height: trackHeight)
+                        .offset(x: start)
                 }
                 if played > 0 {
                     Capsule().fill(theme.colors.accentAmber.color)
-                        .frame(width: max(trackHeight, geo.size.width * played), height: trackHeight)
+                        .frame(width: max(trackHeight, playhead), height: trackHeight)
                 }
-                Circle().fill(.white).frame(width: 16, height: 16).shadow(color: .black.opacity(0.4), radius: 1.5, y: 1)
-                    .offset(x: geo.size.width * played - 8)
+                Circle().fill(.white).frame(width: thumbRadius * 2, height: thumbRadius * 2)
+                    .shadow(color: .black.opacity(0.4), radius: 1.5, y: 1)
+                    .offset(x: playhead - thumbRadius)
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -1153,19 +1156,6 @@ private struct Scrubber: View {
         engine.bufferedRanges.isEmpty ? "暂无可快速跳转的缓存" : engine.bufferedRanges.map {
             "缓存 \(TimeFormat.clock($0.lowerBound)) 至 \(TimeFormat.clock($0.upperBound))"
         }.joined(separator: "，")
-    }
-}
-
-/// 长片的十几秒缓存可能完全藏在进度条圆点下面。
-private struct DiscCacheText: View {
-    let engine: NativePlayerEngine
-
-    var body: some View {
-        let seconds = engine.bufferedAheadSeconds
-        Text(seconds > 0 && seconds < 1 ? "已缓存 <1 秒" : "已缓存 \(Int(seconds)) 秒")
-            .font(.system(size: 12, weight: .medium)).monospacedDigit()
-            .foregroundStyle(.white.opacity(0.8))
-            .padding(.leading, 6)
     }
 }
 
