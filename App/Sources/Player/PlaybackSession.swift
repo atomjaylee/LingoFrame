@@ -1029,16 +1029,29 @@ final class PlaybackSession {
         enqueue(report, as: kind)
     }
 
-    /// 同一个播放器换窗口、换服务器也要按顺序发。停止前已经在途的请求等它返回，排队中的旧进度直接跳过。
+    /// 共用播放器的开始和停止严格按序发送。前一条还在路上时，最多保留一条待发进度。
     private(set) static var pendingReport: Task<Void, Never>?
+    @ObservationIgnored private var queuedProgress: (PlaybackReport, Report)?
 
     private func enqueue(_ report: PlaybackReport, as kind: Report) {
+        if case .progress = kind {
+            let alreadyQueued = queuedProgress != nil
+            queuedProgress = (report, kind)
+            if alreadyQueued { return }
+        } else if case .stopped = kind {
+            queuedProgress = nil
+        }
         let previous = Self.pendingReport
         let generation = loadGeneration
         Self.pendingReport = Task {
             await previous?.value
-            if case .progress = kind, generation != loadGeneration || !reportedStart { return }
-            await transmit(report, as: kind)
+            if case .progress = kind {
+                guard generation == loadGeneration, reportedStart, let latest = queuedProgress else { return }
+                queuedProgress = nil
+                await transmit(latest.0, as: latest.1)
+            } else {
+                await transmit(report, as: kind)
+            }
         }
     }
 
@@ -1068,17 +1081,29 @@ final class PlaybackSession {
 
     private func transmit(_ report: PlaybackReport, as kind: Report) async {
         guard let client else { return }
+        // 整次上报（包括重试和原盘进度修正）共用一个时限，避免慢请求挡住下一部的开始。
+        let sending = Task {
+            try await sendReport(report, as: kind, client: client)
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .milliseconds(1500))
+            sending.cancel()
+        }
+        defer { timeout.cancel() }
         do {
-            switch kind {
-            case .start: try await client.reportPlaybackStart(report)
-            case .progress: try await client.reportPlaybackProgress(report)
-            case .stopped:
-                defer { NotificationCenter.default.post(name: Self.watchProgressDidChange, object: nil) }
-                try await client.reportPlaybackStopped(report)
-            }
+            try await sending.value
         } catch {
-            // 上报失败不影响播放，只记日志。
             log.error("进度上报失败: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func sendReport(_ report: PlaybackReport, as kind: Report, client: EmbyClient) async throws {
+        switch kind {
+        case .start: try await client.reportPlaybackStart(report)
+        case .progress: try await client.reportPlaybackProgress(report)
+        case .stopped:
+            defer { NotificationCenter.default.post(name: Self.watchProgressDidChange, object: nil) }
+            try await client.reportPlaybackStopped(report)
         }
     }
 }

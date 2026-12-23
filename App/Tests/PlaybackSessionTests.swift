@@ -11,6 +11,8 @@ private final class TestServer: Sendable {
     let listener: NWListener
     let reports = Mutex<[String]>([])
     let offline = Mutex(false)
+    let holdProgress = Mutex(false)
+    let held = Mutex<[NWConnection]>([])
     let delayed = Mutex(false)
     private let video: Data
 
@@ -55,6 +57,10 @@ private final class TestServer: Sendable {
                 defer { log.append(action) }
                 return action == "Progress" && !log.contains(action)
             }
+            if action == "Progress", holdProgress.withLock({ $0 }) {
+                held.withLock { $0.append(connection) }
+                return
+            }
             reply(retry ? "503 Unavailable" : "204 No Content")
         } else if offline.withLock({ $0 }) {
             reply("403 Forbidden")
@@ -89,7 +95,10 @@ struct PlaybackSessionTests {
 
     private func withMovie(_ test: (PlaybackSession, TestServer) async throws -> Void) async throws {
         let server = try TestServer()
-        defer { server.listener.cancel() }
+        defer {
+            server.held.withLock { $0.forEach { $0.cancel() } }
+            server.listener.cancel()
+        }
         try await wait { (server.listener.port?.rawValue ?? 0) > 0 }
         let port = try #require(server.listener.port)
         let account = EmbyAccount(serverURL: URL(string: "http://127.0.0.1:\(port.rawValue)")!,
@@ -140,6 +149,28 @@ struct PlaybackSessionTests {
             session.close()
             await PlaybackSession.pendingReport?.value
             #expect(server.reports.withLock { $0 } == ["Playing", "Stopped", "Playing", "Stopped", "Playing", "Stopped"])
+        }
+    }
+
+    @Test func stalledProgressIsBoundedAndOnlyLatestUpdateWaits() async throws {
+        try await withMovie { session, server in
+            try await wait { session.engine.currentTime > 0.2 }
+            server.holdProgress.withLock { $0 = true }
+            session.togglePlay()
+            try await wait { server.held.withLock { !$0.isEmpty } }
+            server.holdProgress.withLock { $0 = false }
+            for _ in 0..<4 { session.togglePlay() }
+            await PlaybackSession.pendingReport?.value
+            #expect(server.reports.withLock { $0 } == ["Playing", "Progress", "Progress"])
+
+            server.holdProgress.withLock { $0 = true }
+            session.togglePlay()
+            try await wait { server.held.withLock { $0.count == 2 } }
+            let start = ContinuousClock.now
+            await session.play(itemID: "movie", resume: false)
+            try await wait { server.reports.withLock { $0.filter { $0 == "Playing" }.count == 2 } }
+            #expect(start.duration(to: .now) < .seconds(4))
+            #expect(server.reports.withLock { Array($0.suffix(2)) } == ["Stopped", "Playing"])
         }
     }
 
