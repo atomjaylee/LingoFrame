@@ -85,6 +85,19 @@ private final class TestServer: Sendable {
 @Suite(.serialized)
 @MainActor
 struct PlaybackSessionTests {
+    @Test func nextEpisodeNeedsContinuousBufferAtPlaybackSpeed() {
+        let ranges = [BufferedRange(lowerBound: 5, upperBound: 22), BufferedRange(lowerBound: 25, upperBound: 60)]
+        func canPrepare(at time: Double, rate: Double = 1) -> Bool {
+            PlaybackSession.hasBufferForNextItem(ranges, at: time, duration: 60, rate: rate)
+        }
+        #expect(canPrepare(at: 10))
+        #expect(!canPrepare(at: 10, rate: 2))
+        #expect(!canPrepare(at: 20))
+        #expect(!canPrepare(at: 23))
+        #expect(canPrepare(at: 58))
+        #expect(!canPrepare(at: 60))
+    }
+
     private func wait(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(15)
         while !condition() {

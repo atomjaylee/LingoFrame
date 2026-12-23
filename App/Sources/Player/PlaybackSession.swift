@@ -421,6 +421,20 @@ final class PlaybackSession {
     /// 剩余多少秒时开始准备下一集。太早会白取直链、占用起播带宽，直链也可能在用到之前过期。
     private static let nextPreparationLeadSeconds: Double = 5 * 60
 
+    /// 当前集至少还能连续播放十秒，或已经缓存到片尾，才把带宽让给下一集。
+    static func hasBufferForNextItem(_ ranges: [BufferedRange], at time: Double, duration: Double, rate: Double) -> Bool {
+        guard time < duration else { return false }
+        let target = min(duration, time + 10 * max(1, rate))
+        return ranges.contains { $0.lowerBound <= time && $0.upperBound >= target }
+    }
+
+    private var canPrepareNextItem: Bool {
+        let duration = engine.duration > 0 ? engine.duration : (durationHint ?? 0)
+        return engine.state == .playing && !engine.isWaitingForMedia
+            && duration - engine.currentTime <= Self.nextPreparationLeadSeconds
+            && Self.hasBufferForNextItem(engine.bufferedRanges, at: engine.currentTime, duration: duration, rate: engine.rate)
+    }
+
     /// 当前集快播完时提前解析下一集，并利用空闲网络连接按码率预取开头约 8 秒。
     private func prepareNextItem(generation: UInt64) {
         nextPreparationTask?.cancel()
@@ -430,8 +444,7 @@ final class PlaybackSession {
             while true {
                 try? await Task.sleep(for: .seconds(5))
                 guard let self, !Task.isCancelled, generation == self.loadGeneration else { return }
-                let duration = self.engine.duration > 0 ? self.engine.duration : (self.durationHint ?? 0)
-                if duration > 0, duration - self.engine.currentTime <= Self.nextPreparationLeadSeconds { break }
+                if self.canPrepareNextItem { break }
             }
             guard let self, !Task.isCancelled, generation == self.loadGeneration else { return }
             do {
@@ -444,6 +457,7 @@ final class PlaybackSession {
                 let stream = try client.resolveOriginalStream(itemID: item.id, info: info)
                 preparedNext = PreparedPlayback(serverID: serverID, item: item, stream: stream,
                                                 startAt: item.resumePositionSeconds, isPrewarmed: false)
+                guard canPrepareNextItem else { return }
                 let warmed = await NativePlayerEngine.prewarm(url: stream.url, httpHeaders: client.playbackHTTPHeaders,
                                                              bitrate: stream.mediaSource.bitrate)
                 guard !Task.isCancelled, generation == loadGeneration,
