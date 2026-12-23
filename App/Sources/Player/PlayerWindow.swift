@@ -779,6 +779,9 @@ private struct ControlBar: View {
                                                   set: { session.setVolume(Float($0)) }))
                             .frame(width: compact ? 70 : 120)
                             .accessibilityLabel("音量")
+                        if session.stream?.isDisc == true {
+                            DiscCacheText(engine: engine)
+                        }
                         Spacer()
                     }
                     HStack(spacing: compact ? 4 : 14) {
@@ -1150,6 +1153,19 @@ private struct Scrubber: View {
         engine.bufferedRanges.isEmpty ? "暂无可快速跳转的缓存" : engine.bufferedRanges.map {
             "缓存 \(TimeFormat.clock($0.lowerBound)) 至 \(TimeFormat.clock($0.upperBound))"
         }.joined(separator: "，")
+    }
+}
+
+/// 长片的十几秒缓存可能完全藏在进度条圆点下面。
+private struct DiscCacheText: View {
+    let engine: NativePlayerEngine
+
+    var body: some View {
+        let seconds = engine.bufferedAheadSeconds
+        Text(seconds > 0 && seconds < 1 ? "已缓存 <1 秒" : "已缓存 \(Int(seconds)) 秒")
+            .font(.system(size: 12, weight: .medium)).monospacedDigit()
+            .foregroundStyle(.white.opacity(0.8))
+            .padding(.leading, 6)
     }
 }
 
