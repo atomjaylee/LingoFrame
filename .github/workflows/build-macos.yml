@@ -136,6 +136,7 @@ jobs:
           test -x "$PIXON_TEST_FFMPEG"
           # 播放器和蓝光菜单测试共用窗口与音视频设备，组内按顺序执行。
           swift test --package-path Packages/PlaybackKit --no-parallel
+          swift test --package-path App --scratch-path Packages/PlaybackKit/.build --no-parallel
 
       - name: Build Release app
         if: matrix.target != 'tests'

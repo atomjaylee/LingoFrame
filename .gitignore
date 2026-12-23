@@ -7,4 +7,5 @@ build/
 .swiftpm/
 Packages/*/.build/
 Packages/*/Package.resolved
+App/Package.resolved
 Vendor/*.xcframework
