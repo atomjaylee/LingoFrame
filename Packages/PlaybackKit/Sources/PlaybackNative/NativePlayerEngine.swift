@@ -322,6 +322,15 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         return min(max(bytes, minimum), maximumPrewarmBytes)
     }
 
+    /// 内核只接管完成的请求。先提交一小段，用户提前点击时取消后续大请求也不会丢掉片头。
+    public nonisolated static func prewarmOpening(url: URL, httpHeaders: [String: String]) async {
+        if !DiscRangeReader.handles(url) {
+            let head = await AetherEngine.prewarm(url: url, httpHeaders: httpHeaders, byteBudget: 512 * 1024)
+            guard !Task.isCancelled, head.isWarm, let size = head.contentLength, size > head.retainedBytes else { return }
+        }
+        await prewarm(url: url, httpHeaders: httpHeaders)
+    }
+
     @discardableResult
     public nonisolated static func prewarm(url: URL, httpHeaders: [String: String] = [:], bitrate: Int? = nil) async -> Bool {
         if DiscRangeReader.handles(url) { return await DiscRangeReader.prewarm(url: url, headers: httpHeaders) }

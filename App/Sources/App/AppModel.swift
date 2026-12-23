@@ -191,7 +191,8 @@ final class AppModel {
     }
 
     /// 详情页后台预热：并行读取条目和播放信息，并预取片源开头字节。
-    func preparePlayback(serverID: String, itemID: String) async {
+    func preparePlayback(serverID: String, itemID: String, metadataOnly: Bool = false) async {
+        if metadataOnly, preparedPlayback?.serverID == serverID, preparedPlayback?.item.id == itemID { return }
         guard activeSession == nil, let client = server(serverID)?.client.forPreloading() else { return }
         prewarmTask?.cancel()
         preparedPlayback = nil
@@ -207,14 +208,15 @@ final class AppModel {
             let start = item.resumePositionSeconds
             preparedPlayback = PreparedPlayback(serverID: serverID, item: item, stream: stream,
                                                 startAt: start, isPrewarmed: false)
+            guard !metadataOnly else { return }
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, generation == self.preparationGeneration, self.activeSession == nil else { return }
                 await PlaybackSession.prefetchSubtitles(client: client, itemID: item.id, source: stream.mediaSource)
             }
-            // 详情页常常刚打开就点播放。先拿默认的 8 MB，避免几十 MB 没下完就被取消、从头重读。
+            // 普通视频分两次预热，点播放时已经完成的小段也能被接管。
             prewarmTask = Task.detached(priority: .userInitiated) {
-                _ = await NativePlayerEngine.prewarm(url: stream.url, httpHeaders: client.playbackHTTPHeaders)
+                await NativePlayerEngine.prewarmOpening(url: stream.url, httpHeaders: client.playbackHTTPHeaders)
             }
         } catch is CancellationError {
             return
@@ -234,7 +236,7 @@ final class AppModel {
             return nil
         }
         preparedPlayback.isPrewarmed = NativePlayerEngine.isPrewarmed(url: preparedPlayback.stream.url)
-        if !preparedPlayback.isPrewarmed { prewarmTask?.cancel() }
+        if !preparedPlayback.stream.isDisc { prewarmTask?.cancel() }
         prewarmTask = nil
         self.preparedPlayback = nil
         return preparedPlayback
