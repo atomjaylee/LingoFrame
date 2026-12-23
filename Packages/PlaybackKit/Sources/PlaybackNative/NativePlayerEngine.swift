@@ -121,6 +121,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     public var absoluteTime: Double { currentTime }
 
+    /// 切到花絮或菜单时，画面可能还停在跳转前。记住用户刚刚选中的正片位置。
+    public var resumePosition: Double { pendingSkipTarget ?? seekTarget ?? currentTime }
+
     /// 当前播放的是影片本身。导演剪辑版等接近正片长度的标题也算，花絮不算。
     public var isPlayingFeature: Bool { selectedDiscTitleID.map(isFeature) ?? true }
 
@@ -171,7 +174,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var assTimer: AnyCancellable?
     @ObservationIgnored private var subtitleClockSampleTime = CACurrentMediaTime()
     @ObservationIgnored private var segmentGeneration: UInt64 = 0
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var seekGeneration: UInt64 = 0
+    @ObservationIgnored private var pendingSkipTarget: Double?
+    @ObservationIgnored private var seekTarget: Double?
     @ObservationIgnored private var remotePlayback = false
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var startupStartedAt: ContinuousClock.Instant?
@@ -200,6 +206,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     private func load(_ source: PlaybackSource, preferDirectVideo: Bool) async throws {
+        try Task.checkCancellation()
+        invalidatePlaybackTasks()
+        let generation = loadGeneration
         if startupStartedAt == nil { beginStartupMeasurement(context: "直接加载") }
         // 保留会话在起播前设置的识别开关，只清理上一段字幕的识别结果。
         resetBitmapSubtitleRecognition(disable: false)
@@ -209,17 +218,17 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         lastError = nil
         subtitlesDisabled = false
         resetASSRenderer()
-        startTask?.cancel()
         remotePlayback = !source.url.isFileURL
         state = .loading
+        let url = source.url
+        let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
         let discReader = await Self.discReader(for: source)
-        guard !Task.isCancelled else {
+        // 预热或扫描目录时可能已经关窗或换片，旧任务不能再启动共用的播放器。
+        guard generation == loadGeneration, !Task.isCancelled else {
             discReader?.close()
             throw CancellationError()
         }
         keepDiscSource(discReader?.source)
-        let url = source.url
-        let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
         // 引擎会让外部片长盖过光盘目录里的片长，切换标题后也一直沿用，所以原盘不传。
         let isDisc = folder != nil || DiscRangeReader.handles(url)
         let direct = preferDirectVideo && remotePlayback && !isDisc
@@ -250,18 +259,20 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                     try await backend.load(url: url, startPosition: source.startAt, options: options)
                 } catch AetherEngineError.dolbyVisionUnplayableOnSoftwarePath where direct {
                     // 服务器可能把杜比视界误标为 SDR，以片内信息为准。
-                    try Task.checkCancellation()
+                    guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
                     options.preferredDecodePath = .automatic
                     options.softwarePathHardwareDecode = false
                     try await backend.load(url: url, startPosition: source.startAt, options: options)
                 }
             }
+            guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
             configureASSRenderer(force: true)
             startLearningSubtitleChannel()
             if source.autoplay { startWhenBuffered() }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
             lastError = error.localizedDescription
             state = .failed(error.localizedDescription)
             startupStage = "加载失败"
@@ -377,11 +388,20 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         return 0
     }
 
-    public func stop() {
+    private func invalidatePlaybackTasks() {
+        loadGeneration &+= 1
+        seekGeneration &+= 1
+        pendingSkipTarget = nil
+        seekTarget = nil
         startTask?.cancel()
         cancelSegment()
+    }
+
+    public func stop() {
+        invalidatePlaybackTasks()
         resetBitmapSubtitleRecognition(disable: true)
         backend.stop()
+        state = .idle
         keepDiscSource(nil)
         resetASSRenderer()
     }
@@ -391,11 +411,14 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func selectDiscTitle(_ id: Int) async -> Bool {
         guard let expected = discTitles.first(where: { $0.id == id })?.duration else { return false }
         if selectedDiscTitleID == id { return true }
+        invalidatePlaybackTasks()
+        let generation = loadGeneration
         resetBitmapSubtitleRecognition(disable: false)
         resetASSRenderer()
         backend.selectTitle(id: id)
         for _ in 0..<600 {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+            guard generation == loadGeneration else { return false }
             if case .failed = state { return false }
             if state == .idle { return false }
             // 标题编号先于时长更新，两者都到位后跳转才不会被旧时长截断。
@@ -409,7 +432,12 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         return false
     }
 
-    public func selectDiscChapter(_ id: Int) { backend.selectChapter(id: id) }
+    public func selectDiscChapter(_ id: Int) {
+        seekGeneration &+= 1
+        pendingSkipTarget = nil
+        seekTarget = nil
+        backend.selectChapter(id: id)
+    }
 
     public func togglePlay() {
         state == .playing ? pause() : play()
@@ -428,10 +456,14 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func seek(to seconds: Double, exact: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        pendingSkipTarget = nil
         startTask?.cancel()
         seekGeneration &+= 1
         let generation = seekGeneration
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        seekTarget = target
+        defer { if generation == seekGeneration && !isSeeking { seekTarget = nil } }
 
         // 蓝光和普通视频直接复用缓存，避免先解码预览图再跳到片段开头。DVD 保持原有行为。
         let dvd = backend.selectedDiscTitle?.titleSet != nil
@@ -455,8 +487,16 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func skip(by seconds: Double) {
-        // 固定步长跳转不能吸附到前一个关键帧，否则连续快进会越跳越偏。
-        Task { await seek(to: currentTime + seconds, exact: true) }
+        // 连按时累加还未执行的步长。用户随后直接拖动进度条时，以拖动位置为准。
+        let target = max(0, resumePosition + seconds)
+        let scheduled = pendingSkipTarget != nil
+        pendingSkipTarget = duration > 0 ? min(target, duration) : target
+        guard !scheduled else { return }
+        let generation = seekGeneration
+        Task { [weak self] in
+            guard let self, generation == seekGeneration, let target = pendingSkipTarget else { return }
+            await seek(to: target, exact: true)
+        }
     }
 
     public func selectAudio(_ id: Int) {
@@ -678,7 +718,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             guard generation == segmentGeneration else { throw CancellationError() }
             pause()
         } onCancel: {
-            Task { @MainActor [weak self] in self?.pause() }
+            Task { @MainActor [weak self] in
+                guard let self, generation == segmentGeneration else { return }
+                self.pause()
+            }
         }
     }
 
@@ -770,7 +813,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }.store(in: &cancellables)
 
         backend.$duration.sink { [weak self] in self?.duration = $0 }.store(in: &cancellables)
-        backend.$isSeeking.removeDuplicates().sink { [weak self] in self?.isSeeking = $0; self?.updateASSTimer() }.store(in: &cancellables)
+        backend.$isSeeking.removeDuplicates().sink { [weak self] seeking in
+            self?.isSeeking = seeking
+            if !seeking { self?.seekTarget = nil }
+            self?.updateASSTimer()
+        }.store(in: &cancellables)
         backend.$isBuffering.removeDuplicates().sink { [weak self] in self?.isBuffering = $0; self?.updateASSTimer() }.store(in: &cancellables)
         backend.$playbackPhase.map { $0 == .loading }.removeDuplicates()
             .sink { [weak self] in self?.isPrerolling = $0 }.store(in: &cancellables)

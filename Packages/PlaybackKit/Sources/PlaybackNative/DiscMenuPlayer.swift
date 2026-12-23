@@ -46,7 +46,7 @@ public final class DiscMenuPlayer {
         self.primary = primary
         self.atStartup = atStartup
         self.wasPlaying = atStartup || primary.state == .playing
-        self.returnPosition = primary.currentTime
+        self.returnPosition = primary.resumePosition
         self.finished = finished
     }
 
@@ -83,7 +83,7 @@ public final class DiscMenuPlayer {
         changedAudio = nil
         changedSubtitle = nil
         wasPlaying = primary.state == .playing
-        returnPosition = primary.currentTime
+        returnPosition = primary.resumePosition
         if wasPlaying { primary.pause() }
         menuSource?.setMenuActive(true)
         loading = !hadMenu && video == nil

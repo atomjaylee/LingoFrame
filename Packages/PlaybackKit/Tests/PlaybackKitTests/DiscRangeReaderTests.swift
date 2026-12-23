@@ -372,6 +372,35 @@ struct DiscRangeReaderTests {
         #expect(throws: DiscRangeError.self) { _ = try makeReader() }
     }
 
+    @Test @MainActor func stopWhileOpeningDiscDoesNotResumeObsoleteLoad() async throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        let player = try NativePlayerEngine()
+        defer { player.stop() }
+        let gate = AsyncStream<Void>.makeStream()
+        let opening = Task<RemoteDiscSource?, Never> {
+            for await _ in gate.stream {}
+            reader.source.retain()
+            return reader.source
+        }
+        let store = DiscPrewarmStore.shared
+        store.store(opening, for: originURL)
+        store.markReady(opening)
+        let loading = Task { try await player.load(url: originURL) }
+        for _ in 0..<100 where store.isReady(originURL) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!store.isReady(originURL))
+        player.stop()
+        gate.continuation.finish()
+        await #expect(throws: CancellationError.self) { try await loading.value }
+        #expect(player.state == .idle)
+        let retained = player.shareDiscSource()
+        retained?.release()
+        #expect(retained == nil)
+    }
+
     @Test func prewarmStoreHandsSourceOverOnce() async throws {
         StubProtocol.reset()
         let config = RemoteDiscSource.defaultConfiguration()

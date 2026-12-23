@@ -375,7 +375,7 @@ final class PlaybackSession {
     func handleEnded() {
         if !engine.isPlayingFeature, let featurePosition {
             // 花絮播完回到影片原来的位置，不算看完影片。
-            Task { await openDiscTitle(featurePosition.title, at: featurePosition.seconds) }
+            selectDiscTitle(featurePosition.title)
             return
         }
         if let discTitleKey { UserDefaults.standard.removeObject(forKey: discTitleKey) }
@@ -914,21 +914,25 @@ final class PlaybackSession {
 
     func selectDiscTitle(_ id: Int) {
         guard id != engine.selectedDiscTitleID else { return }
+        jumpGeneration &+= 1
+        let generation = jumpGeneration
         let resume = featurePosition?.title == id ? featurePosition?.seconds : nil
-        Task { await openDiscTitle(id, at: resume) }
+        Task { await openDiscTitle(id, at: resume, generation: generation) }
     }
 
-    private func openDiscTitle(_ id: Int, at position: Double?) async {
+    private func openDiscTitle(_ id: Int, at position: Double?, generation: UInt64) async {
+        guard generation == jumpGeneration else { return }
         if engine.isPlayingFeature, let current = engine.selectedDiscTitleID {
-            featurePosition = (current, engine.absoluteTime, engine.duration)
+            let duration = engine.discTitles.first { $0.id == current }?.duration ?? engine.duration
+            featurePosition = (current, engine.resumePosition, duration)
         }
-        let generation = loadGeneration
         guard await engine.selectDiscTitle(id) else {
-            if generation == loadGeneration { flash("无法打开所选标题") }
+            if generation == jumpGeneration { flash("无法打开所选标题") }
             return
         }
-        guard generation == loadGeneration else { return }
+        guard generation == jumpGeneration else { return }
         if let position, position > 0 { await engine.seek(to: position, exact: true) }
+        guard generation == jumpGeneration else { return }
         engine.play()
         rememberDiscTitle()
     }

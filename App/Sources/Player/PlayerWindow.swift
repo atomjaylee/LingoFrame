@@ -1145,7 +1145,10 @@ private struct Scrubber: View {
                 })
         }
         .frame(height: 18)
-        .onDisappear { seekTask?.cancel() }
+        .onDisappear {
+            seekTask?.cancel()
+            isScrubbing = false
+        }
         .disabled(engine.duration <= 0)
         .accessibilityElement()
         .accessibilityLabel("播放进度")

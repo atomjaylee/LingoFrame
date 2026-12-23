@@ -263,6 +263,24 @@ struct NativePlayerEngineTests {
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func rapidSkipsAccumulateAndExplicitSeekWins() async throws {
+        let video = try makeTestMKV(duration: 16)
+        defer { try? FileManager.default.removeItem(at: video) }
+        let engine = try NativePlayerEngine()
+        defer { engine.stop() }
+        try await engine.load(url: video, autoplay: false)
+        await engine.seek(to: 2, exact: true)
+        engine.skip(by: 3)
+        engine.skip(by: 3)
+        engine.skip(by: -1)
+        try await waitUntil(timeout: 4) { !engine.isSeeking && abs(engine.currentTime - 7) < 0.1 }
+        engine.skip(by: 3)
+        await engine.seek(to: 4, exact: true)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(abs(engine.currentTime - 4) < 0.1 && engine.state == .paused)
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
     func discMenuAppliesOnlyChangedTracksAndRespectsSubtitlesOff() async throws {
         let video = try makeTestMKV(duration: 8)
         let text = video.appendingPathExtension("srt")

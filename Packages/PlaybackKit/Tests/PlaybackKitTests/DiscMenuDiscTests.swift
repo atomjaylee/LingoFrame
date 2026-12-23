@@ -263,9 +263,12 @@ struct DiscMenuDiscTests {
         defer { player.stop() }
         player.isMuted = true
         try await player.load(url: discs.appendingPathComponent("menu.iso"))
+        await player.seek(to: 35, exact: true)
+        #expect(abs(player.resumePosition - 35) < 0.5)
         #expect(player.discChapters.count == 1)
         #expect(await player.selectDiscTitle(2))
         #expect(abs(player.duration - 25) < 0.5)
+        #expect(player.resumePosition < 1)
         #expect(!player.isPlayingFeature)
         #expect(await player.selectDiscTitle(0))
         #expect(player.isPlayingFeature)
