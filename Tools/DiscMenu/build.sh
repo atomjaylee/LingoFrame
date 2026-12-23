@@ -1,5 +1,5 @@
 #!/bin/bash
-# 编译两个架构的菜单进程及动态库。依赖 Xcode、Meson、Ninja 和 Ant，JDK 17 会自动下载。
+# 编译两个架构的菜单进程及动态库。依赖 Xcode、Meson 和 Ninja，JDK 17 与 Ant 会自动下载。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root="$PWD"
@@ -49,7 +49,18 @@ fetch_jdk() {
 fetch_jdk x86_64 x64 63a1469b52a8063a9f70e539f815093f3a33ef71e6f901b5f43545dbe4e72858
 fetch_jdk arm64 aarch64 2a88ccb044a8fb00957be93245da6357c11b55717511509d147cbcc5d93b2109
 export JAVA_HOME="$dir/jdk-$jdk-$host/Contents/Home"
-export PATH="$JAVA_HOME/bin:$PATH"
+# 固定 Java 菜单的打包工具，避免开发机和 CI 的 ant 版本不同。
+ant=apache-ant-1.10.18
+ant_archive="$ant-bin.tar.xz"
+if [[ ! -f "$ant_archive" ]]; then
+    curl --fail --location --proto '=https' --retry 2 "https://dlcdn.apache.org/ant/binaries/$ant_archive" -o "$ant_archive.tmp" ||
+        curl --fail --location --proto '=https' --retry 2 "https://archive.apache.org/dist/ant/binaries/$ant_archive" -o "$ant_archive.tmp"
+    mv "$ant_archive.tmp" "$ant_archive"
+fi
+echo "e03e4f4047b51ea0164dfdfa7827dce267b6e033bac1387241731ca037bda7b9  $ant_archive" | shasum -a 256 -c -
+if [[ ! -d "$ant" ]]; then tar xf "$ant_archive"; fi
+export ANT_HOME="$dir/$ant"
+export PATH="$JAVA_HOME/bin:$ANT_HOME/bin:$PATH"
 for arch in arm64 x86_64; do
     cross=()
     jar=enabled
@@ -70,11 +81,12 @@ EOF
         cross=("--cross-file=$arch.ini")
         jar=disabled
     fi
-    if [[ ! -f "$arch/build.ninja" ]]; then
-        meson setup "$arch" "$src" ${cross[@]+"${cross[@]}"} "-Dbdj_jar=$jar" --wrap-mode=nodownload --buildtype=release \
+    if [[ ! -f "$arch/build.ninja" || "$(cat "$arch/.ant-version" 2>/dev/null)" != "$ant" ]]; then
+        meson setup --reconfigure --clearcache "$arch" "$src" ${cross[@]+"${cross[@]}"} "-Dbdj_jar=$jar" --wrap-mode=nodownload --buildtype=release \
             -Ddefault_library=shared -Dfontconfig=disabled -Dfreetype=disabled -Dlibxml2=disabled -Denable_tools=false
     fi
     meson compile -C "$arch"
+    echo "$ant" > "$arch/.ant-version"
     if [[ ! -f "dvd-$arch/build.ninja" ]]; then
         meson setup "dvd-$arch" libdvdnav-7.0.0 ${cross[@]+"${cross[@]}"} --buildtype=release \
             --wrap-mode=forcefallback -Ddefault_library=static -Dlibdvdread:libdvdcss=disabled
@@ -110,8 +122,8 @@ Their license terms are in jre-*/legal. Source: https://github.com/adoptium/jdk1
 See COPYING, COPYING.udfread and COPYING.dvdnav for license terms.
 The accompanying source archive contains the helper, build script, BD-J event patch and original library archives.
 To rebuild offline, extract the archive, move the three .tar.xz files into build/DiscMenu/
-and run Tools/DiscMenu/build.sh with Xcode, Meson, Ninja and Ant installed.
-The JDK archives are downloaded unless they are already in build/DiscMenu/.
+and run Tools/DiscMenu/build.sh with Xcode, Meson and Ninja installed.
+The JDK archives and $ant_archive are downloaded unless they are already in build/DiscMenu/.
 EOF
 # 菜单进程单独分发，随附构建脚本、完整源码和上游许可证。
 cp libdvdnav-7.0.0/COPYING "$out/Resources/DiscMenu/COPYING.dvdnav"

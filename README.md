@@ -12,19 +12,24 @@ Pixon 支持播放 Emby 和本地视频，用于看剧学英语。需要 macOS 1
 
 ## 开发与测试
 
-安装 Xcode 26 后，在仓库根目录运行以下命令。菜单脚本会下载 JDK 17，修改菜单进程后需重跑该脚本。
+安装 Xcode 26 后，在仓库根目录运行以下命令。菜单脚本会下载 JDK 17 和 Ant 1.10.18，修改菜单进程后需重跑该脚本。
 
 ```bash
-brew install xcodegen meson ninja ant ffmpeg cmake nasm pkgconf
+brew install nasm pkgconf
+python3 -m venv build/tools
+source build/tools/bin/activate
+python3 -m pip install --only-binary=:all: meson==1.13.1 ninja==1.13.2 cmake==4.2.3 imageio-ffmpeg==0.8.2
+ln -sf "$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$VIRTUAL_ENV/bin/ffmpeg"
 Tools/Subtitles/build.sh
 Tools/DiscMenu/build.sh
-xcodegen generate
+Tools/generate-project.sh
 open ELEnglish.xcodeproj
 ```
 
-在 Xcode 中选择 ELEnglish，按 ⌘R 运行，⌘U 运行模块测试。播放会话测试单独运行。菜单测试缺少测试盘时会跳过。
+在 Xcode 中选择 ELEnglish，按 ⌘R 运行，⌘U 运行模块测试。工程脚本自动校验并使用 XcodeGen 2.49.1。播放会话测试单独运行。菜单测试缺少测试盘时会跳过。
 
 ```bash
+source build/tools/bin/activate
 export PIXON_TEST_FFMPEG="$(command -v ffmpeg)"
 python3 Tools/DiscMenu/test/make_discs.py
 swift test --package-path Packages/PlaybackKit --no-parallel

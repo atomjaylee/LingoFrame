@@ -72,7 +72,7 @@ cpp = ['clang++', '-arch', '$arch']
 ar = 'ar'
 strip = 'strip'
 pkg-config = 'pkg-config'
-nasm = 'nasm'
+nasm = ['nasm', '--pragma', 'macho build_version macos,15,0']
 [host_machine]
 system = 'darwin'
 cpu_family = '${arch/arm64/aarch64}'
