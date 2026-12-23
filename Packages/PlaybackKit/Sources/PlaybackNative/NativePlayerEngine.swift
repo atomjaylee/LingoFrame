@@ -58,6 +58,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         var startTime: Double
         var endTime: Double
         var text: String?
+        var assEvent: String?
         var image: NativeSubtitleImage?
     }
 
@@ -867,7 +868,18 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             for (isLearning, cues) in [(false, primary), (true, secondary)] {
                 let id = isLearning ? activeLearningSubtitleID : selectedSubtitleID
                 let isASS = backend.subtitleTracks.contains { $0.id == id && ["ass", "ssa"].contains($0.codec.lowercased()) }
-                let mapped = cues.map { cue in
+                let previous = isLearning ? learningNativeCues : nativeCues
+                let mapped = cues.enumerated().map { index, cue in
+                    // 新字幕通常追加在末尾。按原文和时间核对，跳转、乱序插入或换轨后仍能识别变化。
+                    let event = isASS ? cue.text : nil
+                    if let event, previous.indices.contains(index) {
+                        let old = previous[index]
+                        if old.id == cue.id, old.startTime == cue.startTime, old.endTime == cue.endTime,
+                           old.assEvent == event { return old }
+                    }
+                    if !isLearning, let event {
+                        assRenderer?.add(event: event, start: cue.startTime, end: cue.endTime)
+                    }
                     let image: NativeSubtitleImage? = if case .image(let value) = cue.body {
                         NativeSubtitleImage(id: cue.id, cgImage: value.cgImage,
                                             position: value.position, canvasSize: value.canvasSize)
@@ -876,18 +888,13 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                     }
                     let text = isASS ? cue.text.map(SubtitleParser.plainASSDialogue) : cue.text
                     return NativeCue(id: cue.id, startTime: cue.startTime, endTime: cue.endTime,
-                                     text: text, image: image)
+                                     text: text, assEvent: event, image: image)
                 }
                 if isLearning { learningNativeCues = mapped }
                 else { nativeCues = mapped }
             }
             updateSubtitle(at: subtitleTime)
-            if let assRenderer {
-                for cue in primary {
-                    if let text = cue.text { assRenderer.add(event: text, start: cue.startTime, end: cue.endTime) }
-                }
-                renderASS(at: subtitleTime)
-            }
+            if assRenderer != nil { renderASS(at: subtitleTime) }
             mergeDecodedTextSubtitleCues()
             scheduleBitmapSubtitleRecognition()
             advanceLearningSubtitleChannel()
