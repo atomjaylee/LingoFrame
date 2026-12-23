@@ -1,18 +1,17 @@
 import AetherEngine
 import Foundation
-import Synchronization
 
 enum DiscRangeError: Error {
     case unavailable
 }
 
-/// 原盘的读取方式和视频解码方式分开选。线路慢时保留直接定位，4K 不必交给 CPU 逐帧解码。
+/// 原盘的读取方式和视频解码方式分开选。线路慢时保留直接定位，高清视频不必交给 CPU 逐帧解码。
 enum DiscVideoRoute: Sendable {
     case native, accelerated, software
 
-    init(fastNative: Bool, width: Int32, height: Int32) {
+    init(fastNative: Bool, width: Int32, height: Int32, codec: String? = nil) {
         if fastNative { self = .native }
-        else if width >= 3840 || height >= 2160 { self = .accelerated }
+        else if width >= 3840 || height >= 2160 || (height >= 720 && (codec == "h264" || codec == "hevc")) { self = .accelerated }
         else { self = .software }
     }
 }
@@ -24,10 +23,10 @@ enum DiscVideoRoute: Sendable {
 /// 块缓存由主读取器和字幕等独立读取器共用。
 final class RemoteDiscSource: @unchecked Sendable {
     static let blockSize = 256 * 1024
-    private static let maxAttempts = 3
+    private static let retryBudget = Duration.seconds(30)
 
     struct Response {
-        var status: Int
+        var attempts = 1
         var contentRange: String?
         var body: Data
         var finalURL: URL?
@@ -54,6 +53,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var readerCount = 1
     private var statistics = Stats()
     private var route: DiscVideoRoute?
+    private let openingSpeed: Double
     private var isSD = false
     private var scrubIndex: DiscScrubIndex?
 
@@ -65,17 +65,19 @@ final class RemoteDiscSource: @unchecked Sendable {
         self.headers = headers
         // 首次请求同时拿到第 16 扇区的光盘标识和第 256 扇区的 UDF 锚点。
         let headSize = 3 * Self.blockSize
-        guard let response = Self.send(session: session, url: url, headers: headers, offset: 0, length: headSize, onTask: { _ in }),
-              response.status == 206,
+        let began = ContinuousClock.now
+        guard let response = Self.send(session: session, url: url, origin: url, headers: headers, offset: 0,
+                                       length: headSize, isCancelled: { Task.isCancelled }, onTask: { _ in }),
               let total = Self.totalSize(fromContentRange: response.contentRange),
               total > 0,
               let finalURL = response.finalURL else {
             session.invalidateAndCancel()
             throw DiscRangeError.unavailable
         }
+        openingSpeed = Double(response.body.count) / max(began.duration(to: .now) / .seconds(1), 0.001)
         totalSize = total
         resolvedURL = finalURL
-        statistics.requests = 1
+        statistics.requests = response.attempts
         statistics.resolves = 1
         statistics.bytes = Int64(response.body.count)
         if Self.startOffset(fromContentRange: response.contentRange) == 0,
@@ -125,7 +127,7 @@ final class RemoteDiscSource: @unchecked Sendable {
         let bluray = info.discTitles.contains { $0.playlist != nil }
         let supported = bluray && info.videoHeight >= 720 && ["h264", "hevc"].contains(info.videoCodecName ?? "")
         let fast = (info.isDolbyVision || supported) && isFastEnough(duration: info.durationSeconds)
-        let selected = DiscVideoRoute(fastNative: fast, width: info.videoWidth, height: info.videoHeight)
+        let selected = DiscVideoRoute(fastNative: fast, width: info.videoWidth, height: info.videoHeight, codec: info.videoCodecName)
         let index = selected == .accelerated ? DiscScrubIndex(reader.clipInfo) : nil
         lock.lock()
         route = selected
@@ -138,35 +140,11 @@ final class RemoteDiscSource: @unchecked Sendable {
     /// 硬件路径要从分段开头下载，AVPlayer 还要另囤几秒。实测线速到码率的两倍才不卡，
     /// 不够时跳转要等十几秒，之后还会断断续续。
     static let requiredHeadroom = 2.0
-    private static let sampleSize = 4 * 1024 * 1024
 
-    /// 按整张盘的平均码率估算需要的线速，再用两个连接实测，和播放时的读法一致。
+    /// 用打开原盘必读的 768 KB 估算单连接速度。连续播放有两条并发预读，无需另外下载测速数据。
     private func isFastEnough(duration: Double) -> Bool {
         guard duration > 0 else { return false }
-        let required = Double(totalSize) / duration * Self.requiredHeadroom
-        let offset = Self.blockStart(of: totalSize / 3)
-        // 播放时提前下载，延迟不影响速度；采样块小，不扣掉延迟会把快线路误判成慢的。
-        let latencyStart = ContinuousClock.now
-        guard fetch(offset: offset, length: Self.blockSize, isCancelled: { false }, onTask: { _ in }) != nil else { return false }
-        let latency = latencyStart.duration(to: .now) / .seconds(1)
-        // 新连接要几轮才能跑满，接近要求时多测两次；差得远就不再耽误起播。
-        for round in 0..<3 {
-            let start = offset + Int64(round * 2 * Self.sampleSize)
-            guard start + Int64(2 * Self.sampleSize) <= totalSize else { return true }
-            let began = ContinuousClock.now
-            let received = Mutex(0)
-            DispatchQueue.concurrentPerform(iterations: 2) { index in
-                let data = fetch(offset: start + Int64(index * Self.sampleSize), length: Self.sampleSize,
-                                 isCancelled: { false }, onTask: { _ in })
-                received.withLock { $0 += data?.count ?? 0 }
-            }
-            let elapsed = began.duration(to: .now) / .seconds(1)
-            // 延迟只测了一次，有抖动，最多扣掉一半。
-            let speed = Double(received.withLock { $0 }) / max(elapsed - latency, elapsed / 2)
-            if speed >= required { return true }
-            if speed < required / 2 { return false }
-        }
-        return false
+        return openingSpeed * 2 >= Double(totalSize) / duration * Self.requiredHeadroom
     }
 
     func retain() {
@@ -232,6 +210,11 @@ final class RemoteDiscSource: @unchecked Sendable {
         return cache.fileSize
     }
 
+    fileprivate func containsBlock(at offset: Int64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cache.contains(offset)
+    }
+
     func cached(at offset: Int64, length: Int = blockSize) -> Data? {
         lock.lock(); defer { lock.unlock() }
         guard let data = cache.read(at: offset, length: length) else { return nil }
@@ -248,50 +231,41 @@ final class RemoteDiscSource: @unchecked Sendable {
         return cache.contains(start)
     }
 
-    /// 读取失败时重新解析原地址，覆盖直链过期和节点故障。
+    /// 服务器可能限制单次响应长度，传输中断也可能只收到前半段。只续取尚未收到的部分。
     func fetch(offset: Int64, length: Int, isCancelled: () -> Bool,
-               onTask: @Sendable @escaping (URLSessionTask) -> Void) -> Data? {
-        // 有的服务器把一次范围请求拆成更短的 206 响应。接着上次的末尾读取，
-        // 凑齐后再写入缓存，避免下一次读到半块时又从块头重复请求。
+               onTask: @Sendable @escaping (URLSessionTask) -> Void,
+               onBlock: (@Sendable (Int64, Data) -> Void)? = nil) -> Data? {
         var data = Data()
-        var failures = 0
         while data.count < length {
-            if isCancelled() { return nil }
             lock.lock()
             let url = resolvedURL
-            statistics.requests += 1
             lock.unlock()
             let next = offset + Int64(data.count)
             let remaining = length - data.count
-            if let response = Self.send(session: session, url: url, headers: headers, offset: next,
-                                        length: remaining, onTask: onTask),
-               response.status == 206,
-               Self.startOffset(fromContentRange: response.contentRange) == next,
-               Self.totalSize(fromContentRange: response.contentRange) == totalSize,
-               !response.body.isEmpty, response.body.count <= remaining {
-                lock.lock(); statistics.bytes += Int64(response.body.count); lock.unlock()
-                if data.isEmpty { data = response.body } else { data.append(response.body) }
-                failures = 0
-                continue
+            guard let response = Self.send(session: session, url: url, origin: originURL, headers: headers,
+                                           offset: next, length: remaining, total: totalSize,
+                                           isCancelled: isCancelled, onTask: onTask, onBlock: onBlock),
+                  !response.body.isEmpty else { return nil }
+            lock.lock()
+            statistics.requests += response.attempts
+            statistics.bytes += Int64(response.body.count)
+            if let final = response.finalURL, resolvedURL == url, final != url {
+                resolvedURL = final
+                statistics.resolves += 1
             }
-            failures += 1
-            if failures >= Self.maxAttempts || isCancelled() { return nil }
-            if failures > 1 { Thread.sleep(forTimeInterval: 0.3) }
-            refreshResolvedURL(onTask: onTask)
+            lock.unlock()
+            if data.isEmpty { data = response.body } else { data.append(response.body) }
         }
         return data
     }
 
-    private func refreshResolvedURL(onTask: @Sendable @escaping (URLSessionTask) -> Void) {
-        guard let response = Self.send(session: session, url: originURL, headers: headers, offset: 0,
-                                       length: 1, onTask: onTask),
-              response.status == 206,
-              let finalURL = response.finalURL else { return }
-        lock.lock()
-        resolvedURL = finalURL
-        statistics.resolves += 1
-        statistics.requests += 1
-        lock.unlock()
+    /// 预读只要收到当前位置的块就能交给播放器，不必等整个窗口。
+    func waitForBlock(at position: Int64, finished: DispatchGroup, cancelled: () -> Bool) {
+        lock.lock(); defer { lock.unlock() }
+        while !cache.contains(Self.blockStart(of: position)), !cancelled(),
+              finished.wait(timeout: .now()) == .timedOut {
+            _ = lock.wait(until: Date().addingTimeInterval(0.05))
+        }
     }
 
     static func blockStart(of offset: Int64) -> Int64 {
@@ -310,29 +284,106 @@ final class RemoteDiscSource: @unchecked Sendable {
         return Int64(value[value.index(after: space)..<dash])
     }
 
-    private final class ResponseBox: @unchecked Sendable {
-        var response: Response?
-    }
-
-    private static func send(session: URLSession, url: URL, headers: [String: String], offset: Int64, length: Int,
-                             onTask: (URLSessionTask) -> Void) -> Response? {
-        var request = URLRequest(url: url)
-        request.setValue("bytes=\(offset)-\(offset + Int64(length) - 1)", forHTTPHeaderField: "Range")
-        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        let box = ResponseBox()
+    /// URLSession 在同一条委托队列上按序调用，读取线程等完成信号后再接管数据。
+    private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
-        let task = session.dataTask(with: request) { data, response, _ in
-            if let http = response as? HTTPURLResponse {
-                box.response = Response(status: http.statusCode,
-                                        contentRange: http.value(forHTTPHeaderField: "Content-Range"),
-                                        body: data ?? Data(), finalURL: http.url)
+        let offset: Int64
+        let length: Int
+        let total: Int64?
+        let onBlock: (@Sendable (Int64, Data) -> Void)?
+        var status: Int?
+        var response: Response?
+        var delivered = 0
+
+        init(offset: Int64, length: Int, total: Int64?, onBlock: (@Sendable (Int64, Data) -> Void)?) {
+            self.offset = offset
+            self.length = length
+            self.total = total
+            self.onBlock = onBlock
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            let http = response as? HTTPURLResponse
+            status = http?.statusCode
+            let range = http?.value(forHTTPHeaderField: "Content-Range")
+            guard status == 206, startOffset(fromContentRange: range) == offset,
+                  let size = totalSize(fromContentRange: range), total == nil || size == total else {
+                completionHandler(.cancel)
+                return
             }
+            self.response = Response(contentRange: range, body: Data(), finalURL: http?.url)
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard let count = response?.body.count, count + data.count <= length else {
+                response = nil
+                dataTask.cancel()
+                return
+            }
+            response?.body.append(data)
+            guard let onBlock, offset == blockStart(of: offset), let body = response?.body else { return }
+            while delivered + blockSize <= body.count {
+                onBlock(offset + Int64(delivered), body.subdata(in: delivered..<(delivered + blockSize)))
+                delivered += blockSize
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if error != nil && response?.body.isEmpty == true { status = nil; response = nil }
             done.signal()
         }
-        onTask(task)
-        task.resume()
-        done.wait()
-        return box.response
+    }
+
+    private static func send(session: URLSession, url: URL, origin: URL, headers: [String: String],
+                             offset: Int64, length: Int, total: Int64? = nil, isCancelled: () -> Bool,
+                             onTask: (URLSessionTask) -> Void,
+                             onBlock: (@Sendable (Int64, Data) -> Void)? = nil) -> Response? {
+        let deadline = ContinuousClock.now + retryBudget
+        var target = url
+        var delay = Duration.milliseconds(200)
+        var attempts = 0
+        while !isCancelled(), ContinuousClock.now < deadline {
+            attempts += 1
+            var request = URLRequest(url: target)
+            request.setValue("bytes=\(offset)-\(offset + Int64(length) - 1)", forHTTPHeaderField: "Range")
+            for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+            let transfer = Transfer(offset: offset, length: length, total: total, onBlock: onBlock)
+            let task = session.dataTask(with: request)
+            task.delegate = transfer
+            onTask(task)
+            task.resume()
+            while transfer.done.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+                if isCancelled() || ContinuousClock.now >= deadline {
+                    task.cancel()
+                    return nil
+                }
+            }
+            guard !isCancelled() else { return nil }
+            if var response = transfer.response {
+                response.attempts = attempts
+                return response
+            }
+            switch transfer.status {
+            case 401, 403, 404:
+                guard target != origin else { return nil }
+                target = origin
+                continue
+            case nil, 408, 429, 500, 502, 503, 504:
+                if transfer.status == nil { target = origin }
+            default:
+                // 包括 416、忽略 Range 的 200 和范围不符的 206。
+                return nil
+            }
+            let next = min(ContinuousClock.now + delay, deadline)
+            while ContinuousClock.now < next {
+                guard !isCancelled() else { return nil }
+                Thread.sleep(forTimeInterval: min(0.05, max(0, ContinuousClock.now.duration(to: next) / .seconds(1))))
+            }
+            delay = min(delay * 2, .seconds(2))
+        }
+        return nil
     }
 }
 
@@ -535,27 +586,29 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
             if let hit = source.cached(at: position, length: requested) { return (hit, 0) }
         }
         if let ahead = aheads.first(where: { $0.start <= position && position < $0.end }) {
-            ahead.finished.wait()
+            source.waitForBlock(at: position, finished: ahead.finished) { currentGeneration() != generation }
+            guard currentGeneration() == generation else { return nil }
             if let hit = source.cached(at: position, length: requested) {
                 fetchAhead()
                 return (hit, 0)
             }
-            if currentGeneration() != generation { return nil }
         }
         // 跳到了别处，之前提前下载的内容用不上了。
         cancelAheads()
         let start = RemoteDiscSource.blockStart(of: position)
-        // 4K 正片换位置后直接读 1 MB，省掉首块到下一块间的一轮等待。
+        // 直接硬解的正片换位置后，读到第一块就启动并发预读。
         let initial = readsAhead && lastFetchEnd >= 0 && source.videoRoute == .accelerated
             ? Self.baseWindow * 4 : Self.baseWindow
         // 探测会在目录、片头和片尾之间来回跳，别为几次连续小读就等整块 4 MB。
         let maxWindow = probing ? Self.baseWindow * 4 : Self.maxWindow
         window = !limitWindow && (position == lastFetchEnd || start == lastFetchEnd)
             ? min(window * 4, maxWindow) : initial
-        let length = Int(min(Int64(window), source.totalSize - start))
+        // 正片只同步取当前位置的一块，随后的大窗口交给并发预读。
+        let demand = prefetches && !menuVideo ? Self.baseWindow : window
+        let length = Int(min(Int64(demand), source.totalSize - start))
         if readsAhead { source.noteVideoRequest() }
         guard let data = source.fetch(offset: start, length: length,
-                                      isCancelled: { [self] in currentGeneration() != generation },
+                                      isCancelled: { [self] in currentGeneration() != generation || (probing && Task.isCancelled) },
                                       onTask: { [self] task in setActiveTask(task) }) else { return nil }
         lastFetchEnd = start + Int64(data.count)
         if source.store(data, at: start) {
@@ -591,8 +644,15 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
             ahead.finished.enter()
             DispatchQueue.global(qos: .userInitiated).async { [source] in
                 if let data = source.fetch(offset: ahead.start, length: Int(ahead.end - ahead.start),
-                                           isCancelled: { ahead.isCancelled }, onTask: { ahead.setTask($0) }) {
-                    source.store(data, at: ahead.start)
+                                           isCancelled: { ahead.isCancelled }, onTask: { ahead.setTask($0) },
+                                           onBlock: { start, block in source.store(block, at: start) }) {
+                    // 末块可能不足 256 KB，短响应拼接处也可能没有完整回调。
+                    for offset in stride(from: 0, to: data.count, by: Self.baseWindow) {
+                        let start = ahead.start + Int64(offset)
+                        if !source.containsBlock(at: start) {
+                            source.store(data.subdata(in: offset..<min(data.count, offset + Self.baseWindow)), at: start)
+                        }
+                    }
                 }
                 ahead.finished.leave()
                 source.release()

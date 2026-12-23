@@ -135,6 +135,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     /// 正片正在使用的远程原盘，打开菜单时共用。
     @ObservationIgnored private var discSource: RemoteDiscSource?
+    @ObservationIgnored private var discOpening: Task<RemoteDiscSource?, Never>?
 
     func shareDiscSource() -> RemoteDiscSource? {
         discSource?.retain()
@@ -222,7 +223,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         state = .loading
         let url = source.url
         let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
-        let discReader = await Self.discReader(for: source)
+        let discReader = await discReader(for: source)
         // 预热或扫描目录时可能已经关窗或换片，旧任务不能再启动共用的播放器。
         guard generation == loadGeneration, !Task.isCancelled else {
             discReader?.close()
@@ -282,15 +283,18 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     /// 远程 ISO 走自己的读取器，只解析一次跳转。打不开时返回 nil，由引擎按普通地址处理。
-    private nonisolated static func discReader(for source: PlaybackSource) async -> DiscRangeReader? {
-        guard !source.url.isFileURL, DiscRangeReader.handles(source.url) else { return nil }
+    private func discReader(for source: PlaybackSource) async -> DiscRangeReader? {
         let url = source.url
-        let headers = source.httpHeaders
-        if let opening = DiscPrewarmStore.shared.take(url), let disc = await opening.value {
-            return DiscRangeReader(source: disc, readsAhead: true)
+        guard !url.isFileURL, DiscRangeReader.handles(url), !Task.isCancelled else { return nil }
+        let opening = DiscPrewarmStore.shared.take(url) ?? DiscRangeReader.open(url: url, headers: source.httpHeaders)
+        discOpening = opening
+        let disc = await withTaskCancellationHandler {
+            await opening.value
+        } onCancel: {
+            opening.cancel()
         }
-        guard let disc = await DiscRangeReader.open(url: url, headers: headers).value else { return nil }
-        return DiscRangeReader(source: disc, readsAhead: true)
+        if discOpening == opening { discOpening = nil }
+        return disc.map { DiscRangeReader(source: $0, readsAhead: true) }
     }
 
     public func load(url: URL, id: String? = nil, startAt: Double? = nil, autoplay: Bool = true,
@@ -389,6 +393,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     private func invalidatePlaybackTasks() {
+        discOpening?.cancel()
+        discOpening = nil
         loadGeneration &+= 1
         seekGeneration &+= 1
         pendingSkipTarget = nil

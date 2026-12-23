@@ -38,6 +38,9 @@ import Testing
     #expect(DiscVideoRoute(fastNative: false, width: 3840, height: 2160) == .accelerated)
     #expect(DiscVideoRoute(fastNative: true, width: 3840, height: 2160) == .native)
     #expect(DiscVideoRoute(fastNative: false, width: 1920, height: 1080) == .software)
+    #expect(DiscVideoRoute(fastNative: false, width: 1920, height: 1080, codec: "h264") == .accelerated)
+    #expect(DiscVideoRoute(fastNative: false, width: 1280, height: 720, codec: "hevc") == .accelerated)
+    #expect(DiscVideoRoute(fastNative: false, width: 1920, height: 1080, codec: "vc1") == .software)
     #expect(DiscVideoRoute(fastNative: true, width: 1920, height: 1080) == .native)
     #expect(DiscVideoRoute(fastNative: false, width: 720, height: 480) == .software)
 }
@@ -53,6 +56,9 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var originRequests = 0
     nonisolated(unsafe) static var edgeRequests = 0
     nonisolated(unsafe) static var edgeFailuresLeft = 0
+    nonisolated(unsafe) static var interruptAfter: (Int, DispatchSemaphore)?
+    nonisolated(unsafe) static var offsets: [Int] = []
+    nonisolated(unsafe) static var failureStatus = 403
     nonisolated(unsafe) static var ignoresRange = false
     nonisolated(unsafe) static var responseLimit = totalBytes
     private static let lock = NSLock()
@@ -62,6 +68,9 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         originRequests = 0
         edgeRequests = 0
         edgeFailuresLeft = 0
+        interruptAfter = nil
+        offsets = []
+        failureStatus = 403
         ignoresRange = false
         responseLimit = totalBytes
     }
@@ -92,13 +101,30 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         if shouldFail { Self.edgeFailuresLeft -= 1 }
         let ignoresRange = Self.ignoresRange
         Self.lock.unlock()
-        if shouldFail { return respond(url, 403, [:], Data()) }
+        if shouldFail { return respond(url, Self.failureStatus, [:], Data()) }
         if ignoresRange { return respond(url, 200, [:], Data(repeating: 0, count: 16)) }
         let header = request.value(forHTTPHeaderField: "Range")!
         let bounds = header.dropFirst("bytes=".count).split(separator: "-").map { Int($0)! }
+        Self.lock.lock()
+        Self.offsets.append(bounds[0])
+        let cut = Self.interruptAfter
+        Self.interruptAfter = nil
+        Self.lock.unlock()
         let end = min(bounds[1], totalBytes - 1, bounds[0] + Self.responseLimit - 1)
         let body = Data((bounds[0]...end).map(byte(at:)))
-        respond(url, 206, ["Content-Range": "bytes \(bounds[0])-\(end)/\(totalBytes)"], body)
+        let headers = ["Content-Range": "bytes \(bounds[0])-\(end)/\(totalBytes)"]
+        if let (cut, received) = cut {
+            let response = HTTPURLResponse(url: url, statusCode: 206, httpVersion: nil, headerFields: headers)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body.prefix(cut))
+            // 同一轮内立即报错会让 URLSession 丢弃还没交给读取器的数据。等首块实际到达后再断开。
+            DispatchQueue.global().async { [self] in
+                _ = received.wait(timeout: .now() + 2)
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            }
+        } else {
+            respond(url, 206, headers, body)
+        }
     }
 
     private func respond(_ url: URL, _ status: Int, _ headers: [String: String], _ body: Data) {
@@ -317,6 +343,60 @@ struct DiscRangeReaderTests {
         let result = read(reader, at: Int64(start), count: 160_000)
         #expect(result.count == 160_000)
         #expect(result.elementsEqual((start..<(start + 160_000)).lazy.map(byte(at:))))
+    }
+
+    @Test func interruptedWindowKeepsCompleteBlocksAndResumesAtExactByte() throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        let block = RemoteDiscSource.blockSize
+        let source = reader.source
+        let start = 4 * block
+        let received = DispatchSemaphore(value: 0)
+        StubProtocol.interruptAfter = (block + 13, received)
+        let bytes = source.fetch(offset: Int64(start), length: 2 * block, isCancelled: { false },
+                                 onTask: { _ in }, onBlock: { source.store($1, at: $0); received.signal() })
+        #expect(StubProtocol.offsets == [0, start, start + block + 13])
+        #expect(source.cached(at: Int64(start))?.count == block)
+        #expect(bytes?.elementsEqual((start..<(start + 2 * block)).lazy.map(byte(at:))) == true)
+    }
+
+    @Test func transientOutageSurvivesMoreThanThreeFailures() throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        StubProtocol.failureStatus = 503
+        StubProtocol.edgeFailuresLeft = 4
+        #expect(read(reader, at: 1_000_000, count: 16) == (1_000_000..<1_000_016).map(byte(at:)))
+        #expect(StubProtocol.counts().origin == 1)
+    }
+
+    @Test func invalidRangeFailsImmediately() throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        StubProtocol.failureStatus = 416
+        StubProtocol.edgeFailuresLeft = 1
+        #expect(read(reader, at: 1_000_000, count: 16).isEmpty)
+        #expect(StubProtocol.counts().edge == 2)
+    }
+
+    @Test func cancelInterruptsRetryBackoff() async throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        StubProtocol.failureStatus = 429
+        StubProtocol.edgeFailuresLeft = 100
+        let pending = Task.detached { read(reader, at: 1_000_000, count: 16) }
+        for _ in 0..<200 where StubProtocol.counts().edge < 3 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let start = ContinuousClock.now
+        reader.cancel()
+        #expect(await pending.value.isEmpty)
+        #expect(start.duration(to: .now) < .milliseconds(250))
+        StubProtocol.edgeFailuresLeft = 0
+        #expect(read(reader, at: 1_000_000, count: 16).count == 16)
     }
 
     @Test func expiredEdgeLinkIsResolvedAgain() throws {
