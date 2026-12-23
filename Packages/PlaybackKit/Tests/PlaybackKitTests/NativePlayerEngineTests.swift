@@ -3,6 +3,7 @@ import AppKit
 import AVFoundation
 import Network
 import SwiftUI
+import Synchronization
 import Testing
 @testable import PlaybackKit
 @testable import PlaybackNative
@@ -42,7 +43,7 @@ private func waitUntil(timeout: Double = 20, _ condition: () -> Bool) async thro
 }
 
 // 软件解码直接读取本地文件，不建立网络缓存。只在回环地址提供这一段测试片，支持按字节读取。
-private func serveVideo(_ file: URL) throws -> NWListener {
+private func serveVideo(_ file: URL, requestedHead: @Sendable @escaping (Int) -> Void = { _ in }) throws -> NWListener {
     let video = try Data(contentsOf: file)
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
@@ -60,6 +61,7 @@ private func serveVideo(_ file: URL) throws -> NWListener {
             let last = range?.last.flatMap { Int($0) }
             let suffix = range?.first?.isEmpty == true
             let start = suffix ? max(0, video.count - (last ?? 0)) : range?.first.flatMap { Int($0) } ?? 0
+            if start == 0, let last, !request.hasPrefix("HEAD ") { requestedHead(last + 1) }
             let end = suffix ? video.count - 1 : min(last ?? video.count - 1, video.count - 1)
             guard start >= 0, start <= end else { connection.cancel(); return }
             var headers = ["HTTP/1.1 " + (range == nil ? "200 OK" : "206 Partial Content"),
@@ -487,6 +489,27 @@ struct NativePlayerEngineTests {
         #expect(playerView(in: host) === originalView)
         #expect(videoLayer(in: root) != nil)
         #expect(engine.diagnostics().playbackType?.contains("Apple") == true)
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func directResumeBoundsInitialFetchAndStartsAtSavedPosition() async throws {
+        let video = try makeTestMKV(duration: 12)
+        defer { try? FileManager.default.removeItem(at: video) }
+        let requests = Mutex<[Int]>([])
+        let server = try serveVideo(video) { count in requests.withLock { $0.append(count) } }
+        defer { server.cancel() }
+        try await waitUntil { server.port?.rawValue ?? 0 > 0 }
+        let port = try #require(server.port)
+        let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/cold.mkv"))
+        let engine = try NativePlayerEngine()
+        let window = playbackWindow(for: engine)
+        defer { engine.stop(); window.close() }
+        engine.isMuted = true
+        try await engine.load(url: url, startAt: 6)
+        try await waitUntil { engine.state == .playing && !engine.isWaitingForMedia && engine.currentTime > 6.1 }
+        #expect(engine.currentTime < 7.5)
+        let initialBytes = try #require(requests.withLock { $0.first })
+        #expect(initialBytes == 4 * 1024 * 1024)
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))

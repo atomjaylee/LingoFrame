@@ -290,6 +290,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let cacheLimit = PlaybackCacheLimit.current()
         discReader?.source.setCacheLimit(cacheLimit)
         cacheLimit.apply(to: &options, remoteDisc: remotePlayback && isDisc)
+        // 续播读完索引就要跳到断点。缩短首次请求，避免把带宽继续用在片头。
+        options.boundsResumedHeadFetch = remotePlayback && !isDisc && (source.startAt ?? 0) > 0
         // 进度条只在点击时按需取已有的缓存帧。
         if remotePlayback { options.generatesBackgroundScrubPreviews = false }
         do {
