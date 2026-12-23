@@ -181,6 +181,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var pendingSkipTarget: Double?
     @ObservationIgnored private var seekTarget: Double?
     @ObservationIgnored private var remotePlayback = false
+    @ObservationIgnored private var hardwarePreferred = false
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var startupStartedAt: ContinuousClock.Instant?
     @ObservationIgnored private var startupGeneration: UInt64?
@@ -218,6 +219,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         activeLearningSubtitleID = nil
         learningScanPositions = [:]
         lastError = nil
+        hardwarePreferred = false
         subtitlesDisabled = false
         resetASSRenderer()
         remotePlayback = !source.url.isFileURL
@@ -268,6 +270,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 }
             }
             guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
+            hardwarePreferred = options.softwarePathHardwareDecode
             configureASSRenderer(force: true)
             startLearningSubtitleChannel()
             if source.autoplay { startWhenBuffered() }
@@ -700,13 +703,23 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }
     }
 
+    /// 直接播放时 libavcodec 可以调用 VideoToolbox。内核的 SW 标签只识别独立硬解器，不能证明走了软解。
+    static func decoderDescription(path: PlaybackBackend, codec: String?, decoder: String?, hardwarePreferred: Bool) -> String {
+        if path == .software, hardwarePreferred, let codec, ["h264", "hevc"].contains(codec.lowercased()),
+           decoder?.hasSuffix("(SW)") == true {
+            return "Apple 直接播放 / \(codec.uppercased())（硬解优先，实际方式未确认）"
+        }
+        return "Apple \(path.rawValue) / \(decoder ?? "检测中")"
+    }
+
     public func diagnostics() -> PlaybackDiagnostics {
         let telemetry = backend.liveTelemetry
         return PlaybackDiagnostics(
             indicatedBitrate: backend.sourceVideoBitrate > 0 ? Double(backend.sourceVideoBitrate) : nil,
             observedBitrate: telemetry?.networkThroughputMbps.map { $0 * 1_000_000 },
             droppedFrames: telemetry?.droppedFrameCount,
-            playbackType: "Apple \(backend.playbackBackend.rawValue) / \(backend.activeVideoDecoder ?? "检测中")",
+            playbackType: Self.decoderDescription(path: backend.playbackBackend, codec: backend.sourceVideoCodecName,
+                                                  decoder: backend.activeVideoDecoder, hardwarePreferred: hardwarePreferred),
             lastError: lastError,
             startupMilliseconds: startupMilliseconds,
             startupStage: startupStage)
