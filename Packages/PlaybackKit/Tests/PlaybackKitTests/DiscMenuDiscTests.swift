@@ -134,6 +134,28 @@ struct DiscMenuDiscTests {
         #expect(!s.menu.reopen())
     }
 
+    @Test(arguments: ["menu.iso", "intro"]) func discPlayPreparesMenuWithoutInterruptingFeature(_ name: String) async throws {
+        let s = try await Session(name)
+        defer { s.close() }
+        if name == "intro" {
+            try #require(await s.wait { s.menu.playingIntro && s.menu.video?.state == .playing })
+            s.menu.skipIntro()
+        }
+        try #require(await s.wait { s.menu.interactive && s.menu.overlay != nil })
+        s.menu.key(.enter)
+        try #require(await s.wait { s.result != nil && s.primary.currentTime > 0.2 })
+        try #require(await s.wait(5) { s.menu.suspended && s.menu.interactive && s.menu.overlay != nil })
+        #expect(s.primary.state == .playing)
+        #expect(s.menu.video == nil)
+        let normal = pixel(s.menu.overlay, 100, 170)
+        try #require(s.menu.reopen())
+        #expect(!s.menu.loading)
+        s.menu.key(.down)
+        #expect(await s.wait(2) { pixel(s.menu.overlay, 100, 170) != normal })
+        s.menu.dismiss()
+        #expect(s.primary.state == .playing)
+    }
+
     @Test func playingIntroIsNotTreatedAsStalled() async throws {
         let s = try await Session("intro", stallLimit: 4)
         defer { s.close() }
@@ -146,6 +168,10 @@ struct DiscMenuDiscTests {
         let s = try await Session("intro")
         defer { s.close() }
         #expect(await s.wait { s.menu.playingIntro && s.menu.video?.state == .playing })
+        let intro = s.menu.video
+        s.menu.dismiss()
+        try #require(s.menu.reopen())
+        #expect(!s.menu.loading && s.menu.playingIntro && s.menu.video === intro)
         s.menu.skipIntro()
         #expect(await s.wait(4) { s.menu.overlay != nil })
     }
