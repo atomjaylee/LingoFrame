@@ -225,7 +225,7 @@ struct MainShell: View {
                 if parts.count > 2, parts[2] == "warm" {
                     await model.preparePlayback(serverID: server.id, itemID: match.id)
                     try? await Task.sleep(for: .seconds(6))
-                    prepared = model.takePreparedPlayback(serverID: server.id, itemID: match.id, resume: false)
+                    prepared = model.takePreparedPlayback(serverID: server.id, itemID: match.id)
                     NSLog("原盘 预热 %@", prepared?.isPrewarmed == true ? "命中" : "未完成")
                 }
                 var started = ContinuousClock.now

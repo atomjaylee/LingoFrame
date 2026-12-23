@@ -2,9 +2,40 @@ import DesignSystem
 import SwiftUI
 import Workspace
 
+@MainActor
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+    private var terminating = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminating else { return .terminateLater }
+        model.activeSession?.close()
+        guard let pending = PlaybackSession.pendingReport else { return .terminateNow }
+        terminating = true
+        Task {
+            await pending.value
+            finishTermination()
+        }
+        // 从主队列请求退出时，系统会进入嵌套的模态循环，不能依靠同一队列执行超时回调。
+        let timeout = Timer(timeInterval: 2, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.finishTermination() }
+        }
+        RunLoop.main.add(timeout, forMode: .modalPanel)
+        RunLoop.main.add(timeout, forMode: .default)
+        return .terminateLater
+    }
+
+    private func finishTermination() {
+        guard terminating else { return }
+        terminating = false
+        NSApp.reply(toApplicationShouldTerminate: true)
+    }
+}
+
 @main
 struct ELEnglishApp: App {
-    @State private var model = AppModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    private var model: AppModel { delegate.model }
 
     var body: some Scene {
         WindowGroup("Pixon", id: "main") {

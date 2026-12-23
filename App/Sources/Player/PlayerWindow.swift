@@ -140,6 +140,29 @@ private struct PlayerWindowHost: View {
     }
 }
 
+extension PlaybackSession {
+    var title: String {
+        item?.cardTitle ?? localURL?.deletingPathExtension().lastPathComponent ?? ""
+    }
+
+    /// 窗口标题，照 Infuse：「黄石 - 第 1 季 · 第 1 集 - 拂晓」，电影就是片名。
+    var windowTitle: String {
+        guard let item, item.kind == .episode else { return title }
+        var parts = [item.seriesName ?? title]
+        let numbers = [item.parentIndexNumber.map { "第 \($0) 季" }, item.indexNumber.map { "第 \($0) 集" }].compactMap { $0 }
+        if !numbers.isEmpty { parts.append(numbers.joined(separator: " · ")) }
+        if let name = item.name, !name.isEmpty { parts.append(name) }
+        return parts.joined(separator: " - ")
+    }
+
+    var subtitle: String? {
+        guard let item else { return nil }
+        return item.kind == .episode ? item.cardSubtitle : item.productionYear.map(String.init)
+    }
+
+    var summary: MediaSummary? { stream.map { MediaSummary(source: $0.mediaSource) } }
+}
+
 struct PlayerWindow: View {
     let request: PlayRequest?
     let requestRevision: UInt64
@@ -155,11 +178,9 @@ struct PlayerWindow: View {
         .frame(minWidth: VideoWindowSizing.minimum.width, minHeight: VideoWindowSizing.minimum.height)
         .task(id: requestRevision) {
             guard !Task.isCancelled, let request else { return }
-            let serverID = request.serverID
-            let prepared: PreparedPlayback? = if case .emby(let serverID, let itemID, let resume) = request {
-                model.takePreparedPlayback(serverID: serverID, itemID: itemID, resume: resume)
-            } else {
-                nil
+            let serverID = request.resource?.serverID
+            let prepared = request.resource.flatMap {
+                model.takePreparedPlayback(serverID: $0.serverID, itemID: $0.itemID)
             }
             let s: PlaybackSession
             if let session, session.serverID == serverID {
@@ -180,15 +201,6 @@ struct PlayerWindow: View {
             guard let s = session, model.activeSession === s else { return }
             s.close()
             model.activeSession = nil
-        }
-    }
-}
-
-private extension PlayRequest {
-    var serverID: String? {
-        switch self {
-        case .emby(let serverID, _, _), .study(let serverID, _, _): serverID
-        case .local: nil
         }
     }
 }
@@ -292,10 +304,7 @@ private struct PlayerScreen: View {
             menuTracking = false
             poke()
         }
-        .onChange(of: session.engine.state) { _, state in
-            if state == .ended { session.handleEnded() }
-            poke()
-        }
+        .onChange(of: session.engine.state) { poke() }
         .onChange(of: session.engine.presentationSize, initial: true) { _, size in
             PlayerWindowController.shared.fitVideo(size)
         }
@@ -593,6 +602,7 @@ private struct SeekFeedbackOverlay: View {
 private struct StatusOverlay: View {
     let session: PlaybackSession
     @Environment(\.theme) private var theme
+    @State private var reconnecting = false
 
     var body: some View {
         let engine = session.engine
@@ -613,13 +623,30 @@ private struct StatusOverlay: View {
                     .buttonStyle(RexTextButtonStyle())
                 }
             }
-        } else if state == .idle || engine.isWaitingForMedia {
+        } else if state != .ended && (state == .idle || engine.isWaitingForMedia) {
             // 首帧出来后 AVPlayer 还要预滚一小会儿才开始走，这段不算断粮；画面已经在了，短暂等待不再弹提示。
             let prerollingOnFrame = engine.isPrerolling && engine.startupMilliseconds != nil
-            DelayedLoadingOverlay(label: engine.isSeeking ? "正在跳转…"
-                                      : engine.isBuffering && !engine.isPrerolling ? "正在缓冲…" : "正在加载…",
-                                  delay: prerollingOnFrame ? .seconds(1) : .milliseconds(120))
-                .id(prerollingOnFrame)
+            let stalled = session.stream != nil && engine.isBuffering && !engine.isSeeking && !engine.isPrerolling
+            ZStack {
+                if stalled && reconnecting {
+                    card {
+                        Text("网络不稳定，正在重连…").themedFont(.body)
+                        Button("重试") { Task { await session.retry() } }.buttonStyle(RexPrimaryButtonStyle())
+                    }
+                } else {
+                    DelayedLoadingOverlay(label: engine.isSeeking ? "正在跳转…"
+                                                : engine.isBuffering && !engine.isPrerolling ? "正在缓冲…" : "正在加载…",
+                                          delay: prerollingOnFrame ? .seconds(1) : .milliseconds(120))
+                        .id(prerollingOnFrame)
+                }
+            }
+            .task(id: stalled) {
+                reconnecting = false
+                guard stalled else { return }
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                reconnecting = true
+            }
+            .onDisappear { reconnecting = false }
         } else if state == .ended {
             card {
                 if let next = session.nextItem {
@@ -634,7 +661,7 @@ private struct StatusOverlay: View {
                         .id(next.id)
                 } else {
                     Text("播放完毕").themedFont(.title2)
-                    Button { session.engine.play() } label: { PrimaryButtonLabel("重新播放", systemImage: "arrow.counterclockwise") }
+                    Button { Task { await session.replay() } } label: { PrimaryButtonLabel("重新播放", systemImage: "arrow.counterclockwise") }
                         .buttonStyle(RexPrimaryButtonStyle())
                         .padding(.top, theme.metrics.space(2))
                 }
@@ -764,7 +791,7 @@ private struct ControlBar: View {
         VStack(spacing: 12) {
             HStack(spacing: 14) {
                 TimeText(engine: engine, showsDuration: false)
-                Scrubber(engine: engine, isScrubbing: $isScrubbing)
+                Scrubber(session: session, isScrubbing: $isScrubbing)
                 TimeText(engine: engine, showsDuration: true)
             }
             GeometryReader { geometry in
@@ -1069,7 +1096,8 @@ struct SubtitleTrackMenus: View {
 
 /// 进度条：两端圆的胶囊，悬停时加粗并显示拖动点。播放时间每 0.5 秒变一次，只让这个小视图刷新。
 private struct Scrubber: View {
-    let engine: NativePlayerEngine
+    let session: PlaybackSession
+    private var engine: NativePlayerEngine { session.engine }
     @Binding var isScrubbing: Bool
     @State private var dragValue: Double = 0
     @State private var hoverPosition: CGFloat?
@@ -1137,7 +1165,7 @@ private struct Scrubber: View {
                     let dragged = abs(gesture.translation.width) >= 3
                     seekTask = Task {
                         guard !Task.isCancelled else { return }
-                        await engine.scrub(to: target, dragged: dragged)
+                        await session.scrub(to: target, dragged: dragged)
                         guard !Task.isCancelled else { return }
                         isScrubbing = false
                         seekTask = nil

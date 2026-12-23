@@ -7,11 +7,27 @@ import os
 import PlaybackKit
 @preconcurrency import Translation
 
+/// 详情页提前准备好的播放会话。真正播放时复用片源信息和预热字节。
+struct PreparedPlayback {
+    var serverID: String
+    var item: EmbyItem
+    var stream: ResolvedStream
+    var startAt: Double?
+    var isPrewarmed: Bool
+}
+
 /// 打开播放窗口的请求。作为窗口的值，必须可编码。
 enum PlayRequest: Codable, Hashable {
     case emby(serverID: String, itemID: String, resume: Bool)
     case local(URL)
     case study(serverID: String, itemID: String, position: Double?)
+
+    var resource: (serverID: String, itemID: String)? {
+        switch self {
+        case .emby(let server, let item, _), .study(let server, let item, _): (server, item)
+        case .local: nil
+        }
+    }
 }
 
 enum BluRayStart: String {
@@ -128,6 +144,7 @@ final class PlaybackSession {
     @ObservationIgnored private var translatedCues: [SubtitleCue: String] = [:]
     @ObservationIgnored private var reportedStart = false
     @ObservationIgnored private var lastRequest: PlayRequest?
+    @ObservationIgnored private var restartPosition: Double?
     @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var jumpGeneration: UInt64 = 0
     @ObservationIgnored private var nextPreparationTask: Task<Void, Never>?
@@ -141,27 +158,6 @@ final class PlaybackSession {
         self.engine = engine
     }
 
-    var title: String {
-        item?.cardTitle ?? localURL?.deletingPathExtension().lastPathComponent ?? ""
-    }
-
-    /// 窗口标题，照 Infuse：「黄石 - 第 1 季 · 第 1 集 - 拂晓」，电影就是片名。
-    var windowTitle: String {
-        guard let item, item.kind == .episode else { return title }
-        var parts = [item.seriesName ?? title]
-        let numbers = [item.parentIndexNumber.map { "第 \($0) 季" }, item.indexNumber.map { "第 \($0) 集" }].compactMap { $0 }
-        if !numbers.isEmpty { parts.append(numbers.joined(separator: " · ")) }
-        if let name = item.name, !name.isEmpty { parts.append(name) }
-        return parts.joined(separator: " - ")
-    }
-
-    var subtitle: String? {
-        guard let item else { return nil }
-        return item.kind == .episode ? item.cardSubtitle : item.productionYear.map(String.init)
-    }
-
-    var summary: MediaSummary? { stream.map { MediaSummary(source: $0.mediaSource) } }
-
     var nextItem: EmbyItem? {
         guard let item, let i = siblings.firstIndex(where: { $0.id == item.id }), i + 1 < siblings.count else { return nil }
         return siblings[i + 1]
@@ -170,151 +166,118 @@ final class PlaybackSession {
     // MARK: 开始与结束
 
     func start(_ request: PlayRequest, prepared: PreparedPlayback? = nil) async {
+        if case .study(let server, let id, let position) = request,
+           serverID == server, item?.id == id, engine.state.isActive {
+            if subtitleMode == .off { subtitleMode = .bilingual }
+            if let position {
+                jump(to: position, line: primaryCues.index(at: MediaTime(seconds: position)))
+            } else if engine.state == .paused {
+                togglePlay()
+            }
+            return
+        }
+        await load(request, prepared: prepared, from: nil)
+    }
+
+    func retry() async {
+        guard let lastRequest else { return }
+        // 重试期间如果连条目信息都没拿到，下一次仍保留最初的断点。
+        let position = engine.isPlayingFeature ? engine.resumePosition : (featurePosition?.seconds ?? engine.resumePosition)
+        await load(lastRequest, from: position.isFinite && position > 0 ? position : restartPosition)
+    }
+
+    func replay(from position: Double = 0) async {
+        guard engine.state == .ended, let lastRequest else { return }
+        await load(lastRequest, from: max(0, position))
+    }
+
+    func scrub(to position: Double, dragged: Bool) async {
+        if engine.state == .ended {
+            await replay(from: position)
+        } else {
+            await engine.scrub(to: position, dragged: dragged)
+        }
+    }
+
+    func play(itemID: String, resume: Bool) async {
+        guard let serverID else { errorMessage = "请先登录 Emby"; return }
+        let prepared = preparedNext?.item.id == itemID ? preparedNext : nil
+        await start(.emby(serverID: serverID, itemID: itemID, resume: resume), prepared: prepared)
+    }
+
+    private func load(_ request: PlayRequest, prepared: PreparedPlayback? = nil, from position: Double?) async {
+        let generation = beginLoad()
+        finishCurrent()
+        guard generation == loadGeneration else { return }
         lastRequest = request
+        restartPosition = position
+        errorMessage = nil
+        let itemID: String
+        let resume: Bool
+        var studyPosition: Double?
+        let studying: Bool
         switch request {
         case .local(let url):
-            let generation = beginLoad()
-            finishCurrent()
-            guard generation == loadGeneration else { return }
             engine.beginStartupMeasurement(context: "本地文件")
-            errorMessage = nil
             localURL = url
             isDiscFolder = LocalDiscFolder.root(of: url) != nil
             subtitleNote = "本地视频暂不支持逐句学习，请从资源库打开带字幕的影片"
             do {
-                try await loadVideo(url: url, generation: generation)
+                try await loadVideo(url: url, generation: generation, start: position, allowMenu: position == nil)
+                observePlayback(generation: generation)
             } catch {
                 guard generation == loadGeneration else { return }
                 errorMessage = error.localizedDescription
             }
-        case .study(let server, let id, let position):
-            // 同一部片内复习只需定位，避免重建播放、字幕和上报会话。
-            if serverID == server, item?.id == id, engine.state.isActive {
-                if subtitleMode == .off { subtitleMode = .bilingual }
-                if let position {
-                    jump(to: position, line: primaryCues.index(at: MediaTime(seconds: position)))
-                } else if engine.state == .paused {
-                    togglePlay()
-                }
-                return
-            }
-            await play(itemID: id, resume: true, studyPosition: position, studying: true)
-        case .emby(_, let id, let resume):
-            if let prepared, prepared.item.id == id {
-                await play(prepared: prepared, resume: resume)
-            } else {
-                await play(itemID: id, resume: resume)
-            }
-        }
-    }
-
-    func retry() async {
-        if let lastRequest { await start(lastRequest) }
-    }
-
-    func play(itemID: String, resume: Bool, studyPosition: Double? = nil, studying: Bool = false) async {
-        if !studying, studyPosition == nil, let preparedNext, preparedNext.item.id == itemID {
-            self.preparedNext = nil
-            nextPreparationTask?.cancel()
-            nextPreparationTask = nil
-            await play(prepared: preparedNext, resume: resume)
             return
+        case .study(_, let id, let seconds):
+            itemID = id
+            resume = true
+            studying = true
+            studyPosition = seconds
+        case .emby(_, let id, let shouldResume):
+            itemID = id
+            resume = shouldResume
+            studying = false
         }
-        guard let client else {
-            errorMessage = "请先登录 Emby"
-            return
-        }
-        let generation = beginLoad()
-        finishCurrent()
-        guard generation == loadGeneration else { return }
-        engine.beginStartupMeasurement(context: "Emby 冷启动")
-        errorMessage = nil
-        if let serverID {
-            lastRequest = if studying || studyPosition != nil {
-                .study(serverID: serverID, itemID: itemID, position: studyPosition)
-            } else {
-                .emby(serverID: serverID, itemID: itemID, resume: resume)
-            }
-        }
-        let t0 = ContinuousClock.now
-        func mark(_ step: String) {
-            #if DEBUG
-            NSLog("起播 %@ %@", step, "\(t0.duration(to: .now))")
-            #endif
-        }
+        guard let client else { errorMessage = "请先登录 Emby"; return }
+        let hit = prepared.flatMap { $0.item.id == itemID && $0.serverID == serverID ? $0 : nil }
+        let mode = hit.map { $0.isPrewarmed ? "预热命中" : "元数据命中" }
+        engine.beginStartupMeasurement(context: "Emby " + (mode ?? "冷启动"))
         do {
-            // 原文件直放不依赖 StartTimeTicks；条目与播放信息并行请求，冷启动少等一次网络往返。
-            async let itemRequest = client.item(itemID)
-            async let infoRequest = client.playbackInfo(itemID: itemID, profile: profile)
-            let (item, info) = try await (itemRequest, infoRequest)
-            guard generation == loadGeneration else { return }
-            mark("条目与播放信息")
-            self.item = item
-            let start = studyPosition ?? (resume ? item.resumePositionSeconds : nil)
-            let stream = try client.resolveOriginalStream(itemID: itemID, info: info)
+            let item: EmbyItem
+            let stream: ResolvedStream
+            if let hit {
+                item = hit.item
+                self.item = item
+                stream = hit.stream
+            } else {
+                async let itemRequest = client.item(itemID)
+                async let infoRequest = client.playbackInfo(itemID: itemID, profile: profile)
+                let (loaded, info) = try await (itemRequest, infoRequest)
+                guard generation == loadGeneration else { return }
+                item = loaded
+                self.item = item
+                stream = try client.resolveOriginalStream(itemID: itemID, info: info)
+            }
             self.stream = stream
+            let start = position ?? studyPosition ?? (resume ? hit?.startAt ?? item.resumePositionSeconds : nil)
             loadSubtitles(source: stream.mediaSource)
-            let direct = stream.prefersDirectVideo
-            playMode = direct ? "直接解码" : "Apple 原生显示管线"
+            playMode = (stream.prefersDirectVideo ? "直接解码" : "Apple 原生显示管线") + (mode.map { "（\($0)）" } ?? "")
             log.info("播放 \(itemID, privacy: .public) 路线 \(self.playMode, privacy: .public)")
-            mark("开始播放器")
             try await loadVideo(url: stream.url, generation: generation, start: start,
-                                allowMenu: !studying && studyPosition == nil)
+                                allowMenu: !studying && position == nil)
             guard generation == loadGeneration else { return }
-            startReporting(generation: generation)
-            if item.kind == .episode, let seriesID = item.seriesId {
-                let loaded = (try? await client.episodes(of: seriesID, season: item.seasonId)) ?? []
-                guard generation == loadGeneration else { return }
-                siblings = loaded
-                prepareNextItem(generation: generation)
-            } else {
-                siblings = []
-            }
+            observePlayback(generation: generation)
         } catch {
             guard generation == loadGeneration else { return }
             errorMessage = error.localizedDescription
-            if siblings.isEmpty, let item, item.kind == .episode, let seriesID = item.seriesId {
-                let loaded = (try? await client.episodes(of: seriesID, season: item.seasonId)) ?? []
-                guard generation == loadGeneration else { return }
-                siblings = loaded
-            }
         }
-    }
-
-    private func play(prepared: PreparedPlayback, resume: Bool) async {
-        guard let client else {
-            errorMessage = "请先登录 Emby"
-            return
-        }
-        let generation = beginLoad()
-        finishCurrent()
-        guard generation == loadGeneration else { return }
-        engine.beginStartupMeasurement(context: prepared.isPrewarmed ? "Emby 预热命中" : "Emby 元数据命中")
-        errorMessage = nil
-        lastRequest = .emby(serverID: prepared.serverID, itemID: prepared.item.id, resume: resume)
-        item = prepared.item
-        stream = prepared.stream
-        let start = resume ? prepared.startAt : nil
-        loadSubtitles(source: prepared.stream.mediaSource)
-        let direct = prepared.stream.prefersDirectVideo
-        let path = direct ? "直接解码" : "Apple 原生显示管线"
-        playMode = path + (prepared.isPrewarmed ? "（预热命中）" : "（元数据命中）")
-        do {
-            try await loadVideo(url: prepared.stream.url, generation: generation, start: start)
-        } catch {
-            guard generation == loadGeneration else { return }
-            errorMessage = error.localizedDescription
-            return
-        }
-        guard generation == loadGeneration else { return }
-        startReporting(generation: generation)
-        if prepared.item.kind == .episode, let seriesID = prepared.item.seriesId {
-            let loaded = (try? await client.episodes(of: seriesID, season: prepared.item.seasonId)) ?? []
+        if let item, item.kind == .episode, let seriesID = item.seriesId {
+            let loaded = (try? await client.episodes(of: seriesID, season: item.seasonId)) ?? []
             guard generation == loadGeneration else { return }
             siblings = loaded
-            prepareNextItem(generation: generation)
-        } else {
-            siblings = []
+            if errorMessage == nil { prepareNextItem(generation: generation) }
         }
     }
 
@@ -365,14 +328,15 @@ final class PlaybackSession {
             ?? source.audioStreams.first
     }
 
-    /// 关闭窗口时调用：上报停止、停掉服务器转码、释放播放器。
+    /// 关闭窗口时上报停止并释放播放器。
     func close() {
         _ = beginLoad()
+        lastRequest = nil
         finishCurrent()
     }
 
     /// 播放到结尾：立即上报停止（Emby 会据此把这一集标记为已看）。
-    func handleEnded() {
+    private func handleEnded() {
         if !engine.isPlayingFeature, let featurePosition {
             // 花絮播完回到影片原来的位置，不算看完影片。
             selectDiscTitle(featurePosition.title)
@@ -384,7 +348,7 @@ final class PlaybackSession {
         guard reportedStart else { return }
         let stopped = makeReport(.stopped, ended: true)
         reportedStart = false
-        if let stopped { Task { await transmit(stopped, as: .stopped) } }
+        if let stopped { enqueue(stopped, as: .stopped) }
     }
 
     private func finishCurrent() {
@@ -394,7 +358,7 @@ final class PlaybackSession {
         discMenu = nil
         suspendedMenu?.stop()
         suspendedMenu = nil
-        let startedDisc = !wasInMenu && reporter != nil && stream?.isDisc == true && engine.state.isActive
+        let startedDisc = !wasInMenu && stream?.isDisc == true && engine.state.isActive
         reporter?.cancel()
         reporter = nil
         let stopped = reportedStart || startedDisc ? makeReport(.stopped, ended: engine.state == .ended && engine.isPlayingFeature) : nil
@@ -428,7 +392,7 @@ final class PlaybackSession {
         subtitleNote = nil
         translationNote = nil
         translatedCues = [:]
-        if let stopped { Task { await transmit(stopped, as: .stopped) } }
+        if let stopped { enqueue(stopped, as: .stopped) }
     }
 
     /// 剩余多少秒时开始准备下一集。太早会白取直链、占用起播带宽，直链也可能在用到之前过期。
@@ -828,6 +792,7 @@ final class PlaybackSession {
         pausedAfterLine = nil
         Task {
             guard generation == jumpGeneration else { return }
+            if engine.state == .ended { return await replay(from: position) }
             await engine.seek(to: position, exact: true)
             guard generation == jumpGeneration else { return }
             if engine.state != .playing { engine.play() }
@@ -938,15 +903,23 @@ final class PlaybackSession {
     }
 
     func togglePlay() {
+        if engine.state == .ended {
+            Task { await replay() }
+            return
+        }
         let willPause = engine.state == .playing
         engine.togglePlay()
-        let generation = loadGeneration
         if reportedStart {
-            Task { await send(.progress(event: willPause ? "Pause" : "Unpause", paused: willPause), generation: generation) }
+            send(.progress(event: willPause ? "Pause" : "Unpause", paused: willPause))
         }
     }
 
     func seek(by seconds: Double) {
+        if engine.state == .ended {
+            let target = engine.currentTime + seconds
+            if seconds < 0 { Task { await replay(from: target) } }
+            return
+        }
         engine.skip(by: seconds)
         let direction: SeekFeedback.Direction = seconds < 0 ? .backward : .forward
         let amount = max(1, Int(abs(seconds).rounded()))
@@ -1029,36 +1002,44 @@ final class PlaybackSession {
         case stopped
     }
 
-    /// 等到真正开始播放才上报「开始」，之后每 10 秒上报一次进度（Emby 服务器自己会按秒累加，不需要更频繁）。
-    private func startReporting(generation: UInt64) {
+    /// 播完、切换片源和关窗都由会话处理，不依赖窗口是否在显示。
+    private func observePlayback(generation: UInt64) {
         guard generation == loadGeneration else { return }
-        reporter?.cancel()
-        reportedStart = false
-        guard client != nil else { return }
+        let state = withObservationTracking {
+            engine.state
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observePlayback(generation: generation) }
+        }
+        if state == .ended { handleEnded(); return }
+        if state.isFailed { reporter?.cancel(); return }
+        guard state == .playing, client != nil, !reportedStart else { return }
+        reportedStart = true
+        send(.start)
         reporter = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                guard self.loadGeneration == generation else { return }
-                if self.engine.state == .playing {
-                    self.reportedStart = true
-                    await self.send(.start, generation: generation)
-                    break
-                }
-                if case .failed = self.engine.state { return }
-                try? await Task.sleep(for: .milliseconds(500))
-            }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
-                await self.send(.progress(event: "TimeUpdate"), generation: generation)
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                guard let self, self.loadGeneration == generation, self.reportedStart else { return }
+                self.send(.progress(event: "TimeUpdate"))
             }
         }
     }
 
-    private func send(_ kind: Report, generation: UInt64? = nil) async {
-        if let generation, generation != loadGeneration { return }
+    private func send(_ kind: Report) {
         guard let report = makeReport(kind) else { return }
-        await transmit(report, as: kind)
+        enqueue(report, as: kind)
+    }
+
+    /// 同一个播放器换窗口、换服务器也要按顺序发。停止前已经在途的请求等它返回，排队中的旧进度直接跳过。
+    private(set) static var pendingReport: Task<Void, Never>?
+
+    private func enqueue(_ report: PlaybackReport, as kind: Report) {
+        let previous = Self.pendingReport
+        let generation = loadGeneration
+        Self.pendingReport = Task {
+            await previous?.value
+            if case .progress = kind, generation != loadGeneration || !reportedStart { return }
+            await transmit(report, as: kind)
+        }
     }
 
     private func makeReport(_ kind: Report, ended: Bool = false) -> PlaybackReport? {

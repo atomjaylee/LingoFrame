@@ -83,15 +83,6 @@ struct LibraryMatch: Hashable {
     var item: EmbyItem
 }
 
-/// 详情页提前准备好的播放会话。真正播放时复用片源信息和预热字节。
-struct PreparedPlayback {
-    var serverID: String
-    var item: EmbyItem
-    var stream: ResolvedStream
-    var startAt: Double?
-    var isPrewarmed: Bool
-}
-
 @MainActor
 @Observable
 final class AppModel {
@@ -167,9 +158,8 @@ final class AppModel {
         DebugTools.install()
         #endif
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
-                                               queue: .main) { [weak self, layoutStore, study] _ in
+                                               queue: .main) { [layoutStore, study] _ in
             MainActor.assumeIsolated {
-                self?.activeSession?.close()
                 layoutStore.flush()
                 study.flush()
             }
@@ -234,7 +224,7 @@ final class AppModel {
         }
     }
 
-    func takePreparedPlayback(serverID: String, itemID: String, resume _: Bool) -> PreparedPlayback? {
+    func takePreparedPlayback(serverID: String, itemID: String) -> PreparedPlayback? {
         guard var preparedPlayback else { return nil }
         guard preparedPlayback.serverID == serverID,
               preparedPlayback.item.id == itemID else {
@@ -253,8 +243,8 @@ final class AppModel {
     func showPlayer(_ request: PlayRequest, using _: OpenWindowAction) {
         // 详情页预热请求可能还在网络途中；先失效，避免它回来后覆盖用户刚点开的集数。
         preparationGeneration &+= 1
-        if case .emby(let serverID, let itemID, _) = request,
-           preparedPlayback?.serverID == serverID, preparedPlayback?.item.id == itemID {
+        if let resource = request.resource, preparedPlayback?.serverID == resource.serverID,
+           preparedPlayback?.item.id == resource.itemID {
             // 匹配的预热由播放窗口接管。
         } else {
             prewarmTask?.cancel()
