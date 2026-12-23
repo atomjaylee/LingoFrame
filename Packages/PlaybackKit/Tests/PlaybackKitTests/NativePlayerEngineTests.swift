@@ -78,6 +78,30 @@ private func serveVideo(_ file: URL) throws -> NWListener {
 @MainActor
 @Suite(.serialized)
 struct NativePlayerEngineTests {
+    @Test func errorReasonsUseEngineCodesInsteadOfLocalizedText() {
+        func reason(_ kind: PlaybackErrorKind, code: Int? = nil) -> PlaybackFailureReason? {
+            PlaybackFailureReason(PlaybackErrorInfo(kind: kind, message: "同一条提示", underlyingCode: code))
+        }
+        #expect(reason(.sourceRefused, code: 403) == .accessDenied)
+        #expect(reason(.sourceRefused, code: 404) == .missing)
+        #expect(reason(.sourceRateLimited) == .busy)
+        #expect(reason(.hlsFormatUnsupported) == .unsupported)
+        #expect(reason(.sourceOpenFailed) == nil)
+        #expect(PlaybackFailureReason(PlaybackErrorInfo(kind: .sourceOpenFailed, message: "超时",
+                underlyingDomain: NSURLErrorDomain, underlyingCode: URLError.timedOut.rawValue)) == .network)
+    }
+
+    @Test func directDecoderDoesNotClaimSoftwareWhenHardwareMayBeActive() {
+        let direct = NativePlayerEngine.decoderDescription(path: .software, codec: "h264",
+                                                          decoder: "libavcodec H264 (SW)", hardwarePreferred: true)
+        #expect(direct.contains("硬解优先"))
+        #expect(!direct.contains("(SW)"))
+        #expect(NativePlayerEngine.decoderDescription(path: .native, codec: "h264", decoder: "VideoToolbox H264 (HW)",
+                                                      hardwarePreferred: false).contains("(HW)"))
+        #expect(NativePlayerEngine.decoderDescription(path: .software, codec: "vc1", decoder: "libavcodec VC1 (SW)",
+                                                      hardwarePreferred: false).contains("(SW)"))
+    }
+
     private func playbackWindow(for engine: NativePlayerEngine) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
                               styleMask: [.borderless], backing: .buffered, defer: false)

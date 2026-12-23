@@ -197,10 +197,12 @@ struct PlaybackSessionTests {
             server.offline.withLock { $0 = true }
             await session.retry()
             #expect(session.errorMessage != nil)
+            #expect(session.failureReason == .accessDenied)
             server.offline.withLock { $0 = false }
             await session.retry()
             try await wait { engine.state == .playing && engine.currentTime > 0 }
             #expect(abs(engine.currentTime - position) < 1)
+            #expect(session.failureReason == nil)
             session.close()
             await PlaybackSession.pendingReport?.value
             #expect(server.reports.withLock { $0 } == ["Playing", "Progress", "Progress", "Stopped", "Playing", "Stopped"])
