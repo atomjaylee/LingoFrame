@@ -324,6 +324,13 @@ final class PlaybackSession {
                               preferDirectVideo: stream?.prefersDirectVideo ?? false)
         guard generation == loadGeneration, !Task.isCancelled else { return }
         await restoreDiscTitle(at: start)
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        if let client, let item, let stream {
+            for (track, request) in client.externalSubtitleRequests(itemID: item.id, source: stream.mediaSource) {
+                engine.addExternalSubtitle(request, name: track.displayTitle ?? track.title,
+                                           language: track.language, isForced: track.isForced == true)
+            }
+        }
         guard menuFirst else { return }
         while generation == loadGeneration && engine.state == .loading {
             try await Task.sleep(for: .milliseconds(50))

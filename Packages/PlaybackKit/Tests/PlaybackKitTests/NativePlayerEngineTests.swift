@@ -215,6 +215,35 @@ struct NativePlayerEngineTests {
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func externalASSAppearsOnResumeAndClearsBetweenEpisodes() async throws {
+        let video = try makeTestMKV(duration: 12)
+        let subtitle = video.deletingPathExtension().appendingPathExtension("ass")
+        defer {
+            try? FileManager.default.removeItem(at: video)
+            try? FileManager.default.removeItem(at: subtitle)
+        }
+        let ass = ASSSubtitleRendererTests.header + "\nDialogue: 0,0:00:01.00,0:00:11.00,Default,,0,0,0,,字幕测试\n"
+        try ass.write(to: subtitle, atomically: true, encoding: .utf8)
+        let engine = try NativePlayerEngine()
+        defer { engine.stop() }
+        try await engine.load(url: video, startAt: 4, autoplay: false)
+        #expect(engine.subtitleOptions.isEmpty)
+        engine.addExternalSubtitle(URLRequest(url: subtitle), name: "简体中文", language: "zh-CN")
+        let id = try #require(engine.subtitleOptions.first?.id)
+        try await waitUntil(timeout: 5) { !engine.currentSubtitleImages.isEmpty }
+        #expect(engine.selectedSubtitleID == id && engine.hasStyledSubtitleTrack)
+        engine.selectSubtitle(nil)
+        #expect(engine.currentSubtitleImages.isEmpty && engine.currentSubtitleText == nil)
+        engine.usesOriginalSubtitleStyle = false
+        engine.selectSubtitle(id)
+        try await waitUntil(timeout: 5) { engine.currentSubtitleText == "字幕测试" }
+        engine.stop()
+        try await engine.load(url: video, autoplay: false)
+        #expect(engine.subtitleOptions.isEmpty && engine.selectedSubtitleID == nil)
+        #expect(engine.currentSubtitleImages.isEmpty && engine.currentSubtitleText == nil)
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
     func discMenuAppliesOnlyChangedTracksAndRespectsSubtitlesOff() async throws {
         let video = try makeTestMKV(duration: 8)
         let text = video.appendingPathExtension("srt")

@@ -464,6 +464,13 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         backend.selectAudioTrack(index: id)
     }
 
+    /// 外挂字幕由内核分配独立编号，和内嵌字幕共用选择、关闭及样式切换逻辑。
+    public func addExternalSubtitle(_ request: URLRequest, name: String?, language: String?, isForced: Bool = false) {
+        guard let url = request.url else { return }
+        backend.addExternalSubtitleTrack(ExternalSubtitleTrack(url: url, name: name, language: language,
+                                                              isForced: isForced, httpHeaders: request.allHTTPHeaderFields))
+    }
+
     public func selectSubtitle(_ id: Int?) {
         subtitlesDisabled = id == nil
         if id != selectedSubtitleID {

@@ -33,6 +33,29 @@ private func account(host: String) -> EmbyAccount {
     _ = try await client.subtitleText(itemID: "e1", mediaSourceID: "ms1", streamIndex: 2)
 }
 
+@Test func playbackSubtitlesUseOnlyExternalTextFromSelectedSource() throws {
+    let client = EmbyClient(account: account(host: "subtitles.test"), identity: identity)
+    let source = try EmbyCoding.decoder.decode(MediaSourceInfo.self, from: Data("""
+    {"Id":"ms2","DefaultSubtitleStreamIndex":4,"MediaStreams":[
+      {"Type":"Subtitle","Index":1,"Codec":"ass","IsExternal":false},
+      {"Type":"Subtitle","Index":2,"Codec":"subrip","IsExternal":true},
+      {"Type":"Subtitle","Index":3,"Codec":"pgssub","IsExternal":true,"IsTextSubtitleStream":false},
+      {"Type":"Subtitle","Index":4,"Codec":"ASS","Language":"zh-CN","IsExternal":true},
+      {"Type":"Subtitle","Codec":"srt","IsExternal":true}
+    ]}
+    """.utf8))
+    let tracks = client.externalSubtitleRequests(itemID: "e1", source: source)
+    #expect(tracks.map { $0.stream.index } == [4, 2])
+    #expect(tracks.map { $0.request.url?.path } == [
+        "/Videos/e1/ms2/Subtitles/4/Stream.ass", "/Videos/e1/ms2/Subtitles/2/Stream.srt"
+    ])
+    let request = try #require(tracks.first?.request)
+    #expect(request.url?.host == "subtitles.test")
+    #expect(request.url?.query == nil)
+    #expect(request.value(forHTTPHeaderField: "X-Emby-Token") == client.account.accessToken)
+    #expect(request.value(forHTTPHeaderField: "User-Agent") == client.playbackHTTPHeaders["User-Agent"])
+}
+
 @Test func preloadingPrefixesUserAgentWithoutChangingPlaybackIdentity() async throws {
     let session = StubProtocol.session(host: "preloading.test") { request, _ in
         let preloading = request.url!.path.contains("/pre/")

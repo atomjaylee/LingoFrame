@@ -256,7 +256,9 @@ public struct EmbyClient: Sendable {
     // MARK: 图片
 
     /// 请求图片时的认证头。多数服务器的图片接口是公开的，但也有要求令牌的，统一带上。
-    public var imageHTTPHeaders: [String: String] {
+    public var imageHTTPHeaders: [String: String] { authenticationHeaders }
+
+    private var authenticationHeaders: [String: String] {
         guard let token = transport.token else { return [:] }
         return ["X-Emby-Token": token, "X-Emby-Authorization": transport.identity.authorizationHeader(token: token)]
     }
@@ -307,6 +309,30 @@ public struct EmbyClient: Sendable {
             "SubtitleStreamIndex": subtitleStreamIndex.map(String.init),
         ], body: Body(deviceProfile: profile, mediaSourceId: mediaSourceID, audioStreamIndex: audioStreamIndex,
                       subtitleStreamIndex: subtitleStreamIndex))
+    }
+
+    /// 直放原文件时，外挂字幕需要独立注册。优先注册默认轨，保留 ASS/SSA 的样式。
+    public func externalSubtitleRequests(itemID: String, source: MediaSourceInfo) -> [(stream: MediaStream, request: URLRequest)] {
+        var tracks: [(stream: MediaStream, request: URLRequest)] = []
+        for stream in source.subtitleStreams where stream.isExternal == true {
+            guard let index = stream.index, index >= 0 else { continue }
+            let format: String
+            switch stream.codec?.lowercased() {
+            case "ass", "ssa": format = "ass"
+            case "vtt", "webvtt": format = "vtt"
+            case "srt", "subrip": format = "srt"
+            default:
+                guard stream.isTextSubtitleStream == true else { continue }
+                format = "srt"
+            }
+            let url = transport.url("Videos/\(itemID)/\(source.id)/Subtitles/\(index)/Stream.\(format)")
+            var request = URLRequest(url: url)
+            request.allHTTPHeaderFields = authenticationHeaders
+            request.setValue(transport.identity.userAgent, forHTTPHeaderField: "User-Agent")
+            if index == source.defaultSubtitleStreamIndex { tracks.insert((stream, request), at: 0) }
+            else { tracks.append((stream, request)) }
+        }
+        return tracks
     }
 
     /// 下载一条字幕的文本。内嵌和外挂的文本字幕（SRT、ASS、VTT 等）都由服务器统一转成 SRT。
