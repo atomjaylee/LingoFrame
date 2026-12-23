@@ -192,7 +192,8 @@ final class AppModel {
 
     /// 详情页后台预热：并行读取条目和播放信息，并预取片源开头字节。
     func preparePlayback(serverID: String, itemID: String, metadataOnly: Bool = false) async {
-        if metadataOnly, preparedPlayback?.serverID == serverID, preparedPlayback?.item.id == itemID { return }
+        if metadataOnly, let preparedPlayback, preparedPlayback.isFresh,
+           preparedPlayback.serverID == serverID, preparedPlayback.item.id == itemID { return }
         guard activeSession == nil, let client = server(serverID)?.client.forPreloading() else { return }
         prewarmTask?.cancel()
         preparedPlayback = nil
@@ -228,7 +229,7 @@ final class AppModel {
 
     func takePreparedPlayback(serverID: String, itemID: String) -> PreparedPlayback? {
         guard var preparedPlayback else { return nil }
-        guard preparedPlayback.serverID == serverID,
+        guard preparedPlayback.isFresh, preparedPlayback.serverID == serverID,
               preparedPlayback.item.id == itemID else {
             prewarmTask?.cancel()
             prewarmTask = nil

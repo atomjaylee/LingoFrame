@@ -135,6 +135,19 @@ struct PlaybackSessionTests {
         }
     }
 
+    @Test func expiredPreparationRefreshesSourceAndResumePoint() async throws {
+        try await withMovie { session, _ in
+            let item = try #require(session.item)
+            let stream = try #require(session.stream)
+            let expired = PreparedPlayback(serverID: "test", item: item, stream: stream, startAt: 4,
+                                           isPrewarmed: true, preparedAt: .now - .seconds(301))
+            await session.start(.emby(serverID: "test", itemID: item.id, resume: true), prepared: expired)
+            try await wait { session.engine.state == .playing && session.engine.currentTime > 0.1 }
+            #expect(session.engine.currentTime < 1)
+            #expect(!session.playMode.contains("命中"))
+        }
+    }
+
     @Test func replayAndScrubAfterEndRestartReporting() async throws {
         try await withMovie { session, server in
             let engine = session.engine

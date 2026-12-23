@@ -14,6 +14,10 @@ struct PreparedPlayback {
     var stream: ResolvedStream
     var startAt: Double?
     var isPrewarmed: Bool
+    var preparedAt: ContinuousClock.Instant = .now
+
+    // 预热下一集最多提前五分钟。超过这个窗口后重新获取直链和续播位置。
+    var isFresh: Bool { preparedAt.duration(to: .now) < .seconds(300) }
 }
 
 /// 打开播放窗口的请求。作为窗口的值，必须可编码。
@@ -241,7 +245,7 @@ final class PlaybackSession {
             studying = false
         }
         guard let client else { errorMessage = "请先登录 Emby"; return }
-        let hit = prepared.flatMap { $0.item.id == itemID && $0.serverID == serverID ? $0 : nil }
+        let hit = prepared.flatMap { $0.isFresh && $0.item.id == itemID && $0.serverID == serverID ? $0 : nil }
         let mode = hit.map { $0.isPrewarmed ? "预热命中" : "元数据命中" }
         engine.beginStartupMeasurement(context: "Emby " + (mode ?? "冷启动"))
         do {
