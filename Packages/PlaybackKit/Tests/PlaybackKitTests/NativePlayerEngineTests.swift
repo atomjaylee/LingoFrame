@@ -78,6 +78,58 @@ private func serveVideo(_ file: URL) throws -> NWListener {
 @MainActor
 @Suite(.serialized)
 struct NativePlayerEngineTests {
+    @Test func audioOutputDefaultsToCompatibilityForMissingOrInvalidSettings() throws {
+        let suite = "AudioOutputTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(AudioOutputMode.current(in: defaults).bridgeMode == .surroundCompat)
+        defaults.set("unknown", forKey: AudioOutputMode.defaultsKey)
+        #expect(AudioOutputMode.current(in: defaults).bridgeMode == .surroundCompat)
+        defaults.set(AudioOutputMode.lossless.rawValue, forKey: AudioOutputMode.defaultsKey)
+        #expect(AudioOutputMode.current(in: defaults).bridgeMode == .lossless)
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func audioOutputChangesOnlyWhenLoadingAnotherVideo() async throws {
+        let key = AudioOutputMode.defaultsKey
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: key)
+        defer { defaults.set(previous, forKey: key) }
+        let video = try makeTestMKV(duration: 8)
+        let surround = video.appendingPathExtension("surround.mkv")
+        defer { for file in [video, surround] { try? FileManager.default.removeItem(at: file) } }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpeg)
+        process.arguments = ["-v", "error", "-i", video.path, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=7.1",
+                             "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "pcm_s24le", "-shortest", surround.path]
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+
+        let engine = try NativePlayerEngine()
+        defer { engine.stop() }
+        engine.isMuted = true
+        defaults.removeObject(forKey: key)
+        try await engine.load(url: surround)
+        try await waitUntil { engine.state == .playing && engine.currentTime > 0.1 }
+        #expect(engine.backend.audioDelivery == .bridged)
+        #expect(engine.backend.activeAudioDecoder?.contains("EAC3") == true)
+        defaults.set(AudioOutputMode.lossless.rawValue, forKey: key)
+        await engine.seek(to: 3, exact: true)
+        try await waitUntil { engine.state == .playing && engine.currentTime >= 3 && !engine.isSeeking }
+        #expect(engine.backend.activeAudioDecoder?.contains("EAC3") == true)
+
+        try await engine.load(url: surround)
+        try await waitUntil { engine.state == .playing && engine.currentTime > 0.1 }
+        #expect(engine.backend.audioDelivery == .bridged)
+        #expect(engine.backend.activeAudioDecoder?.contains("FLAC") == true)
+        try await engine.load(url: video)
+        #expect(engine.backend.audioDelivery == .streamCopy)
+        defaults.set(AudioOutputMode.compatible.rawValue, forKey: key)
+        try await engine.load(url: surround)
+        #expect(engine.backend.activeAudioDecoder?.contains("EAC3") == true)
+    }
+
     @Test func errorReasonsUseEngineCodesInsteadOfLocalizedText() {
         func reason(_ kind: PlaybackErrorKind, code: Int? = nil) -> PlaybackFailureReason? {
             PlaybackFailureReason(PlaybackErrorInfo(kind: kind, message: "同一条提示", underlyingCode: code))

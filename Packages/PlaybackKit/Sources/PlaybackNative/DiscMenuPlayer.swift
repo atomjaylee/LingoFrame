@@ -312,10 +312,12 @@ public final class DiscMenuPlayer {
         video = player
         player.volume = primary.volume
         player.isMuted = primary.isMuted
+        let audioBridgeMode = primary.audioOutputMode.bridgeMode
         loading = overlay == nil
         playback = Task { [weak self] in
             do {
-                var options = LoadOptions(declaredDurationSeconds: duration > 0 ? duration : nil,
+                var options = LoadOptions(audioBridgeMode: audioBridgeMode,
+                                           declaredDurationSeconds: duration > 0 ? duration : nil,
                                            autoplay: true, preferredDecodePath: .software)
                 options.softwarePathHardwareDecode = true
                 try await player.backend.load(source: .custom(stream), startPosition: nil, options: options)

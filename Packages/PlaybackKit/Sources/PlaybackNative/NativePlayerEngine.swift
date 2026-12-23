@@ -90,6 +90,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     let backend: AetherEngine
+    // 在加载时读取一次，换轨、跳转和原盘菜单都沿用本次选择。
+    @ObservationIgnored private(set) var audioOutputMode = AudioOutputMode.compatible
 
     public private(set) var state: PlaybackCore.PlaybackState = .idle
     public var failureReason: PlaybackFailureReason? {
@@ -255,6 +257,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         subtitlesDisabled = false
         resetASSRenderer()
         remotePlayback = !source.url.isFileURL
+        audioOutputMode = .current()
         state = .loading
         let url = source.url
         let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
@@ -271,6 +274,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let route = discReader.map { $0.source.videoRoute ?? .software } ?? .native
         var options = LoadOptions(
             httpHeaders: source.httpHeaders,
+            audioBridgeMode: audioOutputMode.bridgeMode,
             preserveASSMarkup: true,
             declaredDurationSeconds: isDisc ? nil : source.durationHint,
             progressiveSegmentDelivery: true,

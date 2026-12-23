@@ -11,6 +11,7 @@ struct SettingsView: View {
     @Environment(ThemeStore.self) private var store
     @Environment(\.theme) private var theme
     @AppStorage(BluRayStart.defaultsKey) private var bluRayStart = BluRayStart.feature
+    @AppStorage(AudioOutputMode.defaultsKey) private var audioOutputMode = AudioOutputMode.compatible
     @AppStorage(PlaybackCacheLimit.defaultsKey) private var playbackCacheLimit = PlaybackCacheLimit.defaultLimit
     @State private var showsAdvanced = false
     @State private var token = ""
@@ -53,6 +54,27 @@ struct SettingsView: View {
                         Picker("默认进入方式", selection: $bluRayStart) {
                             Text("正片").tag(BluRayStart.feature)
                             Text("蓝光菜单").tag(BluRayStart.menu)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 200)
+                    }
+                }
+                settingsSection("音频输出模式", icon: "speaker.wave.2") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(audioOutputMode == .compatible ? "适合大多数电视和回音壁" : "适合支持多声道 PCM 的音响")
+                            Text(audioOutputMode == .compatible
+                                 ? "转换音轨时最高 5.1 声道，下次播放生效"
+                                 : "转换音轨时无损保留最多 7.1 声道，下次播放生效")
+                                .font(.system(size: 12))
+                                .foregroundStyle(theme.colors.inkMuted.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 20)
+                        Picker("音频输出模式", selection: $audioOutputMode) {
+                            Text("兼容（默认）").tag(AudioOutputMode.compatible)
+                            Text("无损").tag(AudioOutputMode.lossless)
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
