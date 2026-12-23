@@ -149,7 +149,7 @@ struct PlaybackSessionTests {
     }
 
     @Test(arguments: [false, true])
-    func historyPreparesAtResumePointWithoutReportingUntilClick(waitForReady: Bool) async throws {
+    func historyClickUsesPositionOnlyWhenResuming(resume: Bool) async throws {
         try await withMovie { session, server in
             let item = try #require(session.item)
             let stream = try #require(session.stream)
@@ -162,27 +162,23 @@ struct PlaybackSessionTests {
             let history = ResumeHistory()
             let prepared = PreparedPlayback(serverID: "test", item: item, stream: stream, startAt: 2, isPrewarmed: false)
             history.store(prepared)
-            try #require(history.stage(prepared, on: engine, headers: client.playbackHTTPHeaders))
-            defer { engine.stop() }
-            if waitForReady {
-                try await wait { engine.state == .paused }
-                #expect(abs(engine.currentTime - 2) < 0.25)
-            }
+            #expect(engine.state == .idle)
             #expect(server.reports.withLock { $0.isEmpty })
-            let request = PlayRequest.emby(serverID: "test", itemID: item.id, resume: true)
+            let request = PlayRequest.emby(serverID: "test", itemID: item.id, resume: resume)
             let hit = try #require(history.take(request))
             let player = PlaybackSession(client: client, serverID: "test", engine: engine)
             defer { player.close() }
             await player.start(request, prepared: hit)
-            try await wait { engine.currentTime > 2.1 && engine.state == .playing }
-            #expect(engine.currentTime < 3.5)
-            #expect(player.playMode.contains("断点命中"))
+            let start = resume ? 2.0 : 0.0
+            try await wait { engine.currentTime > start + 0.1 && engine.state == .playing }
+            #expect(engine.currentTime < start + 1.5)
+            #expect(player.playMode.contains("元数据命中"))
             try await wait { server.reports.withLock { $0 == ["Playing"] } }
             #expect(history.take(request) == nil)
         }
     }
 
-    @Test func historyKeepsOtherItemsButRejectsExpiredAndWrongPositions() async throws {
+    @Test func historyKeepsServersSeparateAndRejectsExpiredEntries() async throws {
         try await withMovie { session, _ in
             let item = try #require(session.item)
             let stream = try #require(session.stream)
@@ -194,11 +190,7 @@ struct PlaybackSessionTests {
             history.store(other)
             #expect(history.take(.emby(serverID: "wrong", itemID: item.id, resume: true)) == nil)
             #expect(history.take(.emby(serverID: "test", itemID: item.id, resume: true))?.startAt == 2)
-            let engine = try NativePlayerEngine()
-            history.stage(other, on: engine, headers: [:])
-            let fromStart = try #require(history.take(.emby(serverID: "other", itemID: item.id, resume: false)))
-            #expect(fromStart.resumeLoad == nil)
-            #expect(engine.state == .idle)
+            #expect(history.take(.emby(serverID: "other", itemID: item.id, resume: true))?.serverID == "other")
             first.preparedAt = .now - .seconds(301)
             history.store(first)
             #expect(history.take(.emby(serverID: "test", itemID: item.id, resume: true)) == nil)

@@ -237,7 +237,6 @@ struct HomeView: View {
                         let entry = resume[index]
                         HomeResumeCard(serverID: entry.serverID, item: entry.item, scale: scale)
                             .frame(width: 250 * scale)
-                            .modifier(ResumeOnHover(serverID: entry.serverID, item: entry.item))
                     }
                 }
                 .padding(.leading, inset)

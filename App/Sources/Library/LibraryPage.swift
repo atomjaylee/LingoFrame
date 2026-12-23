@@ -195,23 +195,6 @@ struct ServerLibrariesView: View {
     }
 }
 
-struct ResumeOnHover: ViewModifier {
-    let serverID: String
-    let item: EmbyItem
-    @Environment(AppModel.self) private var model
-    @State private var hovering = false
-
-    func body(content: Content) -> some View {
-        content
-            .onHover { hovering = $0 }
-            .task(id: hovering ? PlayRequest.emby(serverID: serverID, itemID: item.id, resume: true) : nil) {
-                guard hovering else { return }
-                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-                await model.prepareHistory([(serverID, item)], focused: true)
-            }
-    }
-}
-
 /// 这台服务器上没看完的片子，横版剧照卡片点击直接续播。
 private struct ResumeShelf: View {
     let serverID: String
@@ -228,7 +211,6 @@ private struct ResumeShelf: View {
                     ForEach(items) { item in
                         ItemCard(item: item, landscape: true)
                             .frame(width: 250)
-                            .modifier(ResumeOnHover(serverID: serverID, item: item))
                             .environment(\.embyClient, client)
                             .environment(\.embyServerID, serverID)
                     }

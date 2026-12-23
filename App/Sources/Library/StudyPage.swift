@@ -258,15 +258,7 @@ struct StudyPage: View {
     }
 }
 
-private extension AppModel {
-    func prepareStudyItem(_ source: StudySource) async {
-        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-        await preparePlayback(serverID: source.serverID, itemID: source.itemID, purpose: .metadata)
-    }
-}
-
 private struct StudyCover: View {
-    @Environment(AppModel.self) private var model
     let course: StudyCourse
     let server: ServerConnection?
     let state: StudyPageState
@@ -329,9 +321,6 @@ private struct StudyCover: View {
         .environment(\.colorScheme, .dark)
         .accessibilityLabel(action + " " + course.source.title)
         .onHover { hovered = $0 }.hoverTransition(value: hovered)
-        .task(id: hovered) {
-            if hovered { await model.prepareStudyItem(course.source) }
-        }
         .overlay(alignment: .topTrailing) {
             Menu { Button("移出在学", action: remove) } label: {
                 Image(systemName: "ellipsis").frame(width: 32, height: 32)
@@ -352,7 +341,6 @@ private struct StudyCover: View {
 }
 
 private struct StudyNoteRow: View {
-    @Environment(AppModel.self) private var model
     let note: StudyNote
     let study: StudyLibrary
     let server: String?
@@ -424,9 +412,6 @@ private struct StudyNoteRow: View {
         .padding(14)
         .background(.primary.opacity(hovered ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 14))
         .onHover { hovered = $0 }.hoverTransition(value: hovered)
-        .task(id: hovered) {
-            if hovered { await model.prepareStudyItem(note.source) }
-        }
     }
 }
 

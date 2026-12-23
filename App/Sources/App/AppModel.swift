@@ -191,23 +191,19 @@ final class AppModel {
         return servers.first { $0.id == id }
     }
 
-    private func beginPreparation(keeping opening: Task<Void, Never>? = nil) -> UInt64 {
+    private func beginPreparation() -> UInt64 {
         preparationGeneration &+= 1
-        if historyOpening != opening { historyOpening?.cancel() }
-        historyOpening = opening
-        history.cancelStage()
+        historyOpening?.cancel()
+        historyOpening = nil
         preparedPlayback?.openingTask?.cancel()
         preparedPlayback = nil
         return preparationGeneration
     }
 
-    /// 两个「继续观看」入口共用。依次准备片头，用户停留的那一项优先准备断点。
-    func prepareHistory(_ items: [(serverID: String, item: EmbyItem)], focused: Bool = false) async {
-        guard activeSession == nil, let first = items.first, !Task.isCancelled else { return }
-        // 光标落在正在预读的影片上时，让内核直接接管已经收到的片头。
-        let hit = history.entry(serverID: first.serverID, itemID: first.item.id)
-        let keep = focused && hit?.startAt == first.item.resumePositionSeconds && hit?.openingTask == historyOpening
-        let generation = beginPreparation(keeping: keep ? historyOpening : nil)
+    /// 首页和资源库共用最近几项的片头，播放时停止其余预读。
+    func prepareHistory(_ items: [(serverID: String, item: EmbyItem)]) async {
+        guard activeSession == nil, !items.isEmpty, !Task.isCancelled else { return }
+        let generation = beginPreparation()
         for (serverID, item) in items.prefix(ResumeHistory.limit) {
             guard generation == preparationGeneration, activeSession == nil, !Task.isCancelled else { return }
             guard let client = server(serverID)?.client.forPreloading() else { continue }
@@ -220,37 +216,26 @@ final class AppModel {
                 entry = loaded
                 history.store(entry)
             }
-            if focused, history.stage(entry, on: playbackEngine, headers: client.playbackHTTPHeaders) {
-                // 移开鼠标或离开页面时立即释放；指针不动也不让后台一直下载。
-                try? await Task.sleep(for: .seconds(6))
-                if generation == preparationGeneration { history.cancelStage() }
-                return
-            }
             let url = entry.stream.url
             guard !entry.stream.isDisc, !NativePlayerEngine.isPrewarmed(url: url) else { continue }
-            if let pending = historyOpening, pending == entry.openingTask, !pending.isCancelled { continue }
+            // 上一项读片头时就能查下一项的播放信息，视频数据仍逐个下载。
+            await historyOpening?.value
+            guard generation == preparationGeneration, activeSession == nil, !Task.isCancelled else { return }
             let task = Task.detached(priority: .utility) {
                 await NativePlayerEngine.prewarmResume(url: url, httpHeaders: client.playbackHTTPHeaders)
             }
             historyOpening = task
             entry.openingTask = task
             history.store(entry)
-            await task.value
-            if historyOpening == task { historyOpening = nil }
         }
     }
 
-    enum PlaybackPreparation { case metadata, detail }
-
-    func preparePlayback(serverID: String, itemID: String, purpose: PlaybackPreparation = .detail) async {
-        if purpose == .metadata, let preparedPlayback, preparedPlayback.isFresh,
-           preparedPlayback.serverID == serverID, preparedPlayback.item.id == itemID { return }
+    func preparePlayback(serverID: String, itemID: String) async {
         guard activeSession == nil, let client = server(serverID)?.client.forPreloading() else { return }
         let generation = beginPreparation()
         guard let entry = try? await PreparedPlayback.fetch(client, serverID: serverID, itemID: itemID),
               !Task.isCancelled, generation == preparationGeneration, activeSession == nil else { return }
         preparedPlayback = entry
-        guard purpose != .metadata else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard let self, generation == self.preparationGeneration, self.activeSession == nil else { return }
