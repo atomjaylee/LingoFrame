@@ -35,12 +35,13 @@ struct DiscThroughput {
         elapsed += response.elapsed
     }
 
-    /// 两条并发预读，原生路线要给分段和播放器预留两倍码率的带宽。
-    func supports(bytesPerSecond: Double) -> Bool {
+    /// 按两条预读连接合计。普通原盘留足跳转带宽，杜比视界优先保留原生显示路线。
+    func supports(bytesPerSecond: Double, isDolbyVision: Bool) -> Bool {
         guard elapsed > .zero, bytesPerSecond > 0 else { return false }
         let seconds: Double = elapsed / Duration.seconds(1)
         let singleConnection = Double(bytes) / seconds
-        return singleConnection * 2 >= bytesPerSecond * RemoteDiscSource.requiredHeadroom
+        let requiredHeadroom = isDolbyVision ? 2.0 : 10.0
+        return singleConnection * 2 >= bytesPerSecond * requiredHeadroom
     }
 }
 
@@ -156,7 +157,8 @@ final class RemoteDiscSource: @unchecked Sendable {
         let supported = bluray && info.videoHeight >= 720 && ["h264", "hevc"].contains(info.videoCodecName ?? "")
         let title = info.discTitles.first { $0.id == (info.selectedDiscTitleID ?? 0) }
         let size = Self.featureSize(title: title, clipInfo: reader.clipInfo, totalSize: totalSize)
-        let fast = (info.isDolbyVision || supported) && isFastEnough(size: size, duration: info.durationSeconds)
+        let fast = (info.isDolbyVision || supported) &&
+            isFastEnough(size: size, duration: info.durationSeconds, isDolbyVision: info.isDolbyVision)
         let selected = DiscVideoRoute(fastNative: fast, width: info.videoWidth, height: info.videoHeight, codec: info.videoCodecName)
         let index = selected == .accelerated ? DiscScrubIndex(reader.clipInfo) : nil
         lock.lock()
@@ -166,10 +168,6 @@ final class RemoteDiscSource: @unchecked Sendable {
         lock.unlock()
         return true
     }
-
-    /// 硬件路径要从分段开头下载，AVPlayer 还要另囤几秒。实测线速到码率的两倍才不卡，
-    /// 不够时跳转要等十几秒，之后还会断断续续。
-    static let requiredHeadroom = 2.0
 
     /// 单片段蓝光的 CLPI 在第 56 字节记录 192 字节源包的总数。花絮和其他版本不占正片带宽。
     /// 多片段和不完整的目录仍按整盘保守估算。
@@ -181,10 +179,10 @@ final class RemoteDiscSource: @unchecked Sendable {
     }
 
     /// 盘头和探测目录、视频流时实际读取的块共同决定路线，不额外下载测速数据。
-    private func isFastEnough(size: Int64, duration: Double) -> Bool {
+    private func isFastEnough(size: Int64, duration: Double, isDolbyVision: Bool) -> Bool {
         guard duration > 0 else { return false }
         lock.lock(); defer { lock.unlock() }
-        return openingThroughput.supports(bytesPerSecond: Double(size) / duration)
+        return openingThroughput.supports(bytesPerSecond: Double(size) / duration, isDolbyVision: isDolbyVision)
     }
 
     func retain() {

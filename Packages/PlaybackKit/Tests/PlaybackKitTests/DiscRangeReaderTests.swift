@@ -67,15 +67,33 @@ import Testing
         response.received(720_000, at: first + .milliseconds(60))
         samples.include(response)
     }
-    // 每连接 96 Mbps，两条并发能为 80 Mbps 影片留出两倍余量。
-    #expect(samples.supports(bytesPerSecond: 10_000_000))
-    #expect(!samples.supports(bytesPerSecond: 13_000_000))
+    // 每连接 96 Mbps，两条并发恰好达到普通原盘 19.2 Mbps 的十倍。
+    #expect(samples.supports(bytesPerSecond: 2_400_000, isDolbyVision: false))
+    #expect(!samples.supports(bytesPerSecond: 2_500_000, isDolbyVision: false))
     var slow = DiscThroughput()
     slow.received(64 * 1024, at: start)
     slow.received(1_000_000, at: start + .milliseconds(250))
     samples.include(slow)
-    #expect(!samples.supports(bytesPerSecond: 10_000_000))
-    #expect(!DiscThroughput().supports(bytesPerSecond: 1))
+    #expect(!samples.supports(bytesPerSecond: 2_400_000, isDolbyVision: false))
+    #expect(!DiscThroughput().supports(bytesPerSecond: 1, isDolbyVision: true))
+}
+
+@Test func nativeDiscRouteUsesCombinedBandwidthAndPreservesDolbyVision() {
+    func supports(_ multiple: Double, dolbyVision: Bool) -> Bool {
+        let start = ContinuousClock.now
+        var sample = DiscThroughput()
+        sample.received(64 * 1024, at: start)
+        sample.received(Int(1_000_000 * multiple / 2), at: start + .seconds(1))
+        return sample.supports(bytesPerSecond: 1_000_000, isDolbyVision: dolbyVision)
+    }
+
+    #expect(!supports(9, dolbyVision: false))
+    #expect(!supports(9.99, dolbyVision: false))
+    #expect(supports(10, dolbyVision: false))
+    #expect(supports(12.5, dolbyVision: false))
+    #expect(!supports(1.99, dolbyVision: true))
+    #expect(supports(2, dolbyVision: true))
+    #expect(supports(9, dolbyVision: true))
 }
 
 private let totalBytes = 3 * 1024 * 1024 + 123
