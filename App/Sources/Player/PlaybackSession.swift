@@ -15,10 +15,77 @@ struct PreparedPlayback {
     var startAt: Double?
     var isPrewarmed: Bool
     var openingTask: Task<Void, Never>?
+    var resumeLoad: Task<Void, Error>?
     var preparedAt: ContinuousClock.Instant = .now
 
     // 预热下一集最多提前五分钟。超过这个窗口后重新获取直链和续播位置。
     var isFresh: Bool { preparedAt.duration(to: .now) < .seconds(300) }
+
+    static func fetch(_ client: EmbyClient, serverID: String, itemID: String) async throws -> Self {
+        async let itemRequest = client.item(itemID)
+        async let infoRequest = client.playbackInfo(itemID: itemID, profile: .native)
+        let (item, info) = try await (itemRequest, infoRequest)
+        let stream = try client.resolveOriginalStream(itemID: itemID, info: info)
+        return Self(serverID: serverID, item: item, stream: stream,
+                    startAt: item.resumePositionSeconds, isPrewarmed: false)
+    }
+}
+
+/// 历史卡片只保留少量片头。鼠标停留时，才用空闲播放器准备其中一个断点。
+@MainActor
+final class ResumeHistory {
+    static let limit = 4
+    private var entries: [PreparedPlayback] = []
+    private var staged: (entry: PreparedPlayback, engine: NativePlayerEngine, audio: String?)?
+
+    func entry(serverID: String, itemID: String) -> PreparedPlayback? {
+        entries.first { $0.isFresh && $0.serverID == serverID && $0.item.id == itemID }
+    }
+
+    func store(_ entry: PreparedPlayback) {
+        entries.removeAll { !$0.isFresh || ($0.serverID == entry.serverID && $0.item.id == entry.item.id) }
+        entries.insert(entry, at: 0)
+        if entries.count > Self.limit { entries.removeLast().openingTask?.cancel() }
+    }
+
+    private var audio: String? { UserDefaults.standard.string(forKey: AudioOutputMode.defaultsKey) }
+
+    @discardableResult
+    func stage(_ entry: PreparedPlayback, on engine: NativePlayerEngine, headers: [String: String]) -> Bool {
+        guard entry.isFresh, let start = entry.startAt, start > 0, !entry.stream.isDisc,
+              !entry.stream.prefersDirectVideo, engine.state == .idle, staged == nil else { return false }
+        var ready = entry
+        ready.resumeLoad = Task {
+            try Task.checkCancellation()
+            engine.beginStartupMeasurement(context: "准备断点")
+            try await engine.load(url: entry.stream.url, id: entry.item.id, startAt: start, autoplay: false,
+                                  durationHint: entry.item.runTimeTicks.map { Ticks.seconds($0) }, httpHeaders: headers)
+        }
+        staged = (ready, engine, audio)
+        return true
+    }
+
+    func cancelStage() {
+        guard let staged else { return }
+        self.staged = nil
+        staged.entry.resumeLoad?.cancel()
+        staged.engine.stop()
+    }
+
+    func take(_ request: PlayRequest) -> PreparedPlayback? {
+        defer { cancelStage() }
+        guard case .emby(let server, let id, let resume) = request else { return nil }
+        let match = entry(serverID: server, itemID: id)
+        entries.removeAll { !$0.isFresh || ($0.serverID == server && $0.item.id == id) }
+        if resume, let staged, staged.entry.isFresh, staged.audio == audio,
+           staged.entry.serverID == server, staged.entry.item.id == id,
+           staged.entry.stream.url == match?.stream.url, staged.entry.startAt == match?.startAt,
+           !staged.engine.state.isFailed {
+            self.staged = nil
+            return staged.entry
+        }
+        return match
+    }
 }
 
 /// 打开播放窗口的请求。作为窗口的值，必须可编码。
@@ -219,7 +286,13 @@ final class PlaybackSession {
 
     private func load(_ request: PlayRequest, prepared: PreparedPlayback? = nil, from position: Double?) async {
         let generation = beginLoad()
-        finishCurrent()
+        // 新窗口接管已定位的内核。换片、重播和重试仍然先关闭原会话。
+        let resumeLoad: Task<Void, Error>?
+        if lastRequest == nil, let prepared, prepared.isFresh, prepared.serverID == serverID,
+           request == .emby(serverID: prepared.serverID, itemID: prepared.item.id, resume: true) {
+            resumeLoad = prepared.resumeLoad
+        } else { resumeLoad = nil }
+        if resumeLoad == nil { finishCurrent() }
         guard generation == loadGeneration else { return }
         lastRequest = request
         restartPosition = position
@@ -255,8 +328,8 @@ final class PlaybackSession {
         }
         guard let client else { errorMessage = "请先登录 Emby"; return }
         let hit = prepared.flatMap { $0.isFresh && $0.item.id == itemID && $0.serverID == serverID ? $0 : nil }
-        let mode = hit.map { $0.isPrewarmed ? "预热命中" : "元数据命中" }
-        engine.beginStartupMeasurement(context: "Emby " + (mode ?? "冷启动"))
+        let mode = hit.map { resumeLoad != nil ? "断点命中" : ($0.isPrewarmed ? "预热命中" : "元数据命中") }
+        if resumeLoad == nil { engine.beginStartupMeasurement(context: "Emby " + (mode ?? "冷启动")) }
         do {
             let item: EmbyItem
             let stream: ResolvedStream
@@ -279,7 +352,7 @@ final class PlaybackSession {
             playMode = (stream.prefersDirectVideo ? "直接解码" : "Apple 原生显示管线") + (mode.map { "（\($0)）" } ?? "")
             log.info("播放 \(itemID, privacy: .public) 路线 \(self.playMode, privacy: .public)")
             try await loadVideo(url: stream.url, generation: generation, start: start,
-                                allowMenu: !studying && position == nil)
+                                allowMenu: !studying && position == nil, resumeLoad: resumeLoad)
             guard generation == loadGeneration else { return }
             observePlayback(generation: generation)
         } catch {
@@ -305,14 +378,21 @@ final class PlaybackSession {
     }
 
     /// 本地、媒体库和预热入口共用。先静默准备正片，确认是蓝光后才打开菜单。
-    private func loadVideo(url: URL, generation: UInt64, start: Double? = nil, allowMenu: Bool = true) async throws {
+    private func loadVideo(url: URL, generation: UInt64, start: Double? = nil, allowMenu: Bool = true,
+                           resumeLoad: Task<Void, Error>? = nil) async throws {
         let menuFirst = allowMenu && hasDiscMenu &&
             UserDefaults.standard.string(forKey: BluRayStart.defaultsKey) == BluRayStart.menu.rawValue
         openingDiscMenu = menuFirst
         defer { if generation == loadGeneration { openingDiscMenu = false } }
-        try await engine.load(url: url, id: item?.id, startAt: start, autoplay: !menuFirst,
-                              durationHint: durationHint, httpHeaders: client?.playbackHTTPHeaders ?? [:],
-                              preferDirectVideo: stream?.prefersDirectVideo ?? false)
+        if let resumeLoad, (try? await resumeLoad.value) != nil, !engine.state.isFailed {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            engine.play()
+        } else {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            try await engine.load(url: url, id: item?.id, startAt: start, autoplay: !menuFirst,
+                                  durationHint: durationHint, httpHeaders: client?.playbackHTTPHeaders ?? [:],
+                                  preferDirectVideo: stream?.prefersDirectVideo ?? false)
+        }
         guard generation == loadGeneration, !Task.isCancelled else { return }
         await restoreDiscTitle(at: start)
         guard generation == loadGeneration, !Task.isCancelled else { return }

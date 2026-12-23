@@ -114,6 +114,8 @@ final class AppModel {
     /// 每次停止上报送达后递增；首页、资源库和详情页把它放进加载任务的 id，关掉播放器回来就是最新进度。
     private(set) var watchProgressRevision: UInt64 = 0
     @ObservationIgnored private var preparedPlayback: PreparedPlayback?
+    @ObservationIgnored private let history = ResumeHistory()
+    @ObservationIgnored private var historyOpening: Task<Void, Never>?
     @ObservationIgnored private var preparationGeneration: UInt64 = 0
 
     @ObservationIgnored private let accountStore: AccountStore
@@ -189,48 +191,73 @@ final class AppModel {
         return servers.first { $0.id == id }
     }
 
-    enum PlaybackPreparation { case metadata, resume, detail }
-
-    func preparePlayback(serverID: String, itemID: String, purpose: PlaybackPreparation = .detail) async {
-        if let preparedPlayback, preparedPlayback.isFresh,
-           preparedPlayback.serverID == serverID, preparedPlayback.item.id == itemID,
-           purpose == .metadata || (purpose == .resume && preparedPlayback.openingTask != nil) { return }
-        guard activeSession == nil, let client = server(serverID)?.client.forPreloading() else { return }
+    private func beginPreparation(keeping opening: Task<Void, Never>? = nil) -> UInt64 {
+        preparationGeneration &+= 1
+        if historyOpening != opening { historyOpening?.cancel() }
+        historyOpening = opening
+        history.cancelStage()
         preparedPlayback?.openingTask?.cancel()
         preparedPlayback = nil
-        preparationGeneration &+= 1
-        let generation = preparationGeneration
-        do {
-            async let itemRequest = client.item(itemID)
-            async let infoRequest = client.playbackInfo(itemID: itemID, profile: .native)
-            let (item, info) = try await (itemRequest, infoRequest)
-            try Task.checkCancellation()
-            guard activeSession == nil, generation == preparationGeneration else { return }
-            let stream = try client.resolveOriginalStream(itemID: itemID, info: info)
-            let start = item.resumePositionSeconds
-            preparedPlayback = PreparedPlayback(serverID: serverID, item: item, stream: stream,
-                                                startAt: start, isPrewarmed: false)
-            guard purpose != .metadata else { return }
-            if purpose == .resume {
-                preparedPlayback?.openingTask = Task.detached(priority: .utility) {
-                    await NativePlayerEngine.prewarmResume(url: stream.url, httpHeaders: client.playbackHTTPHeaders)
-                }
+        return preparationGeneration
+    }
+
+    /// 两个「继续观看」入口共用。依次准备片头，用户停留的那一项优先准备断点。
+    func prepareHistory(_ items: [(serverID: String, item: EmbyItem)], focused: Bool = false) async {
+        guard activeSession == nil, let first = items.first, !Task.isCancelled else { return }
+        // 光标落在正在预读的影片上时，让内核直接接管已经收到的片头。
+        let hit = history.entry(serverID: first.serverID, itemID: first.item.id)
+        let keep = focused && hit?.startAt == first.item.resumePositionSeconds && hit?.openingTask == historyOpening
+        let generation = beginPreparation(keeping: keep ? historyOpening : nil)
+        for (serverID, item) in items.prefix(ResumeHistory.limit) {
+            guard generation == preparationGeneration, activeSession == nil, !Task.isCancelled else { return }
+            guard let client = server(serverID)?.client.forPreloading() else { continue }
+            var entry: PreparedPlayback
+            if let hit = history.entry(serverID: serverID, itemID: item.id), hit.startAt == item.resumePositionSeconds {
+                entry = hit
+            } else {
+                guard let loaded = try? await PreparedPlayback.fetch(client, serverID: serverID, itemID: item.id) else { continue }
+                guard generation == preparationGeneration, activeSession == nil, !Task.isCancelled else { return }
+                entry = loaded
+                history.store(entry)
+            }
+            if focused, history.stage(entry, on: playbackEngine, headers: client.playbackHTTPHeaders) {
+                // 移开鼠标或离开页面时立即释放；指针不动也不让后台一直下载。
+                try? await Task.sleep(for: .seconds(6))
+                if generation == preparationGeneration { history.cancelStage() }
                 return
             }
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, generation == self.preparationGeneration, self.activeSession == nil else { return }
-                await PlaybackSession.prefetchSubtitles(client: client, itemID: item.id, source: stream.mediaSource)
+            let url = entry.stream.url
+            guard !entry.stream.isDisc, !NativePlayerEngine.isPrewarmed(url: url) else { continue }
+            if let pending = historyOpening, pending == entry.openingTask, !pending.isCancelled { continue }
+            let task = Task.detached(priority: .utility) {
+                await NativePlayerEngine.prewarmResume(url: url, httpHeaders: client.playbackHTTPHeaders)
             }
-            // 普通视频分两次预热，点播放时已经完成的小段也能被接管。
-            preparedPlayback?.openingTask = Task.detached(priority: .userInitiated) {
-                await NativePlayerEngine.prewarmOpening(url: stream.url, httpHeaders: client.playbackHTTPHeaders)
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            // 预热失败不影响正常播放，点击后仍会走完整加载。
-            if generation == preparationGeneration { preparedPlayback = nil }
+            historyOpening = task
+            entry.openingTask = task
+            history.store(entry)
+            await task.value
+            if historyOpening == task { historyOpening = nil }
+        }
+    }
+
+    enum PlaybackPreparation { case metadata, detail }
+
+    func preparePlayback(serverID: String, itemID: String, purpose: PlaybackPreparation = .detail) async {
+        if purpose == .metadata, let preparedPlayback, preparedPlayback.isFresh,
+           preparedPlayback.serverID == serverID, preparedPlayback.item.id == itemID { return }
+        guard activeSession == nil, let client = server(serverID)?.client.forPreloading() else { return }
+        let generation = beginPreparation()
+        guard let entry = try? await PreparedPlayback.fetch(client, serverID: serverID, itemID: itemID),
+              !Task.isCancelled, generation == preparationGeneration, activeSession == nil else { return }
+        preparedPlayback = entry
+        guard purpose != .metadata else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, generation == self.preparationGeneration, self.activeSession == nil else { return }
+            await PlaybackSession.prefetchSubtitles(client: client, itemID: itemID, source: entry.stream.mediaSource)
+        }
+        preparedPlayback?.openingTask = Task.detached(priority: .userInitiated) {
+            await NativePlayerEngine.prewarmOpening(url: entry.stream.url, httpHeaders: client.playbackHTTPHeaders)
         }
     }
 
@@ -252,12 +279,15 @@ final class AppModel {
     func showPlayer(_ request: PlayRequest, using _: OpenWindowAction) {
         // 详情页预热请求可能还在网络途中；先失效，避免它回来后覆盖用户刚点开的集数。
         preparationGeneration &+= 1
+        let recent = history.take(request)
+        if historyOpening != recent?.openingTask { historyOpening?.cancel() }
+        historyOpening = nil
         if let resource = request.resource, preparedPlayback?.serverID == resource.serverID,
            preparedPlayback?.item.id == resource.itemID {
             // 匹配的预热由播放窗口接管。
         } else {
             preparedPlayback?.openingTask?.cancel()
-            preparedPlayback = nil
+            preparedPlayback = recent
         }
         playRequest = request
         playRequestRevision &+= 1

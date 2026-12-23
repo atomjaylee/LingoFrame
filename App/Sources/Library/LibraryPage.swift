@@ -190,7 +190,25 @@ struct ServerLibrariesView: View {
             let loaded = await server.client.continueWatching().map(\.item)
             guard !Task.isCancelled else { return }
             resume = loaded
+            await model.prepareHistory(loaded.map { (server.id, $0) })
         }
+    }
+}
+
+struct ResumeOnHover: ViewModifier {
+    let serverID: String
+    let item: EmbyItem
+    @Environment(AppModel.self) private var model
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering = $0 }
+            .task(id: hovering ? PlayRequest.emby(serverID: serverID, itemID: item.id, resume: true) : nil) {
+                guard hovering else { return }
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                await model.prepareHistory([(serverID, item)], focused: true)
+            }
     }
 }
 
@@ -210,6 +228,7 @@ private struct ResumeShelf: View {
                     ForEach(items) { item in
                         ItemCard(item: item, landscape: true)
                             .frame(width: 250)
+                            .modifier(ResumeOnHover(serverID: serverID, item: item))
                             .environment(\.embyClient, client)
                             .environment(\.embyServerID, serverID)
                     }
