@@ -29,6 +29,19 @@ import Testing
     #expect(returns == 1)
 }
 
+@Test @MainActor func transparentStartupLayerDoesNotHideSkipIntro() throws {
+    let primary = try NativePlayerEngine()
+    let menu = DiscMenuPlayer(primary: primary) { _ in }
+    let stream = MenuStream(serial: 1) {}
+    defer { stream.close(); menu.stop(); primary.stop() }
+    menu.handle(.menu(true))
+    menu.handle(.image(width: 1, height: 1, background: false, bytes: Data([255, 255, 255, 0])))
+    menu.handle(.playlist(stream, duration: 33.5, start: 0, title: -1))
+    #expect(menu.playingIntro)
+    menu.handle(.image(width: 1, height: 1, background: false, bytes: Data([0, 0, 0, 255])))
+    #expect(!menu.playingIntro)
+}
+
 @Test func menuStreamHonorsPartialReadsAndStopsAtPlaylistBoundary() {
     let stream = MenuStream(serial: 1) { Issue.record("不应跨过播放列表继续预读") }
     stream.supply(Data([1, 2, 3, 4]))

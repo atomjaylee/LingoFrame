@@ -328,7 +328,7 @@ open_disc:;
 
     unsigned serial=0, playlist=0, audio=0, sub=0, show_sub=0;
     int pending=0, reading=0, waiting=0, still=0, draining=0, notifyEnd=0;
-    int menu_open=0, menu_input=0, confirming=0;
+    int menu_open=0, menu_input=0, confirming=0, at_top=0;
     MenuSelection selection={0};
     uint8_t data[61440];
     struct pollfd fd={control,POLLIN,0};
@@ -397,9 +397,14 @@ open_disc:;
             }
             n=bd_read_ext(bd,data,length,&ev);
         }
-        // 部分 HDMV 光盘必须先运行片头中的初始化指令。直达菜单失败时，从干净的导航状态重试一次。
-        if ((n<0 || ev.event==BD_EVENT_ERROR) && !firstPlay && !serial &&
-            !info->bdj_detected && info->first_play_supported && info->top_menu_supported) {
+        // 混合盘的 HDMV 主菜单可能只是空指令，必须由首次播放入口启动 Java 菜单。
+        // HDMV 指令同步执行完且事件已读空才重试，不能打断已跳转的异步 Java 标题。
+        if (ev.event==BD_EVENT_TITLE) at_top=ev.param==BLURAY_TITLE_TOP_MENU;
+        int empty_top=at_top && info->top_menu && !info->top_menu->bdj &&
+                      !ev.event && !n && !pending && !menu_open;
+        int hdmv_error=!info->bdj_detected && (n<0 || ev.event==BD_EVENT_ERROR);
+        if (!firstPlay && !serial && info->first_play_supported && info->top_menu_supported &&
+            (empty_top || hdmv_error)) {
             firstPlay=1;
             bd_close(bd);
             goto open_disc;

@@ -170,6 +170,7 @@ public final class DiscMenuPlayer {
             if let subtitle { changedSubtitle = subtitle }
         case .tracks(let audio, let subtitle): self.audio = audio; self.subtitle = subtitle
         case .playlist(let stream, let duration, let start, let title):
+            let firstVideo = serial == 0
             serial = stream.serial
             if showingDVDStill { background = nil; showingDVDStill = false }
             armTimeout()
@@ -211,6 +212,13 @@ public final class DiscMenuPlayer {
                     finished(nil)
                 }
             } else {
+                // 有些 Java 菜单在片头前就打开了全透明的按钮层，仍应允许跳过片头。
+                if firstVideo, background == nil, let data = overlay?.dataProvider?.data,
+                   let bytes = CFDataGetBytePtr(data),
+                   stride(from: 3, to: CFDataGetLength(data), by: 4).allSatisfy({ bytes[$0] == 0 }) {
+                    overlay = nil
+                    hadMenu = false
+                }
                 startVideo(stream, duration: duration)
             }
         case .end(let freeze, let seconds): still = freeze; hold = seconds

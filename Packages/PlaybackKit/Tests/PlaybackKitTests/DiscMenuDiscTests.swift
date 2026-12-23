@@ -150,8 +150,8 @@ struct DiscMenuDiscTests {
         #expect(await s.wait(4) { s.menu.overlay != nil })
     }
 
-    @Test func javaMenuRunsWithBundledRuntime() async throws {
-        let s = try await Session("java", load: false, stallLimit: 40)
+    @Test(arguments: ["java", "mixed"]) func javaMenuRunsWithBundledRuntime(_ name: String) async throws {
+        let s = try await Session(name, load: false, stallLimit: 40)
         defer { s.close() }
         #expect(await s.wait(45) { s.menu.interactive && pixel(s.menu.overlay, 200, 150) == [255, 0, 0, 255] })
         #expect(s.menu.overlay?.width == 1920)

@@ -4,6 +4,7 @@
 menu/  图形菜单：正片 90 秒、加长版 80 秒、花絮 25 秒，附带一个残留的 AACS 目录
 intro/ 同上，但打开菜单前先播放 8 秒片头
 java/  Java 菜单
+mixed/ 直达主菜单无动作，需由首次播放指令启动 Java 菜单
 menu.iso 与 menu/ 内容相同
 """
 from pathlib import Path
@@ -112,6 +113,14 @@ def graphic_disc(root, clips, intro):
     (base / 'MovieObject.bdmv').write_bytes(b'MOBJ0200' + bytes(32) + size4(l(0) + w(len(objects)) + b''.join(objects)))
 
 
+def mixed_disc(root):
+    shutil.copytree(out / 'java', root)
+    base = root / 'BDMV'
+    (base / 'index.bdmv').write_bytes(index(hdmv(0), hdmv(1), [bdj(b'00000')]))
+    objects = program(jump_title(1)) + program(nav(0, 0))
+    (base / 'MovieObject.bdmv').write_bytes(b'MOBJ0200' + bytes(32) + size4(l(0) + w(2) + objects))
+
+
 def java_disc(root, clips):
     base = root / 'BDMV'
     write_streams(base, clips)
@@ -148,4 +157,5 @@ if __name__ == '__main__':
                     '-o', out / 'menu.iso', out / 'menu'], check=True)
     graphic_disc(out / 'intro', clips, intro=True)
     java_disc(out / 'java', clips)
+    mixed_disc(out / 'mixed')
     print('测试原盘已生成：', out, file=sys.stderr)
