@@ -11,11 +11,20 @@ final class MenuStream: IOReader, @unchecked Sendable {
     private let lock = NSCondition()
     private var data = Data()
     private var ended = false
+    private var suspended = false
+    private let readTimeout: TimeInterval
     private var requested = true  // 切换播放列表时首包与通知一起送达
 
-    init(serial: UInt32, request: @Sendable @escaping () -> Void) {
+    init(serial: UInt32, readTimeout: TimeInterval = 25, request: @Sendable @escaping () -> Void) {
         self.serial = serial
+        self.readTimeout = readTimeout
         self.request = request
+    }
+
+    func setSuspended(_ value: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        suspended = value
+        lock.broadcast()
     }
 
     func supply(_ bytes: Data) {
@@ -31,11 +40,13 @@ final class MenuStream: IOReader, @unchecked Sendable {
         guard let buffer, size > 0 else { return -1 }
         lock.lock(); defer { lock.unlock() }
         while data.isEmpty && !ended {
+            // 返回正片时菜单进程会暂停，用户看电影的时间不能算作读盘超时。
+            if suspended { lock.wait(); continue }
             if !requested {
                 requested = true
                 request()
             }
-            if !lock.wait(until: Date().addingTimeInterval(25)) { return -1 }
+            if !lock.wait(until: Date().addingTimeInterval(readTimeout)), !suspended && data.isEmpty && !ended { return -1 }
         }
         let count = min(data.count, Int(size))
         if count > 0 {
@@ -99,7 +110,12 @@ enum DiscMessage: Sendable {
 
     /// 在读盘线程准备好图层，主线程只替换当前画面。
     static func image(width: Int, height: Int, background: Bool, bytes: Data) -> DiscMessage {
-        guard width > 0, height > 0, let provider = CGDataProvider(data: bytes as CFData) else {
+        // Java 菜单在片头前后都可能送来全透明帧，空画布不能当作可操作的菜单。
+        let visible = bytes.withUnsafeBytes { (pixels: UnsafeRawBufferPointer) in
+            for i in stride(from: 3, to: pixels.count, by: 4) where pixels[i] != 0 { return true }
+            return false
+        }
+        guard width > 0, height > 0, visible, let provider = CGDataProvider(data: bytes as CFData) else {
             return .image(background: background, frame: nil)
         }
         let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -217,12 +233,14 @@ final class DiscMenuTransport: @unchecked Sendable {
     @MainActor func suspend() -> Bool {
         guard !suspended, process.isRunning, process.suspend() else { return false }
         suspended = true
+        activeStream.withLock { $0 }?.setSuspended(true)
         return true
     }
 
     @MainActor func resume() -> Bool {
         guard suspended, process.isRunning, process.resume() else { return false }
         suspended = false
+        activeStream.withLock { $0 }?.setSuspended(false)
         return true
     }
 

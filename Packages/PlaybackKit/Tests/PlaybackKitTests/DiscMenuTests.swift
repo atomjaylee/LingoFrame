@@ -19,7 +19,7 @@ import Testing
     var returns = 0
     let menu = DiscMenuPlayer(primary: primary) { _ in returns += 1 }
     menu.stallLimit = 1
-    menu.handle(.image(width: 1, height: 1, background: false, bytes: Data(count: 4)))
+    menu.handle(.image(width: 1, height: 1, background: false, bytes: Data([0, 0, 0, 255])))
     menu.handle(.menu(false))
     menu.handle(.menu(true))
     try await Task.sleep(for: .milliseconds(1200))
@@ -27,6 +27,20 @@ import Testing
     menu.handle(.menu(false))
     try await Task.sleep(for: .milliseconds(1300))
     #expect(returns == 1)
+}
+
+@Test @MainActor func clearedMenuWithoutVideoCannotWaitForever() async throws {
+    let primary = try NativePlayerEngine()
+    defer { primary.stop() }
+    var returned = false
+    let menu = DiscMenuPlayer(primary: primary) { _ in returned = true }
+    menu.stallLimit = 1
+    menu.handle(.menu(true))
+    menu.handle(.image(width: 1, height: 1, background: false, bytes: Data([0, 0, 0, 255])))
+    menu.handle(.image(background: false, frame: nil))
+    #expect(menu.loading)
+    try await Task.sleep(for: .milliseconds(1300))
+    #expect(returned)
 }
 
 @Test @MainActor func transparentStartupLayerDoesNotHideSkipIntro() throws {
@@ -38,6 +52,9 @@ import Testing
     menu.handle(.image(width: 1, height: 1, background: false, bytes: Data([255, 255, 255, 0])))
     menu.handle(.playlist(stream, duration: 33.5, start: 0, title: -1))
     #expect(menu.playingIntro)
+    menu.handle(.image(width: 1, height: 1, background: false, bytes: Data(count: 4)))
+    #expect(menu.playingIntro)
+    #expect(menu.overlay == nil)
     menu.handle(.image(width: 1, height: 1, background: false, bytes: Data([0, 0, 0, 255])))
     #expect(!menu.playingIntro)
 }
@@ -52,6 +69,20 @@ import Testing
     #expect(stream.read(&bytes, size: 2) == 2)
     #expect(bytes == [3, 4])
     #expect(stream.read(&bytes, size: 2) == 0)
+}
+
+@Test func suspendedMenuStreamCanResumeAfterReadTimeout() async throws {
+    let stream = MenuStream(serial: 1, readTimeout: 0.1) {}
+    stream.setSuspended(true)
+    let read = Task.detached {
+        var byte: UInt8 = 0
+        return stream.read(&byte, size: 1) == 1 && byte == 42
+    }
+    defer { stream.close() }
+    try await Task.sleep(for: .milliseconds(250))
+    stream.setSuspended(false)
+    stream.supply(Data([42]))
+    #expect(await read.value)
 }
 
 @Test func dvdMenuStillAllowsDecoderToRewindWithoutCrossingFrame() {

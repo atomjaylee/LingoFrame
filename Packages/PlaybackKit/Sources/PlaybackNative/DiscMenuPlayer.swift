@@ -207,6 +207,11 @@ public final class DiscMenuPlayer {
         case .image(let bg, let image):
             if bg { background = image } else { overlay = image }
             if image != nil { loading = false; hadMenu = true }
+            // 有些盘清空图层后没有发出关闭菜单事件。无画面时重新计时，空帧不能反复续期。
+            if !loading, overlay == nil, background == nil, video == nil {
+                loading = true
+                armTimeout()
+            }
         case .menu(let value):
             interactive = value
             if !value { armTimeout() }
@@ -257,13 +262,7 @@ public final class DiscMenuPlayer {
                     finishFeature()
                 }
             } else {
-                // 有些 Java 菜单在片头前就打开了全透明的按钮层，仍应允许跳过片头。
-                if firstVideo, background == nil, let data = overlay?.dataProvider?.data,
-                   let bytes = CFDataGetBytePtr(data),
-                   stride(from: 3, to: CFDataGetLength(data), by: 4).allSatisfy({ bytes[$0] == 0 }) {
-                    overlay = nil
-                    hadMenu = false
-                }
+                if firstVideo, background == nil, overlay == nil { hadMenu = false }
                 startVideo(stream, duration: duration)
             }
         case .end(let freeze, let seconds):
