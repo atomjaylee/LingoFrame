@@ -136,7 +136,21 @@ jobs:
           test -x "$PIXON_TEST_FFMPEG"
           # 播放器和蓝光菜单测试共用窗口与音视频设备，组内按顺序执行。
           swift test --package-path Packages/PlaybackKit --no-parallel
-          swift test --package-path App --scratch-path Packages/PlaybackKit/.build --no-parallel
+
+      - name: Run PlaybackSessionTests
+        if: matrix.target == 'tests'
+        run: |
+          set -euo pipefail
+          export PIXON_TEST_FFMPEG="$(command -v ffmpeg)"
+          test -x "$PIXON_TEST_FFMPEG"
+          # 两个 Swift 包共用构建目录可能会重跑上一个测试程序。零匹配时 swift test 也会返回成功。
+          log="$RUNNER_TEMP/playback-session.log"
+          NO_COLOR=1 swift test --package-path App --scratch-path App/.build --no-parallel \
+            --filter PlaybackSessionTests 2>&1 | tee "$log"
+          grep -Fq 'Suite PlaybackSessionTests passed' "$log" && grep -Eq 'Test run with [1-9][0-9]* tests? .*passed' "$log" || {
+            echo "::error::未确认播放会话测试实际执行并通过"
+            exit 1
+          }
 
       - name: Build Release app
         if: matrix.target != 'tests'
