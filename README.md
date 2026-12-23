@@ -58,4 +58,4 @@ bash Tools/package-macos.sh "$app" x86_64 build/Pixon-Intel-x86_64.dmg
 bash Tools/package-macos.sh "$app" arm64 build/Pixon-Apple-Silicon-arm64.dmg
 ```
 
-推送 `master` 或 `v主版本.次版本.补丁版本` 标签会触发[自动发布](.github/workflows/build-macos.yml)。测试和两个安装包校验通过后才会发布。只想验证时，手动运行工作流并取消勾选「发布到 GitHub Release」。日常补丁号[自动计算](.github/scripts/version.sh)，切换版本系列时再改 [project.yml](project.yml)。
+推送 `master` 或 `v主版本.次版本.补丁版本` 标签会触发[自动发布](.github/workflows/build-macos.yml)。Intel 和 Apple Silicon 并行打包，两个安装包均校验通过后发布。打包流程不运行测试。只想生成安装包时，手动运行工作流并取消勾选「发布到 GitHub Release」。日常补丁号[自动计算](.github/scripts/version.sh)，切换版本系列时再改 [project.yml](project.yml)。

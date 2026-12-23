@@ -1,6 +1,12 @@
 #!/bin/bash
 # 保留 SwiftLibass 的 Swift 接口，用校验过的源码替换它自带的旧版 macOS 静态库。
 set -euo pipefail
+# 自动打包只需要目标架构，本地不传参数仍生成通用库。
+case "${1:-universal}" in
+    universal) arches=(x86_64 arm64) ;;
+    x86_64|arm64) arches=("$1") ;;
+    *) echo "不支持的处理器架构：$1" >&2; exit 1 ;;
+esac
 cd "$(dirname "$0")/../.."
 root="$PWD"
 work="$root/build/Subtitles"
@@ -53,7 +59,7 @@ build_meson() {
     meson install -C "$out/$name" --no-rebuild
 }
 
-for arch in x86_64 arm64; do
+for arch in "${arches[@]}"; do
     out="$work/$arch"
     prefix="$out/install"
     export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" PKG_CONFIG_PATH=""
@@ -91,7 +97,7 @@ EOF
     build_meson libass-0.17.5 -Dcoretext=enabled -Dfontconfig=enabled -Dasm=enabled
 done
 
-# 两个架构合成同一 macOS 切片，沿用 SwiftLibass 的包定义和模块名称。
+# 沿用 SwiftLibass 的包定义和模块名称。
 package="$root/build/swift-libass"
 wrapper="$src/swift-libass-1.5.0"
 mkdir -p "$package/Libraries/XCFrameworks"
@@ -102,8 +108,12 @@ bundle() {
     local xc="$package/Libraries/XCFrameworks/$target.xcframework"
     rm -rf "$dir/Headers"
     mkdir -p "$dir/Headers/$module"
-    lipo -create "$work"/{x86_64,arm64}/install/lib/"$name.a" -output "$dir/$name.a"
-    lipo "$dir/$name.a" -verify_arch x86_64 arm64
+    if [[ ${#arches[@]} == 1 ]]; then
+        cp "$prefix/lib/$name.a" "$dir/$name.a"
+    else
+        lipo -create "$work"/{x86_64,arm64}/install/lib/"$name.a" -output "$dir/$name.a"
+    fi
+    lipo "$dir/$name.a" -verify_arch "${arches[@]}"
     cp -R "$prefix/include/$headers" "$dir/Headers/$module/"
     cp "$wrapper/Libraries/ModuleMaps/$module/module.modulemap" "$dir/Headers/$module/"
     rm -rf "$xc"

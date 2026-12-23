@@ -10,14 +10,17 @@ stamp = Path("build/input-times.json")
 
 
 def inputs():
-    files = subprocess.check_output(["git", "ls-files", "-z", "--", "App", "Packages", "project.yml"])
+    files = subprocess.check_output([
+        "git", "ls-files", "-z", "--", "App/Sources", "App/Resources", "App/Info.plist",
+        "App/ELEnglish.entitlements", "Packages/*/Sources/*", "Packages/*/Package.swift", "project.yml",
+    ])
     for name in files.split(b"\0"):
         if name:
             yield Path(os.fsdecode(name))
     yield Path("ELEnglish.xcodeproj/project.pbxproj")
-    for base in ("build/DerivedData/SourcePackages/checkouts", "Packages/PlaybackKit/.build/checkouts"):
+    for checkout in Path("build/DerivedData/SourcePackages/checkouts").glob("*/Sources"):
         for ext in ("*.swift", "*.h", "*.modulemap"):
-            yield from Path(base).rglob(ext)
+            yield from checkout.rglob(ext)
 
 
 def main(command):
