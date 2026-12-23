@@ -24,13 +24,18 @@ private actor SubtitleCueCache {
     private var inFlight: [URL: Task<[SubtitleCue]?, Never>] = [:]
 
     func cues(file: URL, loader: @escaping @Sendable () async -> String?) async -> [SubtitleCue]? {
-        if let text = try? String(contentsOf: file, encoding: .utf8) { return SubtitleParser.parse(text) }
+        if let text = try? String(contentsOf: file, encoding: .utf8) {
+            let cached = SubtitleParser.parse(text)
+            if !cached.isEmpty { return cached }
+        }
         if let task = inFlight[file] { return await task.value }
         let task = Task { () -> [SubtitleCue]? in
             guard let text = await loader() else { return nil }
+            let parsed = SubtitleParser.parse(text)
+            guard !parsed.isEmpty else { return [] }
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? text.write(to: file, atomically: true, encoding: .utf8)
-            return SubtitleParser.parse(text)
+            return parsed
         }
         inFlight[file] = task
         let result = await task.value
@@ -679,7 +684,7 @@ final class PlaybackSession {
     private nonisolated static func fetchCues(_ client: EmbyClient, _ itemID: String, _ sourceID: String,
                                               _ option: SubtitleOption?) async -> [SubtitleCue]? {
         guard let option, option.isText else { return [] }
-        let file = subtitleCacheFile(itemID: itemID, sourceID: sourceID, streamIndex: option.id)
+        let file = subtitleCacheFile(account: client.account, itemID: itemID, sourceID: sourceID, streamIndex: option.id)
         return await SubtitleCueCache.shared.cues(file: file) {
             try? await client.subtitleText(itemID: itemID, mediaSourceID: sourceID, streamIndex: option.id)
         }
@@ -705,8 +710,10 @@ final class PlaybackSession {
         }
     }
 
-    private nonisolated static func subtitleCacheFile(itemID: String, sourceID: String, streamIndex: Int) -> URL {
-        let key = "\(itemID)|\(sourceID)|\(streamIndex)"
+    private nonisolated static func subtitleCacheFile(account: EmbyAccount, itemID: String, sourceID: String, streamIndex: Int) -> URL {
+        // 不同媒体库可能使用相同的条目编号和流编号。
+        let server = account.serverID ?? account.serverURL.absoluteString
+        let key = "\(server)|\(account.userID)|\(itemID)|\(sourceID)|\(streamIndex)"
         let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".srt"
         return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ELEnglish/Subtitles", isDirectory: true)

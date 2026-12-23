@@ -56,6 +56,22 @@ private func account(host: String) -> EmbyAccount {
     #expect(request.value(forHTTPHeaderField: "User-Agent") == client.playbackHTTPHeaders["User-Agent"])
 }
 
+@Test func externalSubtitleFallbackHonorsDefaultAndAvoidsForcedOnlyTrack() throws {
+    let client = EmbyClient(account: account(host: "subtitles.test"), identity: identity)
+    var source = try EmbyCoding.decoder.decode(MediaSourceInfo.self, from: Data("""
+    {"Id":"ms","DefaultSubtitleStreamIndex":-1,"MediaStreams":[
+      {"Type":"Subtitle","Index":2,"Codec":"srt","IsExternal":true,"IsForced":true},
+      {"Type":"Subtitle","Index":3,"Codec":"srt","IsExternal":true},
+      {"Type":"Subtitle","Index":4,"Codec":"ass","IsExternal":true,"IsDefault":true}
+    ]}
+    """.utf8))
+    #expect(client.externalSubtitleRequests(itemID: "e1", source: source).first?.stream.index == 4)
+    source.mediaStreams?.removeLast()
+    #expect(client.externalSubtitleRequests(itemID: "e1", source: source).first?.stream.index == 3)
+    source.defaultSubtitleStreamIndex = 2
+    #expect(client.externalSubtitleRequests(itemID: "e1", source: source).first?.stream.index == 2)
+}
+
 @Test func preloadingPrefixesUserAgentWithoutChangingPlaybackIdentity() async throws {
     let session = StubProtocol.session(host: "preloading.test") { request, _ in
         let preloading = request.url!.path.contains("/pre/")

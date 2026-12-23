@@ -214,24 +214,43 @@ struct NativePlayerEngineTests {
         #expect(engine.currentTime < 4)
     }
 
-    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
-    func externalASSAppearsOnResumeAndClearsBetweenEpisodes() async throws {
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), arguments: [0, 600])
+    func externalASSAppearsOnResumeAndClearsBetweenEpisodes(offset: Int) async throws {
         let video = try makeTestMKV(duration: 12)
+        let shifted = video.appendingPathExtension("shifted.mkv")
         let subtitle = video.deletingPathExtension().appendingPathExtension("ass")
         defer {
             try? FileManager.default.removeItem(at: video)
+            try? FileManager.default.removeItem(at: shifted)
             try? FileManager.default.removeItem(at: subtitle)
+        }
+        if offset != 0 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: ffmpeg)
+            process.arguments = ["-v", "error", "-i", video.path, "-c", "copy", "-output_ts_offset", "\(offset)", shifted.path]
+            try process.run()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
         }
         let ass = ASSSubtitleRendererTests.header + "\nDialogue: 0,0:00:01.00,0:00:11.00,Default,,0,0,0,,字幕测试\n"
         try ass.write(to: subtitle, atomically: true, encoding: .utf8)
         let engine = try NativePlayerEngine()
         defer { engine.stop() }
-        try await engine.load(url: video, startAt: 4, autoplay: false)
+        try await engine.load(url: offset == 0 ? video : shifted, startAt: 4, autoplay: false)
         #expect(engine.subtitleOptions.isEmpty)
         engine.addExternalSubtitle(URLRequest(url: subtitle), name: "简体中文", language: "zh-CN")
         let id = try #require(engine.subtitleOptions.first?.id)
         try await waitUntil(timeout: 5) { !engine.currentSubtitleImages.isEmpty }
         #expect(engine.selectedSubtitleID == id && engine.hasStyledSubtitleTrack)
+        engine.setNativeSubtitlesVisible(false)
+        #expect(engine.currentSubtitleImages.isEmpty)
+        engine.setNativeSubtitlesVisible(true)
+        #expect(!engine.currentSubtitleImages.isEmpty)
+        engine.isMuted = true
+        engine.play()
+        try await waitUntil(timeout: 5) { engine.currentTime > 4.25 }
+        engine.pause()
+        #expect(!engine.currentSubtitleImages.isEmpty)
         engine.selectSubtitle(nil)
         #expect(engine.currentSubtitleImages.isEmpty && engine.currentSubtitleText == nil)
         engine.usesOriginalSubtitleStyle = false

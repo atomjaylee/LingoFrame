@@ -159,6 +159,9 @@ import Testing
     let tracks = [track(19,"pgssub","zho"), track(20,"pgssub","zho")]
     #expect(DiscMenuPlayer.trackID(number: 2, streams: subtitles, tracks: tracks) == 20)
     #expect(DiscMenuPlayer.trackID(number: 2, streams: subtitles, tracks: [tracks[0]]) == nil)
+    let external = TrackInfo(id: 100000, name: "外挂", codec: "ass", language: "zho",
+                             isDefault: false, isExternal: true)
+    #expect(DiscMenuPlayer.trackID(number: 2, streams: [], tracks: [tracks[0], external]) == nil)
 }
 
 @Test @MainActor func discPlaylistMapsToMatchingFeature() {

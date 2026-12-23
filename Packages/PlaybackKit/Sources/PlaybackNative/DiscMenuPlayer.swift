@@ -358,6 +358,8 @@ public final class DiscMenuPlayer {
     /// 先排除多出来的兼容轨，再按格式、语言和同类轨道的顺序匹配。DVD 没有这张表。
     static func trackID(number: Int, streams: [DiscStreamInfo], tracks: [TrackInfo]) -> Int? {
         guard number > 0 else { return nil }
+        // 媒体库外挂字幕不占盘内的编号。
+        let tracks = tracks.filter { !$0.isExternal }
         if streams.isEmpty { return number <= tracks.count ? tracks[number - 1].id : nil }
         guard number <= streams.count else { return nil }
         let stream = streams[number - 1]

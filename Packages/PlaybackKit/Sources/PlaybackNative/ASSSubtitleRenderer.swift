@@ -58,6 +58,8 @@ final class ASSSubtitleRenderer {
         }
     }
 
+    func invalidateFrame() { needsRedraw = true }
+
     func render(at seconds: Double, size: CGSize) -> (changed: Bool, image: NativeSubtitleImage?) {
         guard size.width > 0, size.height > 0, seconds.isFinite else { return (false, nil) }
         let width = Int(size.width.rounded()), height = Int(size.height.rounded())

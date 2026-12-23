@@ -329,8 +329,13 @@ public struct EmbyClient: Sendable {
             var request = URLRequest(url: url)
             request.allHTTPHeaderFields = authenticationHeaders
             request.setValue(transport.identity.userAgent, forHTTPHeaderField: "User-Agent")
-            if index == source.defaultSubtitleStreamIndex { tracks.insert((stream, request), at: 0) }
-            else { tracks.append((stream, request)) }
+            tracks.append((stream, request))
+        }
+        // 部分服务器只标记单条字幕的默认属性。没有指定时，优先完整对白，保留强制字幕供手选。
+        if let preferred = tracks.firstIndex(where: { $0.stream.index == source.defaultSubtitleStreamIndex })
+            ?? tracks.firstIndex(where: { $0.stream.isDefault == true })
+            ?? tracks.firstIndex(where: { $0.stream.isForced != true }), preferred > 0 {
+            tracks.insert(tracks.remove(at: preferred), at: 0)
         }
         return tracks
     }
