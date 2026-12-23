@@ -312,7 +312,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             hardwarePreferred = options.softwarePathHardwareDecode
             configureASSRenderer(force: true)
             startLearningSubtitleChannel()
-            if source.autoplay { startWhenBuffered() }
+            if source.autoplay { startWhenBuffered(openingVideo: !isDisc) }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -395,12 +395,21 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func pause() { backend.pause() }
 
     /// 起播和跳转后各催一次。缓冲够用且系统仅在防卡顿时才播放，后续卡顿交还系统处理。
-    private func startWhenBuffered(cachedClick: Bool = false) {
+    private func startWhenBuffered(openingVideo: Bool = false, cachedClick: Bool = false) {
         startTask?.cancel()
         guard remotePlayback else { return }
         let began = ContinuousClock.now
         let landing = cachedClick && rate == 1 ? backend.currentAVPlayer?.currentTime() : nil
+        // 普通远程视频先让系统优先准备第一秒。只改本次起播，不改变磁盘缓存和跳转的余量。
+        let player = backend.currentAVPlayer
+        let openingItem = openingVideo && player?.isExternalPlaybackActive == false ? player?.currentItem : nil
+        let originalBuffer = openingItem?.preferredForwardBufferDuration ?? 0
+        if originalBuffer > 1 { openingItem?.preferredForwardBufferDuration = 1 }
         startTask = Task { [weak self] in
+            defer {
+                if originalBuffer > 1 { openingItem?.preferredForwardBufferDuration = originalBuffer }
+            }
+            var prompted = false
             while began.duration(to: .now) < .seconds(15) {
                 let early = landing != nil && began.duration(to: .now) < .milliseconds(350)
                 do { try await Task.sleep(for: .milliseconds(early ? 6 : 50)) } catch { return }
@@ -408,11 +417,12 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 if state == .loading || isSeeking { continue }
                 guard state == .playing else { return }
                 if player.timeControlStatus == .playing {
+                    if openingItem != nil && isPrerolling { continue }
                     if early, let landing { Self.resumeCachedClick(player, at: landing) }
                     return
                 }
                 // 已缓存的片段仍要等目标画面解码完成，提前催播会错过音画就绪的时机。
-                if early { continue }
+                if early || prompted { continue }
                 // 首帧已出现且缓冲有数据时，item.status 仍可能是 unknown，等到 ready 已经错过起播时机。
                 guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                       player.reasonForWaitingToPlay == .toMinimizeStalls,
@@ -422,7 +432,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 let minimum = discSource != nil ? 2.0 : (fast ? 0.75 : 1.25)
                 guard Self.bufferedSeconds(of: item) >= minimum * max(1, rate) else { continue }
                 player.playImmediately(atRate: Float(rate))
-                return
+                guard openingItem != nil else { return }
+                prompted = true
             }
         }
     }

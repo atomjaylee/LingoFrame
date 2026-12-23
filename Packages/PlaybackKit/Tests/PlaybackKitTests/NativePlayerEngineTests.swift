@@ -507,6 +507,8 @@ struct NativePlayerEngineTests {
         defer { engine.stop(); window.close() }
         engine.isMuted = true
         try await engine.load(url: url, startAt: 5, httpHeaders: headers)
+        let item = try #require(engine.backend.currentAVPlayer?.currentItem)
+        #expect(item.preferredForwardBufferDuration == 1)
         try await waitUntil {
             if engine.state == .playing && engine.isPrerolling {
                 #expect(engine.isWaitingForMedia)
@@ -515,6 +517,9 @@ struct NativePlayerEngineTests {
         }
         #expect(!NativePlayerEngine.isPrewarmed(url: url))
         #expect(!engine.isWaitingForMedia)
+        try await waitUntil { item.preferredForwardBufferDuration == 4 }
+        await engine.seek(to: 7, exact: true)
+        #expect(item.preferredForwardBufferDuration == 4)
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)), arguments: [false, true])
