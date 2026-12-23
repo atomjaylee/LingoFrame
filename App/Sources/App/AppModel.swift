@@ -114,7 +114,6 @@ final class AppModel {
     /// 每次停止上报送达后递增；首页、资源库和详情页把它放进加载任务的 id，关掉播放器回来就是最新进度。
     private(set) var watchProgressRevision: UInt64 = 0
     @ObservationIgnored private var preparedPlayback: PreparedPlayback?
-    @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     @ObservationIgnored private var preparationGeneration: UInt64 = 0
 
     @ObservationIgnored private let accountStore: AccountStore
@@ -190,12 +189,14 @@ final class AppModel {
         return servers.first { $0.id == id }
     }
 
-    /// 详情页后台预热：并行读取条目和播放信息，并预取片源开头字节。
-    func preparePlayback(serverID: String, itemID: String, metadataOnly: Bool = false) async {
-        if metadataOnly, let preparedPlayback, preparedPlayback.isFresh,
-           preparedPlayback.serverID == serverID, preparedPlayback.item.id == itemID { return }
+    enum PlaybackPreparation { case metadata, resume, detail }
+
+    func preparePlayback(serverID: String, itemID: String, purpose: PlaybackPreparation = .detail) async {
+        if let preparedPlayback, preparedPlayback.isFresh,
+           preparedPlayback.serverID == serverID, preparedPlayback.item.id == itemID,
+           purpose == .metadata || (purpose == .resume && preparedPlayback.openingTask != nil) { return }
         guard activeSession == nil, let client = server(serverID)?.client.forPreloading() else { return }
-        prewarmTask?.cancel()
+        preparedPlayback?.openingTask?.cancel()
         preparedPlayback = nil
         preparationGeneration &+= 1
         let generation = preparationGeneration
@@ -209,14 +210,20 @@ final class AppModel {
             let start = item.resumePositionSeconds
             preparedPlayback = PreparedPlayback(serverID: serverID, item: item, stream: stream,
                                                 startAt: start, isPrewarmed: false)
-            guard !metadataOnly else { return }
+            guard purpose != .metadata else { return }
+            if purpose == .resume {
+                preparedPlayback?.openingTask = Task.detached(priority: .utility) {
+                    await NativePlayerEngine.prewarmResume(url: stream.url, httpHeaders: client.playbackHTTPHeaders)
+                }
+                return
+            }
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, generation == self.preparationGeneration, self.activeSession == nil else { return }
                 await PlaybackSession.prefetchSubtitles(client: client, itemID: item.id, source: stream.mediaSource)
             }
             // 普通视频分两次预热，点播放时已经完成的小段也能被接管。
-            prewarmTask = Task.detached(priority: .userInitiated) {
+            preparedPlayback?.openingTask = Task.detached(priority: .userInitiated) {
                 await NativePlayerEngine.prewarmOpening(url: stream.url, httpHeaders: client.playbackHTTPHeaders)
             }
         } catch is CancellationError {
@@ -231,14 +238,13 @@ final class AppModel {
         guard var preparedPlayback else { return nil }
         guard preparedPlayback.isFresh, preparedPlayback.serverID == serverID,
               preparedPlayback.item.id == itemID else {
-            prewarmTask?.cancel()
-            prewarmTask = nil
+            preparedPlayback.openingTask?.cancel()
             self.preparedPlayback = nil
             return nil
         }
         preparedPlayback.isPrewarmed = NativePlayerEngine.isPrewarmed(url: preparedPlayback.stream.url)
-        if !preparedPlayback.stream.isDisc { prewarmTask?.cancel() }
-        prewarmTask = nil
+        // 片头还在传输时，先让内核接管已经收到的部分。
+        if preparedPlayback.isPrewarmed && !preparedPlayback.stream.isDisc { preparedPlayback.openingTask?.cancel() }
         self.preparedPlayback = nil
         return preparedPlayback
     }
@@ -250,8 +256,7 @@ final class AppModel {
            preparedPlayback?.item.id == resource.itemID {
             // 匹配的预热由播放窗口接管。
         } else {
-            prewarmTask?.cancel()
-            prewarmTask = nil
+            preparedPlayback?.openingTask?.cancel()
             preparedPlayback = nil
         }
         playRequest = request

@@ -489,6 +489,34 @@ struct NativePlayerEngineTests {
         #expect(engine.diagnostics().playbackType?.contains("Apple") == true)
     }
 
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func resumeUsesPrewarmedOpeningAndWaitsThroughPreroll() async throws {
+        let video = try makeTestMKV(duration: 12)
+        defer { try? FileManager.default.removeItem(at: video) }
+        let server = try serveVideo(video)
+        defer { server.cancel() }
+        try await waitUntil { server.port?.rawValue ?? 0 > 0 }
+        let port = try #require(server.port)
+        let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/resume.mkv"))
+        let headers = ["User-Agent": "PixonTest"]
+        await NativePlayerEngine.prewarmResume(url: url, httpHeaders: headers)
+        try #require(NativePlayerEngine.isPrewarmed(url: url))
+
+        let engine = try NativePlayerEngine()
+        let window = playbackWindow(for: engine)
+        defer { engine.stop(); window.close() }
+        engine.isMuted = true
+        try await engine.load(url: url, startAt: 5, httpHeaders: headers)
+        try await waitUntil {
+            if engine.state == .playing && engine.isPrerolling {
+                #expect(engine.isWaitingForMedia)
+            }
+            return engine.state == .playing && engine.currentTime > 5.1 && !engine.isPrerolling
+        }
+        #expect(!NativePlayerEngine.isPrewarmed(url: url))
+        #expect(!engine.isWaitingForMedia)
+    }
+
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)), arguments: [false, true])
     func cachedVideoClicksDragsAndSkipsRemainExact(direct: Bool) async throws {
         let video = try makeTestMKV(duration: 12)

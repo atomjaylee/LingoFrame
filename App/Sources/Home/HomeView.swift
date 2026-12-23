@@ -293,6 +293,10 @@ struct HomeView: View {
         guard !Task.isCancelled else { return }
         resume = all.sorted { ($0.lastPlayed ?? "") > ($1.lastPlayed ?? "") }
             .map { (serverID: $0.serverID, item: $0.item) }
+        // 只为最近观看的一部准备片头，其余等鼠标停留后再准备。
+        if let first = resume.first {
+            await model.preparePlayback(serverID: first.serverID, itemID: first.item.id, purpose: .resume)
+        }
     }
 }
 
@@ -389,6 +393,7 @@ private struct HomeResumeCard: View {
     let scale: Double
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @State private var hovering = false
 
     private var play: PlayAction { PlayAction(openWindow: openWindow, model: model, serverID: serverID) }
 
@@ -460,6 +465,12 @@ private struct HomeResumeCard: View {
         }
         .foregroundStyle(.white)
         .contextMenu { playbackActions }
+        .onHover { hovering = $0 }
+        .task(id: hovering ? PlayRequest.emby(serverID: serverID, itemID: item.id, resume: true) : nil) {
+            guard hovering else { return }
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            await model.preparePlayback(serverID: serverID, itemID: item.id, purpose: .resume)
+        }
     }
 
     @ViewBuilder private var playbackActions: some View {

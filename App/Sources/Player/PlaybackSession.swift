@@ -7,13 +7,14 @@ import os
 import PlaybackKit
 @preconcurrency import Translation
 
-/// 详情页提前准备好的播放会话。真正播放时复用片源信息和预热字节。
+/// 真正播放时复用提前获取的片源信息和片头。
 struct PreparedPlayback {
     var serverID: String
     var item: EmbyItem
     var stream: ResolvedStream
     var startAt: Double?
     var isPrewarmed: Bool
+    var openingTask: Task<Void, Never>?
     var preparedAt: ContinuousClock.Instant = .now
 
     // 预热下一集最多提前五分钟。超过这个窗口后重新获取直链和续播位置。
@@ -176,6 +177,7 @@ final class PlaybackSession {
     // MARK: 开始与结束
 
     func start(_ request: PlayRequest, prepared: PreparedPlayback? = nil) async {
+        defer { if prepared?.stream.isDisc == false { prepared?.openingTask?.cancel() } }
         if case .study(let server, let id, let position) = request,
            serverID == server, item?.id == id, engine.state.isActive {
             if subtitleMode == .off { subtitleMode = .bilingual }

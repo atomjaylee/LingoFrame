@@ -261,7 +261,7 @@ struct StudyPage: View {
 private extension AppModel {
     func prepareStudyItem(_ source: StudySource) async {
         do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-        await preparePlayback(serverID: source.serverID, itemID: source.itemID, metadataOnly: true)
+        await preparePlayback(serverID: source.serverID, itemID: source.itemID, purpose: .metadata)
     }
 }
 

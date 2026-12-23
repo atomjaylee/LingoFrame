@@ -134,7 +134,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var startupStage = "未开始"
 
     /// 初次加载、跳到未缓存位置或播放中断粮时，界面都应明确告诉用户正在等待数据。
-    public var isWaitingForMedia: Bool { state == .loading || isSeeking || isBuffering }
+    public var isWaitingForMedia: Bool {
+        // 内核会先进入播放状态，等画面开始走才结束预滚。两者之间不要收起加载提示。
+        state == .loading || (state == .playing && isPrerolling) || isSeeking || isBuffering
+    }
 
     public var rate: Double = 1 {
         didSet { backend.setRate(Float(rate)) }
@@ -361,7 +364,13 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         return min(max(bytes, minimum), maximumPrewarmBytes)
     }
 
-    /// 内核只接管完成的请求。先提交一小段，用户提前点击时取消后续大请求也不会丢掉片头。
+    /// 首页续播只读一小段片头，原盘留到点击后再扫描。
+    public nonisolated static func prewarmResume(url: URL, httpHeaders: [String: String]) async {
+        guard !url.isFileURL, !DiscRangeReader.handles(url) else { return }
+        _ = await AetherEngine.prewarm(url: url, httpHeaders: httpHeaders, byteBudget: 1024 * 1024)
+    }
+
+    /// 详情页先提交一小段，用户提前点击时取消后续大请求也不会丢掉片头。
     public nonisolated static func prewarmOpening(url: URL, httpHeaders: [String: String]) async {
         if !DiscRangeReader.handles(url) {
             let head = await AetherEngine.prewarm(url: url, httpHeaders: httpHeaders, byteBudget: 512 * 1024)
