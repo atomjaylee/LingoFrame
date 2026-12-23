@@ -16,6 +16,34 @@ enum DiscVideoRoute: Sendable {
     }
 }
 
+/// 只累计同一响应内连续收到的数据，排除建连、跳转、等首包和两次读盘之间的时间。
+struct DiscThroughput {
+    private var previous: ContinuousClock.Instant?
+    private var bytes = 0
+    private var elapsed = Duration.zero
+
+    mutating func received(_ count: Int, at now: ContinuousClock.Instant = .now) {
+        if let previous {
+            bytes += count
+            elapsed += previous.duration(to: now)
+        }
+        previous = now
+    }
+
+    mutating func include(_ response: Self) {
+        bytes += response.bytes
+        elapsed += response.elapsed
+    }
+
+    /// 两条并发预读，原生路线要给分段和播放器预留两倍码率的带宽。
+    func supports(bytesPerSecond: Double) -> Bool {
+        guard elapsed > .zero, bytesPerSecond > 0 else { return false }
+        let seconds: Double = elapsed / Duration.seconds(1)
+        let singleConnection = Double(bytes) / seconds
+        return singleConnection * 2 >= bytesPerSecond * RemoteDiscSource.requiredHeadroom
+    }
+}
+
 /// 远程 ISO 的共享字节源。
 ///
 /// 引擎自带的读取器每段都请求原地址，重新走一遍跳转；网盘 CDN 每次还会分到不同节点，连接也复用不上。
@@ -27,6 +55,7 @@ final class RemoteDiscSource: @unchecked Sendable {
 
     struct Response {
         var attempts = 1
+        var throughput = DiscThroughput()
         var contentRange: String?
         var body: Data
         var finalURL: URL?
@@ -53,7 +82,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var readerCount = 1
     private var statistics = Stats()
     private var route: DiscVideoRoute?
-    private let openingSpeed: Double
+    private var openingThroughput = DiscThroughput()
     private var isSD = false
     private var scrubIndex: DiscScrubIndex?
 
@@ -65,7 +94,6 @@ final class RemoteDiscSource: @unchecked Sendable {
         self.headers = headers
         // 首次请求同时拿到第 16 扇区的光盘标识和第 256 扇区的 UDF 锚点。
         let headSize = 3 * Self.blockSize
-        let began = ContinuousClock.now
         guard let response = Self.send(session: session, url: url, origin: url, headers: headers, offset: 0,
                                        length: headSize, isCancelled: { Task.isCancelled }, onTask: { _ in }),
               let total = Self.totalSize(fromContentRange: response.contentRange),
@@ -74,7 +102,7 @@ final class RemoteDiscSource: @unchecked Sendable {
             session.invalidateAndCancel()
             throw DiscRangeError.unavailable
         }
-        openingSpeed = Double(response.body.count) / max(began.duration(to: .now) / .seconds(1), 0.001)
+        openingThroughput.include(response.throughput)
         totalSize = total
         resolvedURL = finalURL
         statistics.requests = response.attempts
@@ -126,7 +154,9 @@ final class RemoteDiscSource: @unchecked Sendable {
         // 蓝光的分段缓存可直接交给系统硬解。线路不足以支撑预读时仍直接读盘，避免起播和冷跳转长时间等待。
         let bluray = info.discTitles.contains { $0.playlist != nil }
         let supported = bluray && info.videoHeight >= 720 && ["h264", "hevc"].contains(info.videoCodecName ?? "")
-        let fast = (info.isDolbyVision || supported) && isFastEnough(duration: info.durationSeconds)
+        let title = info.discTitles.first { $0.id == (info.selectedDiscTitleID ?? 0) }
+        let size = Self.featureSize(title: title, clipInfo: reader.clipInfo, totalSize: totalSize)
+        let fast = (info.isDolbyVision || supported) && isFastEnough(size: size, duration: info.durationSeconds)
         let selected = DiscVideoRoute(fastNative: fast, width: info.videoWidth, height: info.videoHeight, codec: info.videoCodecName)
         let index = selected == .accelerated ? DiscScrubIndex(reader.clipInfo) : nil
         lock.lock()
@@ -141,10 +171,20 @@ final class RemoteDiscSource: @unchecked Sendable {
     /// 不够时跳转要等十几秒，之后还会断断续续。
     static let requiredHeadroom = 2.0
 
-    /// 用打开原盘必读的 768 KB 估算单连接速度。连续播放有两条并发预读，无需另外下载测速数据。
-    private func isFastEnough(duration: Double) -> Bool {
+    /// 单片段蓝光的 CLPI 在第 56 字节记录 192 字节源包的总数。花絮和其他版本不占正片带宽。
+    /// 多片段和不完整的目录仍按整盘保守估算。
+    static func featureSize(title: TitleInfo?, clipInfo: [UInt8], totalSize: Int64) -> Int64 {
+        guard title?.clips.count == 1, clipInfo.count >= 60, clipInfo.starts(with: "HDMV".utf8) else { return totalSize }
+        let packets = clipInfo[56..<60].reduce(Int64(0)) { ($0 << 8) | Int64($1) }
+        let size = packets * 192
+        return size > 0 && size <= totalSize ? size : totalSize
+    }
+
+    /// 盘头和探测目录、视频流时实际读取的块共同决定路线，不额外下载测速数据。
+    private func isFastEnough(size: Int64, duration: Double) -> Bool {
         guard duration > 0 else { return false }
-        return openingSpeed * 2 >= Double(totalSize) / duration * Self.requiredHeadroom
+        lock.lock(); defer { lock.unlock() }
+        return openingThroughput.supports(bytesPerSecond: Double(size) / duration)
     }
 
     func retain() {
@@ -247,6 +287,7 @@ final class RemoteDiscSource: @unchecked Sendable {
                                            isCancelled: isCancelled, onTask: onTask, onBlock: onBlock),
                   !response.body.isEmpty else { return nil }
             lock.lock()
+            if route == nil { openingThroughput.include(response.throughput) }
             statistics.requests += response.attempts
             statistics.bytes += Int64(response.body.count)
             if let final = response.finalURL, resolvedURL == url, final != url {
@@ -322,6 +363,7 @@ final class RemoteDiscSource: @unchecked Sendable {
                 dataTask.cancel()
                 return
             }
+            response?.throughput.received(data.count)
             response?.body.append(data)
             guard let onBlock, offset == blockStart(of: offset), let body = response?.body else { return }
             while delivered + blockSize <= body.count {

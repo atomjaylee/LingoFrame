@@ -45,6 +45,39 @@ import Testing
     #expect(DiscVideoRoute(fastNative: false, width: 720, height: 480) == .software)
 }
 
+@Test func singleClipBandwidthExcludesDiscExtras() {
+    let clip = DiscClipInfo(clipID: "00001", inTicks: 0, outTicks: 2_700_000, stcID: 0, connectionCondition: 1)
+    let main = TitleInfo(id: 0, name: "正片", durationSeconds: 60, chapterCount: 1, clips: [clip])
+    let multi = TitleInfo(id: 1, name: "合集", durationSeconds: 120, chapterCount: 2, clips: [clip, clip])
+    let info = Array("HDMV0200".utf8) + Array(repeating: UInt8(0), count: 48) + [0, 0x25, 0x8c, 0xa0]
+    let total: Int64 = 665_000_000
+    #expect(RemoteDiscSource.featureSize(title: main, clipInfo: info, totalSize: total) == 0x258ca0 * 192)
+    #expect(RemoteDiscSource.featureSize(title: multi, clipInfo: info, totalSize: total) == total)
+    #expect(RemoteDiscSource.featureSize(title: main, clipInfo: [], totalSize: total) == total)
+    #expect(RemoteDiscSource.featureSize(title: main, clipInfo: info, totalSize: 1000) == 1000)
+}
+
+@Test func discRouteIgnoresLatencyButCountsSlowTransfers() {
+    let start = ContinuousClock.now
+    var samples = DiscThroughput()
+    for delay in [60, 100, 250] {
+        var response = DiscThroughput()
+        let first = start + .milliseconds(delay)
+        response.received(64 * 1024, at: first)
+        response.received(720_000, at: first + .milliseconds(60))
+        samples.include(response)
+    }
+    // 每连接 96 Mbps，两条并发能为 80 Mbps 影片留出两倍余量。
+    #expect(samples.supports(bytesPerSecond: 10_000_000))
+    #expect(!samples.supports(bytesPerSecond: 13_000_000))
+    var slow = DiscThroughput()
+    slow.received(64 * 1024, at: start)
+    slow.received(1_000_000, at: start + .milliseconds(250))
+    samples.include(slow)
+    #expect(!samples.supports(bytesPerSecond: 10_000_000))
+    #expect(!DiscThroughput().supports(bytesPerSecond: 1))
+}
+
 private let totalBytes = 3 * 1024 * 1024 + 123
 private let originURL = URL(string: "https://origin.test/Videos/1/stream.iso")!
 private let edgeURL = URL(string: "https://edge.test/file")!
