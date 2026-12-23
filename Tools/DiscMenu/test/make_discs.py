@@ -5,6 +5,7 @@ menu/  图形菜单：正片 90 秒、加长版 80 秒、花絮 25 秒，附带�
 intro/ 同上，但打开菜单前先播放 8 秒片头
 java/  Java 菜单
 mixed/ 直达主菜单无动作，需由首次播放指令启动 Java 菜单
+still-java/ 背景停在静止画面后，Java 才显示按钮
 menu.iso 与 menu/ 内容相同
 """
 from pathlib import Path
@@ -80,7 +81,7 @@ def video(seconds):
     return data + (bytes(4) + bytes.fromhex('471fff10') + bytes(184)) * (-(len(data) // 192) % 32)
 
 
-def write_streams(base, clips):
+def write_streams(base, clips, still=False):
     for name in ('PLAYLIST', 'CLIPINF', 'STREAM'):
         (base / name).mkdir(parents=True)
     for number, seconds in PLAYLISTS.items():
@@ -97,7 +98,10 @@ def write_streams(base, clips):
             b'HDMV0200' + l(a) + l(b) + l(c) + l(c + len(points)) + bytes(16) + info + sequence + streams + points + l(0))
         table = size2(bytes([0, 0, 1, 0, 0, int(menu)]) + bytes(8) + bytes.fromhex('03011011021b62')
                       + (bytes.fromhex('030114000491656e67') if menu else b''))
-        item = size2(name.encode() + b'M2TS' + w(1) + bytes(1) + l(0) + l(ticks) + bytes(12) + table)
+        entry = name.encode() + b'M2TS' + w(1) + bytes(1) + l(0) + l(ticks)
+        # Java 测试盘在片头末尾无限静止，按钮稍后才出现。
+        mode = 2 if still and number == 5 else 0
+        item = size2(entry + bytes(9) + bytes([mode]) + w(0) + table)
         items = size4(w(0) + w(1) + w(0) + item)
         marks = size4(w(1) + bytes([0, 1]) + w(0) + l(0) + w(65535) + l(0))
         (base / 'PLAYLIST' / f'{name}.mpls').write_bytes(
@@ -121,12 +125,12 @@ def mixed_disc(root):
     (base / 'MovieObject.bdmv').write_bytes(b'MOBJ0200' + bytes(32) + size4(l(0) + w(2) + objects))
 
 
-def java_disc(root, clips):
+def java_disc(root, clips, still=False):
     base = root / 'BDMV'
-    write_streams(base, clips)
+    write_streams(base, clips, still=still)
     (base / 'index.bdmv').write_bytes(index(bdj(b'00000'), bdj(b'00000'), [bdj(b'00000')]))
     (base / 'MovieObject.bdmv').write_bytes(b'MOBJ0200' + bytes(32) + size4(l(0) + w(1) + program(play(1))))
-    name = b'TestMenu'
+    name = b'StillMenu' if still else b'TestMenu'
     app = (b'\x01\x10' + l(0x7fff0001) + w(0x4000) + bytes(10) + w(0x1000) + w(1) + bytes([1, 0, 0, 0])
            + b'\xff\xf0' + w(0) + bytes(2) + w(0) + b'\x0500000' + bytes(2)
            + bytes([len(name)]) + name + bytes(1) + bytes(2))
@@ -138,7 +142,7 @@ def java_disc(root, clips):
     library = next((build / 'Contents/Resources/DiscMenu').glob('libbluray-j2se-*.jar'))
     classes = out / 'classes'
     subprocess.run([home / 'javac', '-nowarn', '-source', '8', '-target', '8', '-encoding', 'UTF-8', '-cp', library,
-                    '-d', classes, here / 'TestMenu.java'], check=True)
+                    '-d', classes, here / 'TestMenu.java', here / 'StillMenu.java'], check=True)
     (base / 'JAR').mkdir()
     subprocess.run([home / 'jar', 'cf', base / 'JAR' / '00000.jar', '-C', classes, '.'], check=True)
     shutil.rmtree(classes)
@@ -158,4 +162,5 @@ if __name__ == '__main__':
     graphic_disc(out / 'intro', clips, intro=True)
     java_disc(out / 'java', clips)
     mixed_disc(out / 'mixed')
+    java_disc(out / 'still-java', clips, still=True)
     print('测试原盘已生成：', out, file=sys.stderr)

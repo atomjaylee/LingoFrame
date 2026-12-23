@@ -324,7 +324,9 @@ open_disc:;
     bd_register_overlay_proc(bd,NULL,overlay);
     bd_register_argb_overlay_proc(bd,NULL,argb,NULL);
     if (!bd_play(bd)) return fail(MENU_FAILED,7);
-    if (info->top_menu_supported && !firstPlay) bd_menu_call(bd,-1);
+    // Java 首播会自行初始化语言页和主菜单。此时再发主菜单命令会同时启动两个入口。
+    int java_start=info->first_play && info->first_play->bdj && info->top_menu && info->top_menu->bdj;
+    if (info->top_menu_supported && !firstPlay && !java_start) bd_menu_call(bd,-1);
 
     unsigned serial=0, playlist=0, audio=0, sub=0, show_sub=0;
     int pending=0, reading=0, waiting=0, still=0, draining=0, notifyEnd=0;
@@ -335,9 +337,12 @@ open_disc:;
     for (;;) {
         int ready=poll(&fd,1,(pending || reading) ? 0 : 16);
         if (ready<0 || (fd.revents & (POLLHUP|POLLERR|POLLNVAL))) break;
-        // 暂停导航虚拟机，等待解码器把已读取的画面播完，避免短菜单循环重载。
-        if (waiting==1 && !ready) continue;
-        if (ready) {
+        BD_EVENT ev={0};
+        // 静止画面或片段结束后，Java 仍可能打开菜单或切换片段。只取排队的事件，
+        // 不推进导航虚拟机，也不向前读取视频，避免短菜单循环重载。
+        if (info->bdj_detected && (ready || waiting==1)) bd_get_event(bd,&ev);
+        if (waiting==1 && !ready && !ev.event) continue;
+        if (ready && !ev.event) {
             uint32_t cmd[3];
             transfer(control,cmd,sizeof(cmd),0);
             if (menu_open && (cmd[0]==CLICK || cmd[0]==KEY)) {
@@ -364,7 +369,7 @@ open_disc:;
                 case SKIP: {
                     // 跳到末尾再走正常的结束流程，盘内程序才会收到片头播完的通知。
                     uint64_t size=bd_get_title_size(bd);
-                    if (cmd[1]!=serial || !serial) break;
+                    if (cmd[1]!=serial || !serial || pending) break;
                     draining=waiting!=1;
                     if (still) bd_read_skip_still(bd);
                     else if (!waiting && size>6144) bd_seek(bd,size-6144);
@@ -376,8 +381,7 @@ open_disc:;
             }
         }
         // 菜单消息独立于解码器的预读。只有播放端需要数据时才向前读，静止菜单也能接收按键。
-        BD_EVENT ev={0};
-        int n=bd_read_ext(bd,NULL,0,&ev);
+        int n=ev.event ? 0 : bd_read_ext(bd,NULL,0,&ev);
         if (!ev.event && notifyEnd) {
             // libbluray 在片头结束后的下一次非空读取才通知 Java 菜单，单独轮询事件不会触发。
             notifyEnd=0;
@@ -451,6 +455,7 @@ open_disc:;
                     continue;
                 }
                 still=ev.event==BD_EVENT_STILL_TIME;
+                if (still) draining=0;
                 waiting=1; reading=pending=0;
                 send_packet(END,serial,still,ev.param,NULL,0);
                 break;

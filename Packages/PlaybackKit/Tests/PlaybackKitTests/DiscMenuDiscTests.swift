@@ -188,6 +188,16 @@ struct DiscMenuDiscTests {
         #expect(s.result == nil)
     }
 
+    @Test func javaButtonsArrivingAfterStillAcceptInput() async throws {
+        let s = try await Session("still-java", load: false)
+        defer { s.close() }
+        try #require(await s.wait(10) { s.menu.playingIntro })
+        s.menu.skipIntro()
+        try #require(await s.wait(8) { s.menu.interactive && pixel(s.menu.overlay, 200, 150) == [255, 0, 0, 255] })
+        s.menu.key(.enter)
+        #expect(await s.wait(3) { pixel(s.menu.overlay, 200, 150) == [0, 255, 0, 255] })
+    }
+
     @Test func returningToSameFeatureAfterSettingsKeepsPosition() async throws {
         let s = try await Session("menu", startAt: 35)
         defer { s.close() }
