@@ -160,6 +160,11 @@ import Testing
     try Data(repeating: 3, count: 10).write(to: playlist.appendingPathComponent("00003.mpls"))
     #expect(LocalDiscFolder.root(of: root.appendingPathComponent("BDMV"))?.path == root.path)
     #expect(LocalDiscFolder.root(of: playlist) == nil)
+    let file = try #require(LocalDiscFolder(root)?.openDiscFile("BDMV/PLAYLIST/00001.mpls"))
+    defer { file.close() }
+    #expect(file.seek(offset: .max, whence: SEEK_END) == -1)
+    #expect(file.seek(offset: 1, whence: SEEK_SET) == 1)
+    #expect(file.seek(offset: .max, whence: SEEK_CUR) == -1)
     let disc = try DiscSectors(url: root, headers: [:], shared: nil)
     defer { disc.close() }
     #expect(disc.manifest == "0 3000 BDMV/PLAYLIST/00001.mpls\n2 0 BDMV/PLAYLIST/00002.mpls\n2 10 BDMV/PLAYLIST/00003.mpls\n")

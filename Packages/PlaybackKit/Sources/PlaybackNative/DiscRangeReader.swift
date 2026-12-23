@@ -251,25 +251,35 @@ final class RemoteDiscSource: @unchecked Sendable {
     /// 读取失败时重新解析原地址，覆盖直链过期和节点故障。
     func fetch(offset: Int64, length: Int, isCancelled: () -> Bool,
                onTask: @Sendable @escaping (URLSessionTask) -> Void) -> Data? {
-        for attempt in 0..<Self.maxAttempts {
+        // 有的服务器把一次范围请求拆成更短的 206 响应。接着上次的末尾读取，
+        // 凑齐后再写入缓存，避免下一次读到半块时又从块头重复请求。
+        var data = Data()
+        var failures = 0
+        while data.count < length {
             if isCancelled() { return nil }
             lock.lock()
             let url = resolvedURL
             statistics.requests += 1
             lock.unlock()
-            if let response = Self.send(session: session, url: url, headers: headers, offset: offset,
-                                        length: length, onTask: onTask),
+            let next = offset + Int64(data.count)
+            let remaining = length - data.count
+            if let response = Self.send(session: session, url: url, headers: headers, offset: next,
+                                        length: remaining, onTask: onTask),
                response.status == 206,
-               Self.startOffset(fromContentRange: response.contentRange) == offset,
-               !response.body.isEmpty {
+               Self.startOffset(fromContentRange: response.contentRange) == next,
+               Self.totalSize(fromContentRange: response.contentRange) == totalSize,
+               !response.body.isEmpty, response.body.count <= remaining {
                 lock.lock(); statistics.bytes += Int64(response.body.count); lock.unlock()
-                return response.body
+                if data.isEmpty { data = response.body } else { data.append(response.body) }
+                failures = 0
+                continue
             }
-            if isCancelled() { return nil }
-            if attempt > 0 { Thread.sleep(forTimeInterval: Double(attempt) * 0.3) }
+            failures += 1
+            if failures >= Self.maxAttempts || isCancelled() { return nil }
+            if failures > 1 { Thread.sleep(forTimeInterval: 0.3) }
             refreshResolvedURL(onTask: onTask)
         }
-        return nil
+        return data
     }
 
     private func refreshResolvedURL(onTask: @Sendable @escaping (URLSessionTask) -> Void) {
@@ -296,7 +306,7 @@ final class RemoteDiscSource: @unchecked Sendable {
 
     /// `bytes 100-200/12345` → 100。
     static func startOffset(fromContentRange value: String?) -> Int64? {
-        guard let value, let space = value.firstIndex(of: " "), let dash = value.firstIndex(of: "-") else { return nil }
+        guard let value, let space = value.firstIndex(of: " "), let dash = value.firstIndex(of: "-"), space < dash else { return nil }
         return Int64(value[value.index(after: space)..<dash])
     }
 
@@ -604,8 +614,8 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         let target: Int64
         switch whence {
         case SEEK_SET: target = offset
-        case SEEK_CUR: target = position + offset
-        case SEEK_END: target = source.totalSize + offset
+        case SEEK_CUR: target = position &+ offset
+        case SEEK_END: target = source.totalSize &+ offset
         default: return -1
         }
         guard target >= 0 else { return -1 }

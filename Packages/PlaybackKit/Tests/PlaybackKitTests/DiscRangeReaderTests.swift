@@ -54,6 +54,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var edgeRequests = 0
     nonisolated(unsafe) static var edgeFailuresLeft = 0
     nonisolated(unsafe) static var ignoresRange = false
+    nonisolated(unsafe) static var responseLimit = totalBytes
     private static let lock = NSLock()
 
     static func reset() {
@@ -62,6 +63,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         edgeRequests = 0
         edgeFailuresLeft = 0
         ignoresRange = false
+        responseLimit = totalBytes
     }
 
     static func counts() -> (origin: Int, edge: Int) {
@@ -94,7 +96,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         if ignoresRange { return respond(url, 200, [:], Data(repeating: 0, count: 16)) }
         let header = request.value(forHTTPHeaderField: "Range")!
         let bounds = header.dropFirst("bytes=".count).split(separator: "-").map { Int($0)! }
-        let end = min(bounds[1], totalBytes - 1)
+        let end = min(bounds[1], totalBytes - 1, bounds[0] + Self.responseLimit - 1)
         let body = Data((bounds[0]...end).map(byte(at:)))
         respond(url, 206, ["Content-Range": "bytes \(bounds[0])-\(end)/\(totalBytes)"], body)
     }
@@ -280,6 +282,9 @@ struct DiscRangeReaderTests {
         let tail = read(reader, at: Int64(totalBytes - 10), count: 100)
         #expect(tail == ((totalBytes - 10)..<totalBytes).map(byte(at:)))
         #expect(reader.seek(offset: 0, whence: 65536) == Int64(totalBytes))
+        #expect(reader.seek(offset: .max, whence: SEEK_CUR) == -1)
+        #expect(reader.seek(offset: .max, whence: SEEK_END) == -1)
+        #expect(reader.seek(offset: 0, whence: SEEK_CUR) == Int64(totalBytes))
     }
 
     @Test func readingAheadKeepsDataIntactAndDownloadsOnce() throws {
@@ -301,6 +306,17 @@ struct DiscRangeReaderTests {
         #expect(read(reader, at: 2_900_000, count: 3000) == (2_900_000..<2_903_000).map(byte(at:)))
         #expect(read(reader, at: 1_400_000, count: 3000) == (1_400_000..<1_403_000).map(byte(at:)))
         reader.close()
+    }
+
+    @Test func cappedResponsesStillFillUnalignedDiscReads() throws {
+        StubProtocol.reset()
+        StubProtocol.responseLimit = 96 * 1024
+        let reader = try makeReader()
+        defer { reader.close() }
+        let start = 1_000_000
+        let result = read(reader, at: Int64(start), count: 160_000)
+        #expect(result.count == 160_000)
+        #expect(result.elementsEqual((start..<(start + 160_000)).lazy.map(byte(at:))))
     }
 
     @Test func expiredEdgeLinkIsResolvedAgain() throws {
@@ -393,6 +409,7 @@ struct DiscRangeReaderTests {
         #expect(RemoteDiscSource.totalSize(fromContentRange: "bytes 0-0/65068924928") == 65_068_924_928)
         #expect(RemoteDiscSource.totalSize(fromContentRange: "bytes 0-0/*") == nil)
         #expect(RemoteDiscSource.startOffset(fromContentRange: "bytes 100-200/300") == 100)
+        #expect(RemoteDiscSource.startOffset(fromContentRange: "invalid-range 100/300") == nil)
         #expect(DiscRangeReader.handles(URL(string: "https://a/stream.ISO?x=1")!))
         #expect(!DiscRangeReader.handles(URL(string: "https://a/stream.mkv")!))
     }

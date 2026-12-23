@@ -104,8 +104,8 @@ private final class DiscFileReader: IOReader, @unchecked Sendable {
         switch whence {
         case 65536: return size
         case SEEK_SET: target = offset
-        case SEEK_CUR: target = position + offset
-        case SEEK_END: target = size + offset
+        case SEEK_CUR: target = position &+ offset
+        case SEEK_END: target = size &+ offset
         default: return -1
         }
         guard target >= 0 else { return -1 }
