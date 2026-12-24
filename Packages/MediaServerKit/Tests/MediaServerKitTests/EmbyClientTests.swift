@@ -440,3 +440,40 @@ private typealias Response = StubProtocol.Response
     item.mediaSources = [MediaSourceInfo(id: "another")]
     #expect(saved.applying(to: item).resumePositionSeconds == nil)
 }
+
+@Test func reviewReadsExactVersionWithoutCreatingPlaybackSession() async throws {
+    let host = "clip-source.test"
+    let session = StubProtocol.session(host: host) { request, _ in
+        #expect(request.httpMethod == "GET")
+        #expect(request.url?.path == "/Users/u1/Items/movie")
+        return .json(#"{"Id":"movie","MediaSources":[{"Id":"first","Container":"mp4"},{"Id":"cut","Container":"mkv"}]}"#)
+    }
+    let client = EmbyClient(account: account(host: host), identity: identity, session: session)
+    let clip = try await client.reviewStream(itemID: "movie", mediaSourceID: "cut")
+    #expect(clip.mediaSource.id == "cut")
+    #expect(clip.playSessionID == nil)
+    #expect(clip.method == .directPlay)
+    let legacy = try await client.reviewStream(itemID: "movie", mediaSourceID: nil)
+    #expect(legacy.mediaSource.id == "first")
+    await #expect(throws: EmbyError.noPlayableSource) {
+        try await client.reviewStream(itemID: "movie", mediaSourceID: "gone")
+    }
+}
+
+@Test func reviewProbesMissingMetadataWithoutPlaybackOrResumeParameters() async throws {
+    let host = "clip-probe.test"
+    let session = StubProtocol.session(host: host) { request, _ in
+        if request.url?.path == "/Users/u1/Items/movie" { return .json(#"{"Id":"movie"}"#) }
+        #expect(request.url?.path == "/Items/movie/PlaybackInfo")
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(query.first { $0.name == "IsPlayback" }?.value == "false")
+        #expect(query.first { $0.name == "AutoOpenLiveStream" }?.value == "false")
+        #expect(!query.contains { $0.name == "StartTimeTicks" })
+        return .json(#"{"PlaySessionId":"ignore","MediaSources":[{"Id":"source","Container":"mkv"}]}"#)
+    }
+    let client = EmbyClient(account: account(host: host), identity: identity, session: session)
+    let clip = try await client.reviewStream(itemID: "movie", mediaSourceID: "source")
+    let query = URLComponents(url: clip.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    #expect(clip.playSessionID == nil)
+    #expect(!query.contains { $0.name == "PlaySessionId" || $0.name == "StartTimeTicks" })
+}

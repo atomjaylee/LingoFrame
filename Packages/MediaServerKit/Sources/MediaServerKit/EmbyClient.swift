@@ -415,6 +415,24 @@ public struct EmbyClient: Sendable {
         return (1...5).contains(ext.count) && ext.allSatisfy { $0.isLetter || $0.isNumber } ? ext : container
     }
 
+    /// 复习只读取原文件，不申请正式播放会话，也不沿用正片的会话编号。
+    public func reviewStream(itemID: String, mediaSourceID: String?) async throws -> ResolvedStream {
+        let item = try await item(itemID)
+        guard item.id == itemID else { throw EmbyError.noPlayableSource }
+        var sources = item.mediaSources ?? []
+        if sources.isEmpty {
+            struct Probe: Encodable { let deviceProfile = DeviceProfile.native }
+            let info: PlaybackInfoResponse = try await transport.post("Items/\(itemID)/PlaybackInfo", [
+                "UserId": account.userID, "IsPlayback": "false", "AutoOpenLiveStream": "false",
+                "MediaSourceId": mediaSourceID,
+            ], body: Probe())
+            sources = info.mediaSources
+        }
+        if let mediaSourceID { sources = sources.filter { $0.id == mediaSourceID } }
+        let info = PlaybackInfoResponse(mediaSources: sources, playSessionId: nil, errorCode: nil)
+        return try resolveOriginalStream(itemID: itemID, info: info)
+    }
+
     /// 原文件直放地址。客户端自己处理容器和解码，不依赖 Emby 的转码或转封装权限。
     public func resolveOriginalStream(itemID: String, info: PlaybackInfoResponse,
                                       mediaSourceID: String? = nil) throws -> ResolvedStream {
