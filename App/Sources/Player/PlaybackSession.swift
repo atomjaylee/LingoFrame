@@ -191,6 +191,7 @@ final class PlaybackSession {
     @ObservationIgnored private var restartPosition: Double?
     @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var jumpGeneration: UInt64 = 0
+    @ObservationIgnored private var episodesTask: Task<Void, Never>?
     @ObservationIgnored private var nextPreparationTask: Task<Void, Never>?
     @ObservationIgnored private var preparedNext: PreparedPlayback?
     private let profile = DeviceProfile.native
@@ -252,8 +253,15 @@ final class PlaybackSession {
 
     private func load(_ request: PlayRequest, prepared: PreparedPlayback? = nil, from position: Double?) async {
         let generation = beginLoad()
+        // 同季换集先用已有条目切换按钮，完整详情和进度仍以新请求为准。
+        let season = siblings
+        let target = season.first { $0.id == request.resource?.itemID }
         finishCurrent()
         guard generation == loadGeneration else { return }
+        if let target {
+            item = target
+            siblings = season
+        }
         lastRequest = request
         restartPosition = position
         errorMessage = nil
@@ -307,6 +315,8 @@ final class PlaybackSession {
                 stream = try client.resolveOriginalStream(itemID: itemID, info: info)
             }
             self.stream = stream
+            if item.seasonId != target?.seasonId || item.seriesId != target?.seriesId { siblings = [] }
+            refreshEpisodes(for: item, generation: generation)
             let start = position ?? studyPosition ?? (resume ? hit?.startAt ?? item.resumePositionSeconds : nil)
             loadSubtitles(source: stream.mediaSource)
             playMode = (stream.prefersDirectVideo ? "直接解码" : "Apple 原生显示管线") + (mode.map { "（\($0)）" } ?? "")
@@ -329,10 +339,14 @@ final class PlaybackSession {
                 }
             }
         }
-        if let item, item.kind == .episode, let seriesID = item.seriesId {
-            let loaded = (try? await client.episodes(of: seriesID, season: item.seasonId)) ?? []
-            guard generation == loadGeneration else { return }
-            siblings = loaded
+    }
+
+    private func refreshEpisodes(for item: EmbyItem, generation: UInt64) {
+        guard let client, item.kind == .episode, let seriesID = item.seriesId else { return }
+        episodesTask = Task { [weak self] in
+            let loaded = try? await client.episodes(of: seriesID, season: item.seasonId)
+            guard let self, !Task.isCancelled, generation == loadGeneration else { return }
+            if let loaded, loaded.contains(where: { $0.id == item.id }) { siblings = loaded }
             if errorMessage == nil { prepareNextItem(generation: generation) }
         }
     }
@@ -435,6 +449,8 @@ final class PlaybackSession {
         engine.stop()
         item = nil
         siblings = []
+        episodesTask?.cancel()
+        episodesTask = nil
         stream = nil
         localURL = nil
         isDiscFolder = false
