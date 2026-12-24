@@ -238,6 +238,7 @@ struct NativePlayerEngineTests {
         try await waitUntil { engine.state == .paused && engine.subtitleOptions.count == 2 }
         let englishID = try #require(engine.subtitleOptions.first { $0.language == "eng" }?.id)
         let chineseID = try #require(engine.subtitleOptions.first { $0.language == "zho" }?.id)
+        #expect(engine.selectedSubtitleID == chineseID)
         engine.setBitmapSubtitleRecognitionEnabled(true, language: "eng", trackID: englishID)
         engine.selectSubtitle(chineseID)
         try await waitUntil {
@@ -482,6 +483,41 @@ struct NativePlayerEngineTests {
                 }
             }
         }
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func lateChineseSubtitleAndExplicitOffPersistAcrossEpisodes() async throws {
+        let video = try makeTestMKV(duration: 8)
+        let text = video.appendingPathExtension("srt")
+        defer { for file in [video, text] { try? FileManager.default.removeItem(at: file) } }
+        try "1\n00:00:00,000 --> 00:00:07,000\n你好\n".write(to: text, atomically: true, encoding: .utf8)
+        let engine = try NativePlayerEngine()
+        defer { engine.stop() }
+        let account = UUID().uuidString
+        let memory = AudioMemory(account: account, item: "a", series: "show")
+        defer {
+            UserDefaults.standard.removeObject(forKey: memory.key(nil) + ".subtitle")
+            UserDefaults.standard.removeObject(forKey: memory.seriesKey! + ".subtitle")
+        }
+        let request = URLRequest(url: text)
+        try await engine.load(url: video, autoplay: false, memory: memory,
+                              subtitles: [(request, "English", "eng", false)])
+        let english = try #require(engine.selectedSubtitleID)
+        engine.addExternalSubtitle(request, name: "简体中文", language: "zh-CN")
+        #expect(engine.selectedSubtitleID != english)
+        engine.selectSubtitle(english)
+        let next = AudioMemory(account: account, item: "b", series: "show")
+        try await engine.load(url: video, autoplay: false, memory: next,
+                              subtitles: [(request, "简体中文", "zh-CN", false), (request, "English", "eng", false)])
+        #expect(engine.selectedSubtitleID == engine.subtitleOptions.last?.id)
+        try await engine.load(url: video, autoplay: false, memory: memory,
+                              subtitles: [(request, "English", "eng", false)])
+        engine.selectSubtitle(nil)
+        try await engine.load(url: video, autoplay: false, memory: next,
+                              subtitles: [(request, "简体中文", "zh-CN", false)])
+        #expect(engine.selectedSubtitleID == nil)
+        engine.addExternalSubtitle(request, name: "繁体中文", language: "zh-TW")
+        #expect(engine.selectedSubtitleID == nil)
     }
 
     @Test func bitmapSubtitleKeepsDiscCanvasPosition() throws {

@@ -205,7 +205,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var nativeCues: [NativeCue] = []
     @ObservationIgnored private var learningNativeCues: [NativeCue] = []
     @ObservationIgnored private var nativeSubtitlesVisible = true
-    @ObservationIgnored private var subtitlesDisabled = false
+    @ObservationIgnored private var subtitleChosenManually = false
     @ObservationIgnored private var bitmapRecognitionEnabled = false {
         didSet { backend.maximumSubtitleAdvanceSeconds = bitmapRecognitionEnabled ? 60 : 0 }
     }
@@ -260,8 +260,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         try await load(source, preferDirectVideo: false)
     }
 
+    public typealias SubtitleFile = (request: URLRequest, name: String?, language: String?, isForced: Bool)
+
     private func load(_ source: PlaybackSource, preferDirectVideo: Bool, memory: AudioMemory? = nil,
-                      preferredAudioID: Int? = nil, title: Int? = nil) async throws {
+                      preferredAudioID: Int? = nil, title: Int? = nil, subtitles: [SubtitleFile] = []) async throws {
         try Task.checkCancellation()
         invalidatePlaybackTasks()
         audioMemory = memory
@@ -275,7 +277,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         learningScanPositions = [:]
         lastError = nil
         hardwarePreferred = false
-        subtitlesDisabled = false
+        subtitleChosenManually = false
         resetASSRenderer()
         remotePlayback = !source.url.isFileURL
         audioOutputMode = .current()
@@ -302,6 +304,12 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             autoplay: source.autoplay,
             preferredDecodePath: direct || route != .native ? .software : .automatic,
             escalatesToSoftwarePath: true)
+        // 先注册所有外挂，再和片内字幕一起选择，避免先打开一条用不到的字幕。
+        options.externalSubtitles = subtitles.compactMap { file in
+            guard let url = file.request.url else { return nil }
+            return ExternalSubtitleTrack(url: url, name: file.name, language: file.language,
+                                         isForced: file.isForced, httpHeaders: file.request.allHTTPHeaderFields)
+        }
         // 直放省去重新切段和 AVPlayer 的防卡顿等待。解码仍交给 VideoToolbox，不支持时由引擎回退。
         options.softwarePathHardwareDecode = direct || route == .accelerated
         // 播放内核在加载时确定缓存容量，切换设置不重启当前影片。
@@ -342,6 +350,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             }
             guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
             hardwarePreferred = options.softwarePathHardwareDecode
+            restoreSubtitle()
             configureASSRenderer(force: true)
             startLearningSubtitleChannel()
             if source.autoplay { startWhenBuffered(openingVideo: !isDisc) }
@@ -392,11 +401,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func load(url: URL, id: String? = nil, startAt: Double? = nil, autoplay: Bool = true,
                      durationHint: Double? = nil, httpHeaders: [String: String] = [:],
                      preferDirectVideo: Bool = false, memory: AudioMemory? = nil,
-                     preferredAudioID: Int? = nil, discTitleID: Int? = nil) async throws {
+                     preferredAudioID: Int? = nil, discTitleID: Int? = nil, subtitles: [SubtitleFile] = []) async throws {
         try await load(PlaybackSource(id: id ?? url.absoluteString, url: url, startAt: startAt,
                                       durationHint: durationHint, httpHeaders: httpHeaders,
                                       autoplay: autoplay), preferDirectVideo: preferDirectVideo, memory: memory,
-                       preferredAudioID: preferredAudioID, title: discTitleID)
+                       preferredAudioID: preferredAudioID, title: discTitleID, subtitles: subtitles)
     }
 
     /// 预热多少秒的片源。引擎按 4 秒切段，AVPlayer 要等第一段写完、第二段开始才起播，
@@ -561,6 +570,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                expected > 0 ? abs(duration - expected) < 1 : duration > 0 {
                 configureASSRenderer(force: true)
                 startLearningSubtitleChannel()
+                subtitleChosenManually = false
+                restoreSubtitle()
                 let choices = audioMemory?.choices(title: id) ?? []
                 let tracks = backend.audioTracks.map(AudioMemory.Track.init)
                 if let saved = choices.lazy.compactMap({ $0.match(in: tracks) }).first,
@@ -733,7 +744,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 if !restoring, backend.activeAudioTrackIndex != id { continue }
                 discOptions = next
                 hardwarePreferred = next.softwarePathHardwareDecode
-                selectSubtitle(subtitle)
+                applySubtitle(subtitle)
                 startLearningSubtitleChannel()
                 if next.autoplay { startWhenBuffered() }
                 return
@@ -751,10 +762,31 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                                           isForced: isForced, httpHeaders: request.allHTTPHeaderFields)
         discOptions?.externalSubtitles.append(track)
         backend.addExternalSubtitleTrack(track)
+        if !subtitleChosenManually { restoreSubtitle() }
     }
 
-    public func selectSubtitle(_ id: Int?) {
-        subtitlesDisabled = id == nil
+    private func restoreSubtitle() {
+        let tracks = backend.subtitleTracks
+        let id: Int?
+        if let audioMemory {
+            id = audioMemory.subtitleID(in: tracks, title: selectedDiscTitleID)
+        } else {
+            id = SubtitleChoice.pick(tracks)
+        }
+        if id != selectedSubtitleID { applySubtitle(id) }
+    }
+
+    public func selectSubtitle(_ id: Int?) { selectSubtitle(id, remember: true) }
+
+    func selectSubtitle(_ id: Int?, remember: Bool) {
+        if remember {
+            subtitleChosenManually = true
+            audioMemory?.saveSubtitle(id, tracks: backend.subtitleTracks, title: selectedDiscTitleID)
+        }
+        applySubtitle(id)
+    }
+
+    private func applySubtitle(_ id: Int?) {
         if id != selectedSubtitleID {
             if bitmapRecognitionTrackID == nil { resetBitmapSubtitleRecognition(disable: false) }
             nativeCues = []
@@ -1097,9 +1129,6 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             guard let self else { return }
             subtitleOptions = TrackNames.options(tracks, kind: .subtitle, streams: backend.selectedDiscTitle?.streams ?? [], labels: menuLabels)
             nativeSubtitleDescription = subtitleOptions.first { $0.id == selectedSubtitleID }?.title
-            if !subtitlesDisabled, selectedSubtitleID == nil, let automatic = tracks.first(where: \.isDefault) ?? tracks.first {
-                selectSubtitle(automatic.id)
-            }
             startLearningSubtitleChannel()
             configureASSRenderer()
         }.store(in: &cancellables)

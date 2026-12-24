@@ -392,10 +392,10 @@ public final class DiscMenuPlayer {
         let backend = primary.backend
         let streams = backend.selectedDiscTitle?.streams ?? []
         if let subtitle {
-            if subtitle == 0 { primary.selectSubtitle(nil) }
+            if subtitle == 0 { primary.selectSubtitle(nil, remember: changedSubtitle == subtitle) }
             else if let id = Self.trackID(number: subtitle, streams: streams.filter { $0.kind == .subtitle },
                                           tracks: backend.subtitleTracks), primary.selectedSubtitleID != id {
-                primary.selectSubtitle(id)
+                primary.selectSubtitle(id, remember: changedSubtitle == subtitle)
             }
         }
         // 换音轨会重建播放会话，必须在定位和字幕选择之后执行。

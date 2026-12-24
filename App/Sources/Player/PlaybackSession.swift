@@ -345,10 +345,14 @@ final class PlaybackSession {
         defer { if generation == loadGeneration { openingDiscMenu = false } }
         var memory: AudioMemory?
         var audioID: Int?
+        var subtitles: [NativePlayerEngine.SubtitleFile] = []
         if let serverID, let item, let stream {
             let saved = AudioMemory(account: serverID, item: item.id, series: item.seriesId,
                                     sourceID: stream.mediaSource.id)
             memory = saved
+            subtitles = client?.externalSubtitleRequests(itemID: item.id, source: stream.mediaSource).map {
+                ($0.request, $0.stream.displayTitle ?? $0.stream.title, $0.stream.language, $0.stream.isForced == true)
+            } ?? []
             if !stream.isDisc {
                 let tracks = stream.mediaSource.audioStreams.compactMap { track -> AudioMemory.Track? in
                     guard let id = track.index, id >= 0, track.isExternal != true else { return nil }
@@ -356,18 +360,14 @@ final class PlaybackSession {
                 }
                 audioID = saved.preferredID(in: tracks) ?? Self.defaultAudio(of: stream.mediaSource)?.index
             }
+        } else if url.isFileURL {
+            memory = AudioMemory(account: url.standardizedFileURL.path, item: "local", series: nil)
         }
         try await engine.load(url: url, id: item?.id, startAt: start, autoplay: !menuFirst,
                               durationHint: durationHint, httpHeaders: client?.playbackHTTPHeaders ?? [:],
                               preferDirectVideo: stream?.prefersDirectVideo ?? false, memory: memory,
-                              preferredAudioID: audioID, discTitleID: savedDiscTitle(at: start))
+                              preferredAudioID: audioID, discTitleID: savedDiscTitle(at: start), subtitles: subtitles)
         guard generation == loadGeneration, !Task.isCancelled else { return }
-        if let client, let item, let stream {
-            for (track, request) in client.externalSubtitleRequests(itemID: item.id, source: stream.mediaSource) {
-                engine.addExternalSubtitle(request, name: track.displayTitle ?? track.title,
-                                           language: track.language, isForced: track.isForced == true)
-            }
-        }
         guard menuFirst else { return }
         while generation == loadGeneration && engine.state == .loading {
             try await Task.sleep(for: .milliseconds(50))

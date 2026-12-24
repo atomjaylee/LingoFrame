@@ -33,7 +33,7 @@ public struct AudioMemory: Sendable {
     }
 
     private let itemKey: String
-    private let seriesKey: String?
+    let seriesKey: String?
     private let sourceID: String?
 
     public init(account: String, item: String, series: String?, sourceID: String? = nil) {
