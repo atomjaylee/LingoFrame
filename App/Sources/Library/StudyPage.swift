@@ -8,6 +8,10 @@ import SwiftUI
 enum StudySection: String, CaseIterable {
     case courses = "在学", words = "生词本", sentences = "收藏的句子", calendar = "学习日历"
 
+    var isNotebook: Bool { self == .words || self == .sentences }
+    var groupTitle: String { isNotebook ? "笔记本" : "学习中心" }
+    var tabs: [StudySection] { isNotebook ? [.words, .sentences] : [.courses, .calendar] }
+
     var icon: String {
         switch self {
         case .courses: "play.rectangle"
@@ -124,6 +128,7 @@ struct StudyPage: View {
     let show: (StudySection) -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.contentLeadingInset) private var inset
+    @Environment(\.theme) private var theme
     @Environment(\.openWindow) private var openWindow
     @State private var removed: [StudyNote] = []
     @State private var missingServer = false
@@ -141,7 +146,7 @@ struct StudyPage: View {
             header
             if let message = study.errorMessage { Label(message, systemImage: "exclamationmark.triangle") }
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: theme.metrics.space(6)) {
                     switch page {
                     case .courses: courses
                     case .words, .sentences: notebook
@@ -176,7 +181,7 @@ struct StudyPage: View {
         .frame(maxWidth: 1200)
         .padding(.leading, inset)
         .padding(.trailing, RexChrome.contentTrailing)
-        .padding(.top, 38)
+        .padding(.top, theme.metrics.space(10))
         .task(id: page == .words ? study.words.map(\.id) : []) {
             guard page == .words else { return }
             let forms = await WordForms.identify(study.words, known: state.forms)
@@ -198,14 +203,26 @@ struct StudyPage: View {
         } message: { Text("请先重新连接收藏时使用的资源库和账号。") }
     }
 
+    private func tabTitle(_ tab: StudySection) -> String {
+        let count = switch tab {
+        case .courses: study.courses.count
+        case .words: study.words.count
+        case .sentences: study.sentences.count
+        case .calendar: 0
+        }
+        return count > 0 ? "\(tab.rawValue)  \(count)" : tab.rawValue
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
-            Text(page.rawValue).font(.system(size: 26, weight: .bold))
-            let count = page == .courses ? study.courses.count : notes.count
-            if page != .calendar && count > 0 {
-                Text("\(count)").font(.headline.monospacedDigit()).foregroundStyle(.secondary)
-                    .padding(.horizontal, 10).frame(height: 24).background(.primary.opacity(0.08), in: Capsule())
+            Text(page.groupTitle).themedFont(.title1).accessibilityAddTraits(.isHeader)
+            Picker(page.groupTitle, selection: Binding(get: { page }, set: { show($0) })) {
+                ForEach(page.tabs, id: \.self) { tab in
+                    Text(tabTitle(tab)).tag(tab)
+                }
             }
+            .pickerStyle(.segmented).labelsHidden().controlSize(.large)
+            .frame(minWidth: 190, idealWidth: 222, maxWidth: 260)
             Spacer()
             if page == .calendar {
                 Button("今天") { state.date = Calendar.current.startOfDay(for: .now) }
@@ -237,9 +254,7 @@ struct StudyPage: View {
         model.showPlayer(.study(serverID: source.serverID, itemID: source.itemID, position: position), using: openWindow)
     }
 
-    private var featured: StudyCourse? {
-        study.courses.first { model.server($0.source.serverID) != nil } ?? study.courses.first
-    }
+    private var featured: StudyCourse? { model.currentCourse ?? study.courses.first }
 
     private func cover(_ course: StudyCourse, large: Bool) -> some View {
         let server = model.server(course.source.serverID)
@@ -250,46 +265,17 @@ struct StudyPage: View {
     }
 
     @ViewBuilder private var courses: some View {
+        if !study.words.isEmpty { reviewBanner }
         if let featured {
             cover(featured, large: true)
-            HStack(spacing: 14) {
-                let plan = study.reviewPlan(on: today)
-                shortcut(.words, study.reviewError != nil ? "查看复习进度" : "今日 \(plan.due.count) 个待复习",
-                         review: study.reviewError == nil && !plan.due.isEmpty)
-                shortcut(.sentences, "\(study.sentences.count) 句收藏")
-                shortcut(.calendar, "今日 " + studyDuration(study.days[today]?.seconds ?? 0))
-            }
             if study.courses.count > 1 {
-                Text("其他在学影片").font(.title3.bold()).padding(.top, 6)
+                Text("其他在学影片").themedFont(.title2)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 228), spacing: 16)], spacing: 16) {
                     ForEach(study.courses.filter { $0.id != featured.id }) { cover($0, large: false) }
                 }
             }
         } else {
-            if !study.words.isEmpty { reviewBanner }
             hint("选择一部影片开始学习", "在详情页点击书本图标，或在播放时打开「字幕与学习」。")
-        }
-    }
-
-    private func shortcut(_ section: StudySection, _ detail: String, review: Bool = false) -> some View {
-        Button {
-            if review {
-                reviewing = true
-                return
-            }
-            if section == .calendar { state.date = Calendar.current.startOfDay(for: .now) }
-            show(section)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: section.icon).font(.system(size: 20))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(review ? "每日复习" : section.rawValue).font(.headline)
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").foregroundStyle(.secondary)
-            }
-            .padding(18).rexGlass(cornerRadius: 16).contentShape(Rectangle())
         }
     }
 
@@ -410,7 +396,7 @@ struct StudyPage: View {
                 }.buttonStyle(RexPrimaryButtonStyle(height: 38))
             }
         }
-        .padding(18).rexGlass(cornerRadius: 16)
+        .rexCard()
     }
 }
 
@@ -546,11 +532,12 @@ private struct StudyCover: View {
     let play: () -> Void
     let remove: () -> Void
     @State private var hovered = false
+    @Environment(\.theme) private var theme
 
     private var action: String { course.position == nil ? "开始学习" : "继续学习" }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: large ? 22 : 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: large ? theme.metrics.radiusLg : theme.metrics.radiusMd, style: .continuous)
         let artwork = state.artwork[course.id]
         Button(action: play) {
             ZStack(alignment: .bottomLeading) {
@@ -753,7 +740,7 @@ private struct StudyCalendar: View {
                     cell(day, active: active.contains(day))
                 }
             }
-        }.padding(20).rexGlass(cornerRadius: 20)
+        }.padding(20).rexGlass()
     }
 
     private func agenda(_ words: [StudyNote], _ sentences: [StudyNote]) -> some View {

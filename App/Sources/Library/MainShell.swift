@@ -398,8 +398,10 @@ private struct Sidebar: View {
             divider
 
             groupLabel("学习")
-            ForEach(StudySection.allCases, id: \.self) { page in
-                row(page.rawValue, icon: page.icon, isSelected: section == .study(page)) { select(.study(page)) }
+            ForEach([StudySection.courses, .words], id: \.self) { page in
+                let selected = page.tabs.contains { section == .study($0) }
+                row(page.groupTitle, icon: page == .courses ? "graduationcap" : "books.vertical",
+                    isSelected: selected) { select(.study(page)) }
             }
 
             Spacer(minLength: 16)
@@ -429,6 +431,7 @@ private struct Sidebar: View {
                      action: @escaping () -> Void) -> some View {
         Button(action: action) { rowLabel(title, icon: icon, isSelected: isSelected, trailing: trailing) }
             .buttonStyle(ClickablePlainButtonStyle())
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func rowLabel(_ title: String, icon: String, isSelected: Bool, trailing: String?) -> some View {
