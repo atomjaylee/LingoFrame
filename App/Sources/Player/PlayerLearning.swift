@@ -70,6 +70,7 @@ struct BitmapSubtitleOverlay: View {
 private struct SubtitleWord: View {
     let word: String
     let color: Color
+    let saved: Bool
     @Binding var lookup: WordLookup?
     let identity: WordLookup
     let save: () -> Void
@@ -80,6 +81,7 @@ private struct SubtitleWord: View {
 
     var body: some View {
         Text(word)
+            .underline(saved, color: .orange.opacity(0.75))
             .foregroundStyle(isSelected ? .black : color)
             .padding(.horizontal, 1)
             .background {
@@ -258,6 +260,8 @@ struct LearningPanel: View {
                     .frame(maxWidth: .infinity, minHeight: 270, maxHeight: .infinity)
             } else {
                 TranscriptList(session: session, currentLine: currentLine)
+                    .id(session.learningPrimarySubtitle)
+                    .id(session.studySource?.id)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: 270, maxHeight: .infinity)
             }
@@ -501,6 +505,8 @@ private struct TranscriptList: View {
     let currentLine: Int?
     @State private var lookup: WordLookup?
     @State private var resumeAfterLookup = false
+    @State private var following = true
+    @State private var revealed: SubtitleCue?
 
     var body: some View {
         if session.primaryCues.isEmpty {
@@ -534,15 +540,41 @@ private struct TranscriptList: View {
                         .padding(.horizontal, 6)
                     }
                     .scrollIndicators(.never)
+                    .onScrollPhaseChange { _, phase in
+                        if phase == .interacting || phase == .decelerating { following = false }
+                    }
+                    .padding(.bottom, 30)
+                    .overlay(alignment: .bottom) {
+                        Group {
+                            if !following, let currentLine {
+                                Button {
+                                    following = true
+                                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(currentLine, anchor: .center) }
+                                } label: {
+                                    Label("回到当前句", systemImage: "scope")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .padding(.horizontal, 12).padding(.vertical, 4)
+                                        .background(.white.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain).clickablePointer()
+                            } else {
+                                Text(session.subtitleMode == .blurPrimary ? "悬停查看原句  ·  ⌥ 点击单词收藏" : "点击单词查词  ·  ⌥ 点击收藏  ·  下划线表示已收藏")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(height: 30)
+                    }
                     .onChange(of: currentLine, initial: true) { _, line in
-                        guard let line else { return }
+                        guard following, let line else { return }
                         withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(line, anchor: .center) }
                     }
                     .onChange(of: geometry.size.height) { _, _ in
-                        if let currentLine { proxy.scrollTo(currentLine, anchor: .center) }
+                        if following, let currentLine { proxy.scrollTo(currentLine, anchor: .center) }
                     }
                 }
             }
+            .onChange(of: session.subtitleMode) { revealed = nil }
             .onChange(of: lookup) { old, new in
                 if old != nil, new == nil, resumeAfterLookup { session.engine.play() }
             }
@@ -559,6 +591,7 @@ private struct TranscriptList: View {
     /// 一行：时间 + 英文，双语时译文排在英文下面；行高随内容，整句都显示。
     private func row(_ i: Int, _ cue: SubtitleCue) -> some View {
         let isCurrent = i == currentLine
+        let concealed = session.subtitleMode == .blurPrimary && revealed != cue && lookup?.line != i
         let isPast = currentLine.map { i < $0 } ?? false
         let amber = Color(red: 1, green: 0.68, blue: 0.03)
         let color = Color.white.opacity(isPast ? 0.5 : 1)
@@ -574,7 +607,8 @@ private struct TranscriptList: View {
                     ForEach(Array(SubtitleText.words(cue.text).enumerated()), id: \.offset) { index, word in
                         let bare = SubtitleText.bare(word)
                         let identity = WordLookup(word: bare, sentence: cue.text, line: i, index: index)
-                        SubtitleWord(word: word, color: color, lookup: $lookup, identity: identity, save: {
+                        SubtitleWord(word: word, color: color, saved: !concealed && model.study.hasWord(bare),
+                                     lookup: $lookup, identity: identity, save: {
                             saveWord(bare, cue: cue)
                         }) {
                             guard !bare.isEmpty else { return }
@@ -584,9 +618,10 @@ private struct TranscriptList: View {
                         }
                     }
                 }
-                .font(.system(size: 13, weight: isCurrent ? .bold : .medium))
-                .blur(radius: session.subtitleMode == .blurPrimary ? 5 : 0)
-                .allowsHitTesting(session.subtitleMode != .blurPrimary)
+                .font(.system(size: 15, weight: isCurrent ? .bold : .medium))
+                .redacted(reason: concealed ? .placeholder : [])
+                .accessibilityHidden(concealed)
+                .allowsHitTesting(!concealed)
                 if session.subtitleMode == .bilingual, let translation = session.translation(for: cue) {
                     Text(translation.replacingOccurrences(of: "\n", with: " "))
                         .font(.system(size: 12, weight: .medium))
@@ -616,6 +651,10 @@ private struct TranscriptList: View {
             if isCurrent { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.white.opacity(0.12)) }
         }
         .contentShape(Rectangle())
+        .onHover { inside in
+            if inside && session.subtitleMode == .blurPrimary { revealed = cue }
+            else if revealed == cue { revealed = nil }
+        }
         // 点单词查词，点行内其他位置跳到这一句。
         .onTapGesture { session.jump(toLine: i) }
         .clickablePointer()
