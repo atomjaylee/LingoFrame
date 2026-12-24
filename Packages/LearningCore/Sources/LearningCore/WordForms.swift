@@ -48,7 +48,9 @@ extension StudyNote {
     /// 同一句重复出现的目标词全部挖空，不改动包含该词的长单词。
     public var reviewPrompt: String? {
         guard let word, !word.isEmpty else { return nil }
-        let pattern = #"(?i)(?<![\p{L}\p{N}])"# + NSRegularExpression.escapedPattern(for: word) + #"(?![\p{L}\p{N}])"#
+        let escaped = NSRegularExpression.escapedPattern(for: word)
+        let pattern = #"(?i)(?<![\p{L}\p{N}])(?<![\p{L}\p{N}]['’-])"# + escaped
+            + #"(?![\p{L}\p{N}])(?!['’-][\p{L}\p{N}])"#
         let prompt = cue.text.replacingOccurrences(of: pattern, with: "____", options: .regularExpression)
         return prompt == cue.text ? nil : prompt
     }
