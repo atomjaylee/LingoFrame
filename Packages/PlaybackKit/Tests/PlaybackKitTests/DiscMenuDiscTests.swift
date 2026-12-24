@@ -179,7 +179,7 @@ struct DiscMenuDiscTests {
     @Test(arguments: ["java", "mixed"]) func javaMenuRunsWithBundledRuntime(_ name: String) async throws {
         let s = try await Session(name, load: false, stallLimit: 40)
         defer { s.close() }
-        #expect(await s.wait(45) { s.menu.interactive && pixel(s.menu.overlay, 200, 150) == [255, 0, 0, 255] })
+        #expect(await s.wait(45) { s.menu.interactive && pixel(s.menu.overlay, 200, 150) == [0, 0, 255, 255] })
         #expect(s.menu.overlay?.width == 1920)
         s.menu.key(.enter)
         #expect(await s.wait { pixel(s.menu.overlay, 200, 150) == [0, 255, 0, 255] })
@@ -193,7 +193,7 @@ struct DiscMenuDiscTests {
         defer { s.close() }
         try #require(await s.wait(10) { s.menu.playingIntro })
         s.menu.skipIntro()
-        try #require(await s.wait(8) { s.menu.interactive && pixel(s.menu.overlay, 200, 150) == [255, 0, 0, 255] })
+        try #require(await s.wait(8) { s.menu.interactive && pixel(s.menu.overlay, 200, 150) == [0, 0, 255, 255] })
         s.menu.key(.enter)
         #expect(await s.wait(3) { pixel(s.menu.overlay, 200, 150) == [0, 255, 0, 255] })
     }

@@ -120,7 +120,8 @@ enum DiscMessage: Sendable {
         }
         let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
                             bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                | CGBitmapInfo.byteOrder32Little.rawValue),
                             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         return .image(background: background, frame: image)
     }
@@ -274,10 +275,15 @@ final class DiscMenuTransport: @unchecked Sendable {
         }
         guard !cancelled.withLock({ $0 }) else { return }
         try process.run()
+        // 等网络时照常接收按钮画面和菜单事件。进程同一时刻只等一次扇区，串行队列即可保证次序。
+        let reads = DispatchQueue(label: "app.elenglish.disc-read", qos: .userInitiated)
+        nonisolated(unsafe) let sectors = disc
         defer {
             activeStream.withLock { $0 }?.close()
             if process.isRunning { process.terminate() }
             process.waitUntilExit()
+            disc.remote?.cancel()
+            reads.sync {}
         }
         try commands.fileHandleForReading.close()
         guard !cancelled.withLock({ $0 }) else { return }
@@ -295,10 +301,17 @@ final class DiscMenuTransport: @unchecked Sendable {
             switch fields[0] {
             case 1:
                 guard b > 0, b <= 512 else { throw DiscRangeError.unavailable }
-                let bytes = try disc.read(sector: Int64(a), count: Int(b))
-                var sectors = UInt32(bytes.count / 2048)
-                try input.fileHandleForWriting.write(contentsOf: withUnsafeBytes(of: &sectors) { Data($0) })
-                try input.fileHandleForWriting.write(contentsOf: bytes.prefix(Int(sectors)*2048))
+                reads.async { [process] in
+                    do {
+                        let bytes = try sectors.read(sector: Int64(a), count: Int(b))
+                        var count = UInt32(bytes.count / 2048)
+                        try input.fileHandleForWriting.write(contentsOf: withUnsafeBytes(of: &count) { Data($0) })
+                        try input.fileHandleForWriting.write(contentsOf: bytes.prefix(Int(count) * 2048))
+                    } catch {
+                        // 进程退出后，主循环会按读盘失败返回正片。
+                        if process.isRunning { process.terminate() }
+                    }
+                }
             case 2:
                 guard a <= 4096, b <= 2160 else { throw DiscRangeError.unavailable }
                 let bytes = try Self.apply(try pipe.readPacket(min(length, 16 + 4096 * 2160 * 4)),
@@ -306,7 +319,7 @@ final class DiscMenuTransport: @unchecked Sendable {
                 canvases[c] = bytes
                 publish(.image(width: Int(a), height: Int(b), background: c == 1, bytes: bytes))
             case 3:
-                disc.remote?.beginMenuVideo()
+                reads.async { sectors.remote?.beginMenuVideo() }
                 stream?.close()
                 let next = MenuStream(serial: a) { [weak self, weak reader = disc.remote] in
                     guard let reader else { self?.send(1, a); return }
@@ -366,12 +379,16 @@ final class DiscMenuTransport: @unchecked Sendable {
 
 private extension FileHandle {
     func readPacket(_ length: Int) throws -> Data {
-        var result = Data()
-        while result.count < length {
-            guard let chunk = try read(upToCount: length - result.count), !chunk.isEmpty else {
-                throw DiscRangeError.unavailable
+        // 整屏图层有 8 MB，直接读进一块缓冲，避免每 64 KB 分配和拼接一次。
+        var result = Data(count: length)
+        try result.withUnsafeMutableBytes { buffer in
+            var done = 0
+            while done < length {
+                let count = Darwin.read(fileDescriptor, buffer.baseAddress! + done, length - done)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw DiscRangeError.unavailable }
+                done += count
             }
-            result.append(chunk)
         }
         return result
     }

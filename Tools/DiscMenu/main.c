@@ -169,7 +169,16 @@ static void *send_images(void *unused) {
 
 static unsigned clamp(int n) { return n < 0 ? 0 : n > 255 ? 255 : n; }
 
-// YCrCb 调色板转成 RGBA，菜单按钮按原盘坐标覆盖在视频上。
+// 直接送出系统图层使用的预乘 BGRA，界面线程不用再逐帧转换整屏像素。
+static inline uint32_t premultiply(uint32_t c) {
+    uint32_t a = c >> 24;
+    uint32_t rb = (c & 0xff00ff) * a + 0x800080, g = (c >> 8 & 0xff) * a + 0x80;
+    rb = (rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff;
+    g = (g + (g >> 8)) >> 8;
+    return a << 24 | rb | g << 8;
+}
+
+// YCrCb 调色板转成 RGB，菜单按钮按原盘坐标覆盖在视频上。
 static void overlay(void *ctx, const BD_OVERLAY *o) {
     if (o && o->plane != BD_OVERLAY_IG) return;
     Plane *p = &ig;
@@ -196,8 +205,8 @@ static void overlay(void *ctx, const BD_OVERLAY *o) {
     for (int i=0; i<255; i++) {
         BD_PG_PALETTE_ENTRY c = o->palette[i];
         int y=298*(c.Y-16), r=c.Cr-128, b=c.Cb-128;
-        colors[i] = clamp((y+459*r+128)>>8) | clamp((y-55*b-136*r+128)>>8)<<8 |
-                    clamp((y+541*b+128)>>8)<<16 | (uint32_t)c.T<<24;
+        colors[i] = premultiply((uint32_t)c.T<<24 | clamp((y+459*r+128)>>8)<<16 |
+                                clamp((y-55*b-136*r+128)>>8)<<8 | clamp((y+541*b+128)>>8));
     }
     const BD_PG_RLE_ELEM *run = o->img;
     unsigned x=0, y=0;
@@ -222,9 +231,10 @@ static void argb(void *ctx, const BD_ARGB_OVERLAY *o) {
         case BD_ARGB_OVERLAY_DRAW:
             if (!p->pixels || !o->argb || o->x+o->w>p->w || o->y+o->h>p->h || o->stride<o->w) return;
             mark(p, o->x, o->y, o->w, o->h);
-            for (unsigned y=0;y<o->h;y++) for (unsigned x=0;x<o->w;x++) {
-                uint32_t c=o->argb[y*o->stride+x];
-                p->pixels[(o->y+y)*p->w+o->x+x]=(c&0xff00ff00)|((c&255)<<16)|((c>>16)&255);
+            for (unsigned y=0;y<o->h;y++) {
+                const uint32_t *from=o->argb+y*o->stride;
+                uint32_t *to=p->pixels+(o->y+y)*p->w+o->x;
+                for (unsigned x=0;x<o->w;x++) to[x]=premultiply(from[x]);
             }
     }
 }

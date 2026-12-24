@@ -43,7 +43,7 @@ static void dvd_focus(DVDMenu *m) {
     for (unsigned y = area.sy; y <= area.ey && y < ig.h; y++) {
         for (unsigned x = left; x <= right && x < ig.w; x++) {
             int edge = x-left < 2 || right-x < 2 || y-area.sy < 2 || area.ey-y < 2;
-            ig.pixels[y*ig.w+x] = edge ? 0xff5adfff : 0x305adfff;
+            ig.pixels[y*ig.w+x] = premultiply(edge ? 0xffffdf5a : 0x30ffdf5a);
         }
     }
     display(&ig);
