@@ -100,3 +100,40 @@ import Testing
     #expect(restored.words.last?.mastered == true)
     #expect(restored.sentences.first?.id == sentence.id)
 }
+
+@MainActor
+@Test func autosaveKeepsLaterSecondsAndEditsWhenClosing() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("study.json")
+    let library = StudyLibrary(file: url)
+    let source = StudySource(serverID: "Home", itemID: "1", title: "A")
+    let day = Calendar.current.startOfDay(for: .now)
+    for second in 1...15 { library.recordSecond(source, position: Double(second), date: day) }
+    library.saveWord("Home", source: source, cue: SubtitleCue(range: TimeRange(startMs: 0, endMs: 1000),
+                                                           text: "Come home."), translation: nil)
+    for second in 16...32 { library.recordSecond(source, position: Double(second), date: day) }
+    library.flush()
+    let restored = StudyLibrary(file: url)
+    #expect(restored.days[day]?.seconds == 32)
+    #expect(restored.courses.first?.position == 32)
+    #expect(restored.hasWord("Home"))
+    #expect(library.errorMessage == nil)
+}
+
+@MainActor
+@Test func failedAutosaveRetriesOnFlush() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try Data().write(to: dir)
+    let url = dir.appendingPathComponent("study.json")
+    let library = StudyLibrary(file: url)
+    let source = StudySource(serverID: "Home", itemID: "1", title: "A")
+    for second in 1...15 { library.recordSecond(source, position: Double(second)) }
+    for _ in 0..<100 where library.errorMessage == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(library.errorMessage != nil)
+    try FileManager.default.removeItem(at: dir)
+    library.flush()
+    #expect(library.errorMessage == nil)
+    #expect(StudyLibrary(file: url).courses.first?.position == 15)
+}

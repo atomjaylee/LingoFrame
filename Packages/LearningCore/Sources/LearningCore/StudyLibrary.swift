@@ -41,7 +41,7 @@ public struct StudyDay: Codable, Sendable {
 
 @MainActor @Observable
 public final class StudyLibrary {
-    private struct Snapshot: Codable {
+    private struct Snapshot: Codable, Sendable {
         var courses: [StudyCourse] = []
         var words: [StudyNote] = []
         var sentences: [StudyNote] = []
@@ -56,6 +56,9 @@ public final class StudyLibrary {
     public private(set) var reviewError: String?
     private var readFailed = false
     private var pendingSeconds = 0
+    @ObservationIgnored private let writes = DispatchQueue(label: "app.elenglish.study-save", qos: .utility)
+    @ObservationIgnored private var saveRevision = 0
+    @ObservationIgnored private var autosaving = false
     public private(set) var courses: [StudyCourse] = []
     // 字幕中的每个词都要判断是否已收藏，只在生词本变化时更新索引。
     private var savedWords = Set<String>()
@@ -121,7 +124,7 @@ public final class StudyLibrary {
         }
         days[day, default: StudyDay()].seconds += 1
         pendingSeconds += 1
-        if pendingSeconds >= 15 { persist() }
+        if pendingSeconds >= 15 && !autosaving { autosave() }
     }
 
     public func hasWord(_ word: String) -> Bool {
@@ -185,7 +188,7 @@ public final class StudyLibrary {
     }
 
     public func flush() {
-        if pendingSeconds > 0 { persist() }
+        if pendingSeconds > 0 { _ = persist() }
     }
 
     /// 只有文件写入成功才保留编辑结果。失败时回到修改前的状态，未刷盘的学习时长仍可重试。
@@ -196,26 +199,51 @@ public final class StudyLibrary {
         if !persist() { (courses, words, sentences) = previous }
     }
 
-    @discardableResult
+    private var snapshot: Snapshot {
+        Snapshot(courses: courses, words: words, sentences: sentences, days: days)
+    }
+
+    private func autosave() {
+        autosaving = true
+        let seconds = pendingSeconds
+        let revision = saveRevision
+        writes.async { [weak self, snapshot, file] in
+            let result = Self.write(snapshot, to: file)
+            Task { @MainActor [weak self] in
+                guard let self, revision == saveRevision else { return }
+                autosaving = false
+                errorMessage = result.error
+                if result.saved { pendingSeconds -= seconds }
+            }
+        }
+    }
+
+    // 收藏需要当场确认能否保存，退出也要等写完。共用串行队列，旧的自动保存不能覆盖新编辑。
     private func persist() -> Bool {
-        guard !readFailed else { return false }
+        saveRevision &+= 1
+        autosaving = false
+        let snapshot = self.snapshot
+        let result = writes.sync { Self.write(snapshot, to: file) }
+        errorMessage = result.error
+        if result.saved { pendingSeconds = 0 }
+        return result.saved
+    }
+
+    private nonisolated static func write(_ snapshot: Snapshot, to file: URL) -> (saved: Bool, error: String?) {
         do {
-            let data = try JSONEncoder().encode(Snapshot(courses: courses, words: words, sentences: sentences, days: days))
+            let data = try JSONEncoder().encode(snapshot)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             try data.write(to: file, options: .atomic)
         } catch {
-            errorMessage = "学习记录保存失败，请检查磁盘空间和文件权限。"
-            return false
+            return (false, "学习记录保存失败，请检查磁盘空间和文件权限。")
         }
-        pendingSeconds = 0
         do {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            errorMessage = nil
+            return (true, nil)
         } catch {
-            errorMessage = "学习记录已保存，但无法设置文件权限。"
+            return (true, "学习记录已保存，但无法设置文件权限。")
         }
-        return true
     }
 }
 
