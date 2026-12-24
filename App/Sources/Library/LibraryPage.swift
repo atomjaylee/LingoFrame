@@ -7,6 +7,7 @@ import SwiftUI
 struct LibraryPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.contentLeadingInset) private var inset
+    @Environment(\.theme) private var theme
     @State private var showsAddDialog = false
     @State private var isEditing = false
     @State private var pendingRemoval: ServerConnection?
@@ -15,7 +16,7 @@ struct LibraryPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 32) {
-                    Text("资源库").font(.system(size: 26, weight: .bold))
+                    Text("资源库").themedFont(.title1).accessibilityAddTraits(.isHeader)
                     Spacer()
                     if !model.servers.isEmpty {
                         Button(isEditing ? "完成" : "编辑") { withAnimation(.easeOut(duration: 0.15)) { isEditing.toggle() } }
@@ -33,10 +34,8 @@ struct LibraryPage: View {
                         Text("媒体服务器")
                         Image(systemName: "arrow.up.arrow.down").font(.system(size: 13))
                     }
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 16)
-                    .padding(.top, 18)
+                    .themedFont(.title2)
+                    .padding(.top, theme.metrics.space(6))
                     .padding(.bottom, 12)
 
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 212, maximum: 212), spacing: 16)], alignment: .leading, spacing: 16) {
@@ -70,7 +69,7 @@ struct LibraryPage: View {
             }
             .padding(.leading, inset)
             .padding(.trailing, RexChrome.contentTrailing + 4)
-            .padding(.top, 54)
+            .padding(.top, theme.metrics.space(10))
             .padding(.bottom, 48)
         }
         #if DEBUG
@@ -109,6 +108,7 @@ struct LibraryPage: View {
 /// 服务器卡片：212×121，圆角 18，细描边；左上图标、右上在线状态点，下面名字、线路和片数。
 private struct ServerCard: View {
     let server: ServerConnection
+    @Environment(\.theme) private var theme
     @State private var isHovered = false
 
     var body: some View {
@@ -138,9 +138,9 @@ private struct ServerCard: View {
         .padding(.horizontal, 15)
         .padding(.vertical, 14)
         .frame(width: 212, height: 121, alignment: .topLeading)
-        .background(RexChrome.cardFill.color.opacity(isHovered ? 2 : 1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(RexChrome.cardStroke.color, lineWidth: 1.5))
-        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .background(RexChrome.cardFill.color.opacity(isHovered ? 2 : 1), in: RoundedRectangle(cornerRadius: theme.metrics.radiusLg, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: theme.metrics.radiusLg, style: .continuous).strokeBorder(RexChrome.cardStroke.color, lineWidth: 1.5))
+        .contentShape(RoundedRectangle(cornerRadius: theme.metrics.radiusLg))
         .onHover { isHovered = $0 }
         .hoverTransition(value: isHovered)
     }
@@ -170,7 +170,7 @@ struct ServerLibrariesView: View {
                         Text(server.state == .offline ? (server.errorMessage ?? "服务器无响应") : "正在读取媒体库…")
                             .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
                     }
-                    LazyVStack(alignment: .leading, spacing: 34) {
+                    LazyVStack(alignment: .leading, spacing: 24) {
                         if !resume.isEmpty {
                             ResumeShelf(serverID: server.id, client: server.client, items: resume)
                         }
@@ -203,11 +203,10 @@ private struct ResumeShelf: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("继续观看")
-                .font(.system(size: 17, weight: .semibold))
+        VStack(alignment: .leading, spacing: theme.metrics.space(2)) {
+            Text("继续观看").themedFont(.title2)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 18) {
+                LazyHStack(alignment: .top, spacing: theme.metrics.space(4)) {
                     ForEach(items) { item in
                         ItemCard(item: item, landscape: true)
                             .frame(width: 250)
@@ -242,11 +241,10 @@ private struct LibraryShelf: View {
         let list = self.list
         let items = list.items
         let loadMoreTriggers = Set(items.suffix(10).map(\.id))
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: theme.metrics.space(2)) {
             NavigationLink(value: Route.library(serverID: serverID, library: library)) {
                 HStack(spacing: 7) {
-                    Text(library.displayName)
-                        .font(.system(size: 17, weight: .semibold))
+                    Text(library.displayName).themedFont(.title2)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.secondary)
@@ -273,7 +271,7 @@ private struct LibraryShelf: View {
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 18) {
+                    LazyHStack(alignment: .top, spacing: theme.metrics.space(4)) {
                         ForEach(items) { item in
                             ItemCard(item: item)
                                 .frame(width: theme.metrics.posterWidth)
