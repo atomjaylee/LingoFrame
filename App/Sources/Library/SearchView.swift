@@ -173,7 +173,11 @@ struct SearchView: View {
     }
 
     private func search(_ request: SearchRequest) async {
-        results = []
+        // 同一范围继续输入时保留旧结果。清空关键词或切换资源库不展示无关内容。
+        results.removeAll { result in
+            request.query.isEmpty || !request.availableSourceIDs.contains(result.source.id)
+                || (request.sourceID != nil && request.sourceID != result.source.id)
+        }
         failedSourceIDs = []
         isSearching = !request.query.isEmpty
         defer { if !Task.isCancelled && searchRequest == request { isSearching = false } }
@@ -191,11 +195,16 @@ struct SearchView: View {
                     }
                 }
             }
+            var fresh: [SearchResult] = []
             for await response in group {
                 guard !Task.isCancelled, searchRequest == request else { group.cancelAll(); return }
                 if response.failed { failedSourceIDs.insert(response.source.id) }
-                else { results += response.items.map { SearchResult(source: response.source, item: $0) } }
+                else if !response.items.isEmpty {
+                    fresh += response.items.map { SearchResult(source: response.source, item: $0) }
+                    results = fresh
+                }
             }
+            if !Task.isCancelled, searchRequest == request, fresh.isEmpty { results = [] }
         }
     }
 }
