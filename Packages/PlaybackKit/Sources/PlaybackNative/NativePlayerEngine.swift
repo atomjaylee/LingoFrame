@@ -314,6 +314,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         if let discReader {
             options.probesize = discReader.source.probeBytes
         }
+        // 首段下载完才能出画面，切短一些可以少等。
+        if remotePlayback && !isDisc { options.vodSegmentDuration = 1 }
         // 进度条只在点击时按需取已有的缓存帧。
         if remotePlayback { options.generatesBackgroundScrubPreviews = false }
         do {
