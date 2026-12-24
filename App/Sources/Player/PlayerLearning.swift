@@ -71,6 +71,7 @@ private struct SubtitleWord: View {
     let word: String
     let color: Color
     let saved: Bool
+    let translation: String?
     @Binding var lookup: WordLookup?
     let identity: WordLookup
     let save: () -> Void
@@ -96,7 +97,7 @@ private struct SubtitleWord: View {
             .accessibilityAction(named: "加入生词本", save)
             .clickablePointer()
             .popover(isPresented: Binding(get: { isSelected }, set: { if !$0 { lookup = nil } })) {
-                LookupCard(lookup: identity, save: {
+                LookupCard(lookup: identity, translation: translation, save: {
                     save()
                     lookup = nil
                 }) { lookup = nil }
@@ -165,9 +166,9 @@ struct WordLookup: Equatable {
 struct LookupCard: View {
     @Environment(AppModel.self) private var model
     let lookup: WordLookup
+    let translation: String?
     let save: (() -> Void)?
     let close: () -> Void
-    @State private var definition: String?
     @State private var speaker: AVSpeechSynthesizer?
 
     var body: some View {
@@ -188,15 +189,24 @@ struct LookupCard: View {
                     .buttonStyle(RexIconButtonStyle(diameter: 36))
                     .accessibilityLabel("关闭词典")
             }
-            Text(definition ?? "正在查词…")
-                .font(.system(size: 14)).lineLimit(8).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(lookup.sentence)
-                .font(.system(size: 13))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(lookup.sentence).font(.system(size: 15, weight: .medium))
+                        if let translation, !translation.isEmpty {
+                            Text(translation).font(.system(size: 13)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    DictionaryMeaning(word: lookup.word, sentence: lookup.sentence)
+                }
+                .textSelection(.enabled)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 320)
+            .fixedSize(horizontal: false, vertical: true)
             if let save {
                 HStack {
                     let saved = model.study.hasWord(lookup.word)
@@ -215,20 +225,72 @@ struct LookupCard: View {
         .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
         .onTapGesture {}
         .onDisappear { speaker?.stopSpeaking(at: .immediate) }
-        .task(id: lookup.word) {
-            definition = nil
-            let result = await Self.systemDefinition(lookup.word)
+    }
+}
+
+struct DictionaryMeaning: View {
+    let word: String
+    let sentence: String
+    @State private var entry: DictionaryEntry?
+    @State private var base = ""
+    @State private var loading = true
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if loading {
+                Text("正在查词…").foregroundStyle(.secondary)
+            } else {
+                HStack {
+                    Text("系统词典").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    if base != word.lowercased() {
+                        Text("原形 " + base).font(.subheadline.bold()).foregroundStyle(.orange)
+                    }
+                    Spacer()
+                    if let entry, entry.summary != entry.full || entry.full.count > 36 {
+                        Button(expanded ? "收起" : "更多释义") { expanded.toggle() }
+                            .buttonStyle(.link).clickablePointer()
+                    }
+                }
+                if let entry {
+                    Text(expanded ? entry.full : entry.summary)
+                        .font(.system(size: 14)).lineSpacing(3)
+                        .lineLimit(expanded ? nil : 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                } else {
+                    Text("未找到匹配的英文释义").foregroundStyle(.secondary)
+                    if let encoded = word.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+                       let url = URL(string: "dict://" + encoded) {
+                        Link("在系统词典中查找", destination: url)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: word) {
+            loading = true
+            expanded = false
+            let result = await Self.lookup(word, sentence: sentence)
             guard !Task.isCancelled else { return }
-            definition = result ?? "系统词典里没有找到这个词"
+            (base, entry) = result
+            loading = false
         }
     }
 
-    /// macOS 自带词典的释义（用户在「词典」App 里启用的那些，比如英汉词典）。
-    @concurrent private static func systemDefinition(_ word: String) async -> String? {
-        guard !word.isEmpty else { return nil }
-        let range = CFRange(location: 0, length: (word as NSString).length)
-        guard let text = DCSCopyTextDefinition(nil, word as CFString, range)?.takeRetainedValue() as String? else { return nil }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    @concurrent private static func lookup(_ word: String, sentence: String) async -> (String, DictionaryEntry?) {
+        func definition(_ term: String) -> DictionaryEntry? {
+            guard !term.isEmpty else { return nil }
+            let range = CFRange(location: 0, length: term.utf16.count)
+            guard let text = DCSCopyTextDefinition(nil, term as CFString, range)?.takeRetainedValue() as String? else { return nil }
+            return DictionaryEntry(word: term, text: text)
+        }
+        let base = WordForms.base(word, sentence: sentence)
+        let match = definition(word)
+        if base != word.lowercased(), match == nil || match?.summary.contains("→") == true {
+            return (base, definition(base) ?? match)
+        }
+        return (base, match)
     }
 }
 
@@ -591,6 +653,7 @@ private struct TranscriptList: View {
     /// 一行：时间 + 英文，双语时译文排在英文下面；行高随内容，整句都显示。
     private func row(_ i: Int, _ cue: SubtitleCue) -> some View {
         let isCurrent = i == currentLine
+        let translation = session.subtitleMode == .bilingual ? session.translation(for: cue) : nil
         let concealed = session.subtitleMode == .blurPrimary && revealed != cue && lookup?.line != i
         let isPast = currentLine.map { i < $0 } ?? false
         let amber = Color(red: 1, green: 0.68, blue: 0.03)
@@ -608,7 +671,7 @@ private struct TranscriptList: View {
                         let bare = SubtitleText.bare(word)
                         let identity = WordLookup(word: bare, sentence: cue.text, line: i, index: index)
                         SubtitleWord(word: word, color: color, saved: !concealed && model.study.hasWord(bare),
-                                     lookup: $lookup, identity: identity, save: {
+                                     translation: translation, lookup: $lookup, identity: identity, save: {
                             saveWord(bare, cue: cue)
                         }) {
                             guard !bare.isEmpty else { return }
@@ -622,7 +685,7 @@ private struct TranscriptList: View {
                 .redacted(reason: concealed ? .placeholder : [])
                 .accessibilityHidden(concealed)
                 .allowsHitTesting(!concealed)
-                if session.subtitleMode == .bilingual, let translation = session.translation(for: cue) {
+                if session.subtitleMode == .bilingual, let translation {
                     Text(translation.replacingOccurrences(of: "\n", with: " "))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white.opacity(0.5))

@@ -1,3 +1,5 @@
+import Foundation
+
 // 查词：多个词典来源并行查询，先到先显示。
 // 本地词典（ECDICT）几毫秒就返回，大模型的语境讲解几秒后再补进来，界面不用等最慢的那个。
 
@@ -95,6 +97,36 @@ public struct LookupService: Sendable {
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+/// 系统词典可能把英文当成拼音。只在识别出词典格式时提取首义，始终保留完整词条。
+public struct DictionaryEntry: Sendable {
+    public let summary: String
+    public let full: String
+
+    public init?(word: String, text: String) {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        if word.allSatisfy({ $0.isASCII && $0.isLetter }),
+           raw.range(of: #"^\p{Han}+\s+(?:\d+\s+)?[a-zāáǎàēéěèīíǐìōóǒòūúǔùüǖǘǚǜ]+"#, options: .regularExpression) != nil {
+            return nil
+        }
+        full = raw
+        var first = raw.prefix { !"▸②\n".contains($0) }
+        if let marker = first.firstIndex(of: "①") {
+            first = first[first.index(after: marker)...]
+        } else if let start = first.firstIndex(of: "|"), let end = first.lastIndex(of: "|"), start != end {
+            first = first[first.index(after: end)...]
+        }
+        let short = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 英汉词典常在中文前附音标和词性，末尾附拼音。
+        if raw.hasPrefix(word + " |"), let start = short.range(of: #"\p{Han}"#, options: .regularExpression) {
+            summary = String(short[start.lowerBound...]).replacingOccurrences(
+                of: #"\s+[a-zāáǎàēéěèīíǐìōóǒòūúǔùüǖǘǚǜ ]+$"#, with: "", options: .regularExpression)
+        } else {
+            summary = short.isEmpty ? raw : short
         }
     }
 }

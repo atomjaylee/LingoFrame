@@ -400,7 +400,7 @@ private struct StudyNoteRow: View {
                         .help("查看释义")
                         .popover(isPresented: $lookup) {
                             LookupCard(lookup: WordLookup(word: word, sentence: note.cue.text, line: 0, index: 0),
-                                       save: nil) { lookup = false }
+                                       translation: note.translation, save: nil) { lookup = false }
                                 .environment(\.colorScheme, .dark).foregroundStyle(.white)
                         }
                         Button {
