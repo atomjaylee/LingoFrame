@@ -86,7 +86,10 @@ struct ItemDetailView: View {
         .environment(\.embyClient, client)
         .environment(\.embyServerID, serverID)
         .task(id: ref) { await loadTMDB() }
-        .task(id: "\(match?.item.id ?? "")-\(model.watchProgressRevision)") { await loadEmby() }
+        .task(id: "\(serverID ?? "")-\(match?.item.id ?? "")-\(model.watchProgressRevision)") { await loadEmby() }
+        .task(id: "\(serverID ?? "")-\(match?.item.id ?? "")-\(isSeries)-\(model.watchProgressRevision)") {
+            if isSeries { await loadSeasons() }
+        }
         .task(id: nextEpisode?.id) { await loadFocusEpisode() }
         .task(id: preheatItem?.id) {
             guard let serverID, let item = preheatItem else { return }
@@ -366,13 +369,20 @@ struct ItemDetailView: View {
             let loaded = try await client.item(item.id)
             guard !Task.isCancelled, match?.item.id == item.id else { return }
             full = loaded
-            if (full ?? item).kind == .series {
-                let loadedSeasons = try await client.seasons(of: item.id)
-                guard !Task.isCancelled, match?.item.id == item.id else { return }
-                seasons = loadedSeasons
-                if seasonID == nil {
-                    seasonID = seasons.first { ($0.userData?.unplayedItemCount ?? 0) > 0 }?.id ?? seasons.first?.id
-                }
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadSeasons() async {
+        guard let client, let item = match?.item else { return }
+        do {
+            let loaded = try await client.seasons(of: item.id)
+            guard !Task.isCancelled, match?.item.id == item.id else { return }
+            seasons = loaded
+            if !loaded.contains(where: { $0.id == seasonID }) {
+                seasonID = loaded.first { ($0.userData?.unplayedItemCount ?? 0) > 0 }?.id ?? loaded.first?.id
             }
         } catch {
             guard !Task.isCancelled else { return }
