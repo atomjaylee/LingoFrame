@@ -403,7 +403,7 @@ private struct PlayerScreen: View {
                     }
                     .onDisappear { overNextEpisode = false }
                     .padding(.trailing, 24)
-                    .padding(.bottom, controlsVisible ? 104 : 18)
+                    .padding(.bottom, 100)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
         }
