@@ -130,7 +130,6 @@ public struct Bindings: Hashable, Codable, Sendable {
             KeyBinding(KeyChord("l"), .toggleLoop),
             KeyBinding(KeyChord("t"), .toggleTranslation),
             KeyBinding(KeyChord("h"), .cycleDisplay),
-            KeyBinding(KeyChord("s"), .startShadowing),
             KeyBinding(KeyChord("f"), .saveSentence),
             KeyBinding(KeyChord("]"), .rateUp),
             KeyBinding(KeyChord("["), .rateDown),

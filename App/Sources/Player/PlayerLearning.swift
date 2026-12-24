@@ -381,8 +381,6 @@ struct SubtitleTranslation: ViewModifier {
 private struct StudyControls: View {
     @Bindable var session: PlaybackSession
 
-    private static let segmentWidth: Double = 190
-
     var body: some View {
         let hasLines = !session.primaryCues.isEmpty
         VStack(alignment: .leading, spacing: 9) {
@@ -400,33 +398,34 @@ private struct StudyControls: View {
             }
             .frame(height: 38)
             .disabled(!hasLines)
-            row("单句循环") {
-                Picker("单句循环", selection: $session.loopMode) {
-                    ForEach(LoopMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+            HStack(spacing: 6) {
+                Menu {
+                    Picker("单句循环", selection: $session.loopMode) {
+                        ForEach(LoopMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    setting("repeat", session.loopEnabled ? session.loopMode.rawValue : "循环", active: session.loopEnabled)
                 }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                .frame(width: Self.segmentWidth)
-                .disabled(!hasLines)
-            }
-            row("每句后暂停") {
-                Toggle("每句后暂停", isOn: $session.pauseAfterSentence)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    .tint(Color(red: 1, green: 0.68, blue: 0.03))
-                    .disabled(!hasLines || session.loopEnabled)
-                    .help(session.loopEnabled ? "循环时自动接续" : "听完这一句，再继续")
-            }
-            row("字幕显示") {
-                Picker("字幕显示", selection: $session.subtitleMode) {
-                    Text("双语").tag(SubtitleMode.bilingual)
-                    Text("英文").tag(SubtitleMode.primaryOnly)
-                    Text("遮挡").tag(SubtitleMode.blurPrimary)
-                    Text("隐藏").tag(SubtitleMode.off)
+                .disabled(!hasLines || session.subtitleMode == .off)
+                .help("单句循环（L）")
+
+                Button { session.pauseAfterSentence.toggle() } label: {
+                    setting("pause.fill", "句末停", active: session.pauseAfterSentence && !session.loopEnabled)
                 }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                .frame(width: Self.segmentWidth)
-                .help("只切换学习窗口的字幕显示方式，不影响视频字幕")
-            }
-            row("播放速度") {
+                .disabled(!hasLines || session.subtitleMode == .off || session.loopEnabled)
+                .help(session.loopEnabled ? "循环时自动接续" : "每句后暂停")
+
+                Menu {
+                    Picker("字幕显示", selection: $session.subtitleMode) {
+                        ForEach(SubtitleMode.allCases) { mode in Text(mode.short).tag(mode) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    setting("captions.bubble", session.subtitleMode.short)
+                }
+                .help("切换学习字幕（H） · 开关翻译（T）")
+
                 Menu {
                     ForEach(PlaybackSession.rateSteps, id: \.self) { rate in
                         Button { session.setRate(rate) } label: {
@@ -436,10 +435,11 @@ private struct StudyControls: View {
                         }
                     }
                 } label: {
-                    Text(String(format: "%g×", session.engine.rate)).monospacedDigit().frame(minWidth: 66)
+                    setting("speedometer", String(format: "%g×", session.engine.rate))
                 }
-                .menuStyle(.borderlessButton).fixedSize().clickablePointer()
+                .help("播放速度（[ / ]）")
             }
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
         }
         .font(.system(size: 12, weight: .medium))
         .padding(.horizontal, 12)
@@ -464,13 +464,17 @@ private struct StudyControls: View {
         .help(title == "重播本句" ? "重播本句（R）" : title)
     }
 
-    private func row<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 10) {
-            Text(title).foregroundStyle(.white.opacity(0.75))
-            Spacer(minLength: 8)
-            content()
+    private func setting(_ icon: String, _ title: String, active: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+            Text(title).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
         }
-        .frame(minHeight: 22)
+        .frame(maxWidth: .infinity, minHeight: 28)
+        .foregroundStyle(active ? Color.orange : .white.opacity(0.8))
+        .background((active ? Color.orange : .white).opacity(active ? 0.15 : 0.06),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(Rectangle())
+        .clickablePointer()
     }
 }
 

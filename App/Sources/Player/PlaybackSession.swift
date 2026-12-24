@@ -180,10 +180,14 @@ final class PlaybackSession {
     /// 没有可用字幕时的说明，比如「这个片源只有图形字幕」。
     private(set) var subtitleNote: String?
     private(set) var translationNote: String?
-    var subtitleMode: SubtitleMode = .bilingual {
+    private let learningDefaults: UserDefaults
+    private static let modeKey = "learning.subtitleMode"
+    var subtitleMode: SubtitleMode {
         didSet {
+            guard oldValue != subtitleMode else { return }
+            learningDefaults.set(subtitleMode.rawValue, forKey: Self.modeKey)
             if subtitleMode != .bilingual { translationNote = nil }
-            if oldValue != subtitleMode { updateLearningActivity() }
+            updateLearningActivity()
         }
     }
     /// 当前句在主字幕里的序号，每 0.1 秒按播放位置更新，只有换句时才变。
@@ -227,7 +231,9 @@ final class PlaybackSession {
     private let profile = DeviceProfile.native
     private let log = Logger(subsystem: "app.elenglish", category: "session")
 
-    init(client: EmbyClient?, serverID: String?, engine: NativePlayerEngine) {
+    init(client: EmbyClient?, serverID: String?, engine: NativePlayerEngine, learningDefaults: UserDefaults = .standard) {
+        self.learningDefaults = learningDefaults
+        self.subtitleMode = learningDefaults.string(forKey: Self.modeKey).flatMap(SubtitleMode.init(rawValue:)) ?? .bilingual
         self.client = client
         self.serverID = serverID
         self.engine = engine
@@ -244,7 +250,6 @@ final class PlaybackSession {
         defer { if prepared?.stream.isDisc == false { prepared?.openingTask?.cancel() } }
         if case .study(let server, let id, let position) = request,
            serverID == server, item?.id == id, engine.state.isActive {
-            if subtitleMode == .off { subtitleMode = .bilingual }
             if let position {
                 jump(to: position, line: primaryCues.index(at: MediaTime(seconds: position)))
             } else if engine.state == .paused {
@@ -583,8 +588,23 @@ final class PlaybackSession {
         primarySubtitle = primary?.isText == true ? primary : nil
         bitmapLearningSubtitle = primary?.isText == false ? primary : nil
         secondarySubtitle = nil
-        subtitleMode = .bilingual
         updateLearningActivity()
+    }
+
+    func performLearningCommand(_ command: CommandID) -> Bool {
+        guard isLearningPanelVisible else { return false }
+        switch command {
+        case .toggleLoop:
+            guard isLearningActive, !primaryCues.isEmpty else { return false }
+            toggleLoop()
+        case .toggleTranslation:
+            subtitleMode = subtitleMode == .bilingual ? .primaryOnly : .bilingual
+        case .cycleDisplay:
+            let modes = SubtitleMode.allCases
+            subtitleMode = modes[(modes.firstIndex(of: subtitleMode)! + 1) % modes.count]
+        default: return false
+        }
+        return true
     }
 
     func setLearningPanelVisible(_ visible: Bool) {
@@ -848,7 +868,8 @@ final class PlaybackSession {
                 if self.isLearningActive, self.usesBitmapSubtitleRecognition { self.syncRecognizedBitmapSubtitles() }
                 if self.isLearningActive, self.subtitleMode == .bilingual { self.syncCompanionSubtitles() }
                 let t = self.now
-                if self.loopEnabled, let line = self.currentLine, self.primaryCues.indices.contains(line),
+                let looping = self.isLearningActive && self.loopEnabled
+                if looping, let line = self.currentLine, self.primaryCues.indices.contains(line),
                    self.engine.state == .playing, t >= self.primaryCues[line].range.end {
                     if self.loopPass < self.loopTimes {
                         self.loopPass += 1
@@ -859,19 +880,19 @@ final class PlaybackSession {
                     // 句间空档里 currentLine 会保留上一句，不清掉的话下一拍又从第 1 遍开始循环。
                     self.currentLine = nil
                 }
-                if !self.loopEnabled, self.pauseAfterSentence, let line = self.currentLine,
+                if self.isLearningActive, !self.loopEnabled, self.pauseAfterSentence, let line = self.currentLine,
                    self.primaryCues.indices.contains(line), self.pausedAfterLine != line,
                    self.engine.state == .playing, t >= self.primaryCues[line].range.end {
                     self.pausedAfterLine = line
                     self.engine.pause()
                 }
-                let index = self.primaryCues.index(at: t) ?? (self.loopEnabled ? self.currentLine : nil)
+                let index = self.primaryCues.index(at: t) ?? (looping ? self.currentLine : nil)
                 if index != self.currentLine {
                     #if DEBUG
                     NSLog("当前句 %@ 时间 %.1f", index.map(String.init) ?? "-", t.seconds)
                     #endif
                     self.currentLine = index
-                    if !self.loopEnabled { self.loopPass = 1 }
+                    if !looping { self.loopPass = 1 }
                 }
                 let active = index
                     ?? self.primaryCues.latestIndex(atOrBefore: t)
@@ -1294,7 +1315,7 @@ enum SubtitleMode: String, CaseIterable, Identifiable {
         case .bilingual: "双语"
         case .primaryOnly: "英文"
         case .blurPrimary: "遮挡"
-        case .off: "关闭"
+        case .off: "隐藏"
         }
     }
 }

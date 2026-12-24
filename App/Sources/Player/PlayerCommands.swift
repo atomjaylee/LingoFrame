@@ -62,7 +62,7 @@ enum PlayerCommands {
         case exitFullScreen:
             guard let window, window.styleMask.contains(.fullScreen) else { return false }
             window.toggleFullScreen(nil)
-        default: return false
+        default: return session.performLearningCommand(command)
         }
         return true
     }
