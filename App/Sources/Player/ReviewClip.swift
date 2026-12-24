@@ -21,7 +21,7 @@ final class ReviewClip {
         stop()
         guard !Self.busy(main) else { return }
         guard let client else { fail("请先连接收藏时的资源库"); return }
-        let range = note.cue.range
+        let range = note.cue.range.learningRange()
         guard range.start.ms >= 0, range.end > range.start else { fail("这句台词没有有效的时间位置"); return }
         let start = max(0, range.start.seconds - 0.25)
         let end = min(range.end.seconds + 0.25, start + 30)

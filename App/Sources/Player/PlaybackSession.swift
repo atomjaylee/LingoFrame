@@ -290,6 +290,7 @@ final class PlaybackSession {
         if engine.state == .ended {
             await replay(from: position)
         } else {
+            resetSentenceTracking()
             await engine.scrub(to: position, dragged: dragged)
         }
     }
@@ -525,8 +526,7 @@ final class PlaybackSession {
         preparedNext = nil
         seekFeedback = nil
         ticker = nil
-        currentLine = nil
-        activeLine = nil
+        resetSentenceTracking()
         subtitleOptions = []
         primarySubtitle = nil
         secondarySubtitle = nil
@@ -669,6 +669,7 @@ final class PlaybackSession {
     func selectPrimarySubtitle(_ option: SubtitleOption?) {
         guard let item, let stream else { return }
         if option != learningPrimarySubtitle {
+            resetSentenceTracking()
             primaryCues = []
             translatedCues = [:]
             disableBitmapSubtitleRecognition()
@@ -878,6 +879,14 @@ final class PlaybackSession {
 
     private var now: MediaTime { MediaTime(seconds: engine.absoluteTime) }
 
+    /// 手动定位或换轨后，不能把旧句的结束误当成循环或暂停的触发点。
+    private func resetSentenceTracking() {
+        currentLine = nil
+        activeLine = nil
+        pausedAfterLine = nil
+        loopPass = 1
+    }
+
     /// 跟踪当前句，并负责单句循环：到句尾就跳回句首，满 loopTimes 遍后继续往下播。
     private func startTicker() {
         ticker?.cancel()
@@ -887,6 +896,10 @@ final class PlaybackSession {
                 guard let self else { return }
                 if self.isLearningActive, self.usesBitmapSubtitleRecognition { self.syncRecognizedBitmapSubtitles() }
                 if self.isLearningActive, self.subtitleMode == .bilingual { self.syncCompanionSubtitles() }
+                if self.engine.isSeeking {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
                 let t = self.now
                 let looping = self.isLearningActive && self.loopEnabled
                 if looping, let line = self.currentLine, self.primaryCues.indices.contains(line),
@@ -923,6 +936,22 @@ final class PlaybackSession {
         }
     }
 
+    private static func mergeRecognized(_ recognized: [RecognizedNativeSubtitleCue],
+                                        into existing: [SubtitleCue]) -> [SubtitleCue] {
+        var merged = Dictionary(existing.map { (SentenceID.derive(start: $0.range.start, text: $0.text), $0) },
+                                uniquingKeysWith: { _, latest in latest })
+        for cue in recognized {
+            let range = TimeRange(start: MediaTime(seconds: cue.startTime), end: MediaTime(seconds: cue.endTime))
+            merged[SentenceID.derive(start: range.start, text: cue.text)] = SubtitleCue(range: range, text: cue.text)
+        }
+        var sorted = merged.values.sorted { $0.range.start < $1.range.start }
+        for i in sorted.indices {
+            let next = i + 1 < sorted.count ? sorted[i + 1].range.start : nil
+            sorted[i].range = sorted[i].range.learningRange(next: next)
+        }
+        return sorted
+    }
+
     private func syncRecognizedBitmapSubtitles() {
         guard primarySubtitle == nil else { return }
         let recognized = engine.recognizedSubtitleCues
@@ -933,13 +962,7 @@ final class PlaybackSession {
         guard recognized.last?.id != lastRecognizedBitmapCueID || recognized.count != lastRecognizedBitmapCueCount else { return }
         lastRecognizedBitmapCueID = recognized.last?.id
         lastRecognizedBitmapCueCount = recognized.count
-        var merged = Dictionary(primaryCues.map { (SentenceID.derive(start: $0.range.start, text: $0.text), $0) },
-                                uniquingKeysWith: { _, latest in latest })
-        for cue in recognized {
-            let range = TimeRange(start: MediaTime(seconds: cue.startTime), end: MediaTime(seconds: cue.endTime))
-            merged[SentenceID.derive(start: range.start, text: cue.text)] = SubtitleCue(range: range, text: cue.text)
-        }
-        primaryCues = merged.values.sorted { $0.range.start < $1.range.start }
+        primaryCues = Self.mergeRecognized(recognized, into: primaryCues)
         if primaryCues.isEmpty {
             subtitleNote = engine.isRecognizingBitmapSubtitles ? "正在识别图形字幕…" : "等待下一句图形字幕…"
         } else {
@@ -954,19 +977,14 @@ final class PlaybackSession {
               recognized.last?.id != lastCompanionCueID || recognized.count != lastCompanionCueCount else { return }
         lastCompanionCueID = recognized.last?.id
         lastCompanionCueCount = recognized.count
-        var merged = Dictionary(secondaryCues.map { (SentenceID.derive(start: $0.range.start, text: $0.text), $0) },
-                                uniquingKeysWith: { _, latest in latest })
-        for cue in recognized {
-            let range = TimeRange(start: MediaTime(seconds: cue.startTime), end: MediaTime(seconds: cue.endTime))
-            merged[SentenceID.derive(start: range.start, text: cue.text)] = SubtitleCue(range: range, text: cue.text)
-        }
-        secondaryCues = merged.values.sorted { $0.range.start < $1.range.start }
+        secondaryCues = Self.mergeRecognized(recognized, into: secondaryCues)
         translationNote = nil
     }
 
     /// 当前句；两句之间的空档里算作上一句。
     private var anchorLine: Int? {
-        currentLine ?? primaryCues.latestIndex(atOrBefore: now)
+        if let currentLine, primaryCues.indices.contains(currentLine) { return currentLine }
+        return primaryCues.latestIndex(atOrBefore: now)
     }
 
     func jump(toLine index: Int) {
@@ -1111,6 +1129,7 @@ final class PlaybackSession {
             if seconds < 0 { Task { await replay(from: target) } }
             return
         }
+        resetSentenceTracking()
         engine.skip(by: seconds)
         let direction: SeekFeedback.Direction = seconds < 0 ? .backward : .forward
         let amount = max(1, Int(abs(seconds).rounded()))
@@ -1298,6 +1317,15 @@ final class PlaybackSession {
             defer { NotificationCenter.default.post(name: Self.watchProgressDidChange, object: nil) }
             try await client.reportPlaybackStopped(report)
         }
+    }
+}
+
+extension TimeRange {
+    /// 部分图形字幕用 UInt32.max 毫秒表示结束时间未知。下一句尚未出现时先给四秒。
+    func learningRange(next: MediaTime? = nil) -> TimeRange {
+        guard end.seconds - start.seconds >= Double(UInt32.max - 1) / 1000 else { return self }
+        let limit = start + MediaTime(ms: 4000)
+        return TimeRange(start: start, end: next.flatMap { $0 > start ? min($0, limit) : nil } ?? limit)
     }
 }
 
