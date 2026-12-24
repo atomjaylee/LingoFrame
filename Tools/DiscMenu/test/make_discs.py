@@ -6,6 +6,7 @@ intro/ 同上，但打开菜单前先播放 8 秒片头
 java/  Java 菜单
 mixed/ 直达主菜单无动作，需由首次播放指令启动 Java 菜单
 still-java/ 背景停在静止画面后，Java 才显示按钮
+loop-java/ Java 菜单循环 3 秒背景，同时持续绘制动画
 menu.iso 与 menu/ 内容相同
 audio.iso 两条立即出声和一条延迟 6 秒的 5.1 测试音轨
 """
@@ -144,12 +145,11 @@ def mixed_disc(root):
     (base / 'MovieObject.bdmv').write_bytes(b'MOBJ0200' + bytes(32) + size4(l(0) + w(2) + objects))
 
 
-def java_disc(root, clips, still=False):
+def java_disc(root, clips, still=False, name=b'TestMenu', playlists=PLAYLISTS):
     base = root / 'BDMV'
-    write_streams(base, clips, still=still)
+    write_streams(base, clips, still=still, playlists=playlists)
     (base / 'index.bdmv').write_bytes(index(bdj(b'00000'), bdj(b'00000'), [bdj(b'00000')]))
     (base / 'MovieObject.bdmv').write_bytes(b'MOBJ0200' + bytes(32) + size4(l(0) + w(1) + program(play(1))))
-    name = b'StillMenu' if still else b'TestMenu'
     app = (b'\x01\x10' + l(0x7fff0001) + w(0x4000) + bytes(10) + w(0x1000) + w(1) + bytes([1, 0, 0, 0])
            + b'\xff\xf0' + w(0) + bytes(2) + w(0) + b'\x0500000' + bytes(2)
            + bytes([len(name)]) + name + bytes(1) + bytes(2))
@@ -161,7 +161,7 @@ def java_disc(root, clips, still=False):
     library = next((build / 'Contents/Resources/DiscMenu').glob('libbluray-j2se-*.jar'))
     classes = out / 'classes'
     subprocess.run([home / 'javac', '-nowarn', '-source', '8', '-target', '8', '-encoding', 'UTF-8', '-cp', library,
-                    '-d', classes, here / 'TestMenu.java', here / 'StillMenu.java'], check=True)
+                    '-d', classes, here / 'TestMenu.java', here / 'StillMenu.java', here / 'LoopMenu.java'], check=True)
     (base / 'JAR').mkdir()
     subprocess.run([home / 'jar', 'cf', base / 'JAR' / '00000.jar', '-C', classes, '.'], check=True)
     shutil.rmtree(classes)
@@ -182,5 +182,6 @@ if __name__ == '__main__':
     graphic_disc(out / 'intro', clips, intro=True)
     java_disc(out / 'java', clips)
     mixed_disc(out / 'mixed')
-    java_disc(out / 'still-java', clips, still=True)
+    java_disc(out / 'still-java', clips, still=True, name=b'StillMenu')
+    java_disc(out / 'loop-java', clips | {3: video(3)}, name=b'LoopMenu', playlists={1: 90, 6: 3})
     print('测试原盘已生成：', out, file=sys.stderr)

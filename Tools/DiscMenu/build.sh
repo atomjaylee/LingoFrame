@@ -19,10 +19,15 @@ fetch_source() {
 }
 src="libbluray-$version"
 fetch_source "$src" "videolan/libbluray/$version" f676408e91a5d321abf8b8d4dfdae36205c297dab5c54c3ec519639025f474a2
+patch_source() {
+    if ! grep -q "$1" "$src/$2"; then patch -d "$src" -p1 < "$root/Tools/DiscMenu/$3"; fi
+}
 # 部分 BD-J 菜单在启动正片前只写通用寄存器，标准的换轨事件还没有发出。
-if ! grep -q 'Pixon: forward the menu' "$src/src/libbluray/bluray.c"; then
-    patch -d "$src" -p1 < "$root/Tools/DiscMenu/bdj-selection.patch"
-fi
+patch_source 'Pixon: forward the menu' src/libbluray/bluray.c bdj-selection.patch
+# 上游要等菜单停止绘制才刷新画面，持续播放的动画会一直不显示。
+patch_source 'Pixon: show continuous drawing' src/libbluray/bdj/java/java/awt/BDRootWindow.java bdj-refresh.patch
+# 菜单跳回开头循环背景时，上游只通知一次播放结束，第二轮后背景会停住。
+patch_source 'Pixon: menus loop' src/libbluray/bluray.c bdj-loop.patch
 fetch_source libdvdnav-7.0.0 pub/videolan/libdvdnav/7.0.0 a2a18f5ad36d133c74bf9106b6445806fa253b09141a46392550394b647b221e
 fetch_source libdvdread-7.1.1 pub/videolan/libdvdread/7.1.1 a0d47876548bec806774bbf8dbf20bb19ba139464383156b32eb8e59915b90a9
 mkdir -p libdvdnav-7.0.0/subprojects
@@ -120,7 +125,7 @@ PixonDisc uses VideoLAN libbluray $version (including libudfread), libdvdnav 7.0
 The jre-* folders are Eclipse Temurin $jdk (OpenJDK, GPLv2 with Classpath Exception), reduced with jlink.
 Their license terms are in jre-*/legal. Source: https://github.com/adoptium/jdk17u and https://adoptium.net
 See COPYING, COPYING.udfread and COPYING.dvdnav for license terms.
-The accompanying source archive contains the helper, build script, BD-J event patch and original library archives.
+The accompanying source archive contains the helper, build script, BD-J patches and original library archives.
 To rebuild offline, extract the archive, move the three .tar.xz files into build/DiscMenu/
 and run Tools/DiscMenu/build.sh with Xcode, Meson and Ninja installed.
 The JDK archives and $ant_archive are downloaded unless they are already in build/DiscMenu/.
@@ -129,6 +134,6 @@ EOF
 cp libdvdnav-7.0.0/COPYING "$out/Resources/DiscMenu/COPYING.dvdnav"
 tar czf "$out/Resources/DiscMenu/PixonDisc-source.tar.gz" \
     "$archive" libdvdnav-7.0.0.tar.xz libdvdread-7.1.1.tar.xz \
-    -C "$root" Tools/DiscMenu/main.c Tools/DiscMenu/{dvd.h,folder.h,titles.h,build.sh,bdj-selection.patch}
+    -C "$root" Tools/DiscMenu/main.c Tools/DiscMenu/{dvd.h,folder.h,titles.h,build.sh,bdj-selection.patch,bdj-refresh.patch,bdj-loop.patch}
 codesign --force --sign - --timestamp=none "$out/Frameworks/libbluray.4.dylib"
 codesign --force --sign - --timestamp=none "$out/Helpers/PixonDisc"

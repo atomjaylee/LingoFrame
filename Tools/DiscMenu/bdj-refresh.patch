@@ -1,0 +1,30 @@
+--- a/src/libbluray/bdj/java/java/awt/BDRootWindow.java
++++ b/src/libbluray/bdj/java/java/awt/BDRootWindow.java
+@@ -102,7 +102,7 @@
+             changeCount++;
+             if (timerTask == null) {
+                 timerTask = new RefreshTimerTask(this);
+-                timer.schedule(timerTask, 40, 40);
++                timer.schedule(timerTask, 10, 10);
+             }
+         }
+     }
+@@ -154,7 +154,9 @@
+ 
+         public void run() {
+             synchronized (window) {
+-                if (this.changeCount == window.changeCount)
++                /* Pixon: show continuous drawing too. Waiting for a quiet period alone
++                 * never refreshes the screen while a menu animation is running. */
++                if (this.changeCount == window.changeCount || ++ticks >= 4)
+                     window.sync();
+                 else
+                     this.changeCount = window.changeCount;
+@@ -163,6 +165,7 @@
+ 
+         private BDRootWindow window;
+         private int changeCount;
++        private int ticks;
+     }
+ 
+     private void close() {

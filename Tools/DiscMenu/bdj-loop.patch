@@ -1,0 +1,13 @@
+--- a/src/libbluray/bluray.c
++++ b/src/libbluray/bluray.c
+@@ -1703,6 +1703,10 @@
+ 
+         /* update title position */
+         bd->s_pos = (uint64_t)title_pkt * 192;
++
++        /* Pixon: menus loop their background by seeking back to the start.
++         * Without this the end of the second round is never reported to BD-J. */
++        bd->end_of_playlist = 0;
+ 
+         /* Update PSR_TIME */
+         media_time = _update_time_psr_from_stream(bd);
