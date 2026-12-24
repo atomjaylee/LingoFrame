@@ -113,7 +113,8 @@ public actor ImagePipeline {
         config.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: diskCapacityMB << 20, directory: cacheURL)
         config.requestCachePolicy = .returnCacheDataElseLoad
         session = URLSession(configuration: config)
-        memory.totalCostLimit = 128 << 20
+        // 约 180 张海报，逛完资源库回到首页时尽量不用重新解码。
+        memory.totalCostLimit = 192 << 20
     }
 
     /// 登记服务器的认证头，传 nil 取消。有些服务器的图片接口也要求令牌。
@@ -147,8 +148,9 @@ public actor ImagePipeline {
         let key = "\(url.absoluteString)#\(maxPixelSize)"
         if let cached = cachedImage(for: url, maxPixelSize: maxPixelSize) { return cached }
         let decoded = try await load(url, maxPixelSize: maxPixelSize)
+        // 显示过的图，CoreAnimation 会另存一份同样大小的位图，随 CGImage 一起释放，所以按两份计。
         memory.setObject(CGImageBox(decoded.cgImage), forKey: key as NSString,
-                         cost: decoded.cgImage.bytesPerRow * decoded.cgImage.height)
+                         cost: decoded.cgImage.bytesPerRow * decoded.cgImage.height * 2)
         return decoded
     }
 
@@ -231,13 +233,19 @@ private final class CGImageBox: @unchecked Sendable {
     init(_ image: CGImage) { self.image = image }
 }
 
+/// 图片放在引用类型里：惰性列表的卡片离屏后，SwiftUI 不再提交它的 @State 更新，
+/// 直接存图片的话赋 nil 也放不掉位图。
+@MainActor @Observable private final class ImageSlot {
+    var image: DecodedImage?
+}
+
 /// 远程图片。maxPixelSize 应该等于显示尺寸 × 屏幕缩放倍数。
 public struct RemoteImage: View {
     private let url: URL?
     private let maxPixelSize: Int
     private let contentMode: ContentMode
     private let showsPlaceholder: Bool
-    @State private var image: DecodedImage?
+    @State private var slot = ImageSlot()
     @Environment(\.theme) private var theme
 
     /// contentMode 为 .fit 且不显示占位底色时，适合透明的片名 Logo。
@@ -246,14 +254,12 @@ public struct RemoteImage: View {
         self.maxPixelSize = maxPixelSize
         self.contentMode = contentMode
         self.showsPlaceholder = showsPlaceholder
-        // 内存命中时第一帧就有图，返回列表时海报不会闪一下占位色。
-        _image = State(initialValue: url.flatMap { ImagePipeline.shared.cachedImage(for: $0, maxPixelSize: maxPixelSize) })
     }
 
     public var body: some View {
         ZStack {
             if showsPlaceholder { theme.colors.surfaceControl.color }
-            if let image {
+            if let image = slot.image {
                 Image(decorative: image.cgImage, scale: 1)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
@@ -261,16 +267,24 @@ public struct RemoteImage: View {
             }
         }
         .clipped()
+        // 内存命中时第一帧就有图，返回列表时海报不会闪一下占位色。
+        // 不能放到 init 或 body 里取，离屏的卡片会跟着又留住一份。
+        .onAppear {
+            guard slot.image == nil, let url else { return }
+            slot.image = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: maxPixelSize)
+        }
+        // 离屏就放掉图片，留多少由管线缓存的上限决定。
+        .onDisappear { slot.image = nil }
         .task(id: url) {
-            guard let url else { image = nil; return }
+            guard let url else { slot.image = nil; return }
             if let cached = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: maxPixelSize) {
-                image = cached
+                slot.image = cached
                 return
             }
-            image = nil
+            slot.image = nil
             let loaded = try? await ImagePipeline.shared.image(for: url, maxPixelSize: maxPixelSize)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) { image = loaded }
+            withAnimation(.easeOut(duration: 0.25)) { slot.image = loaded }
         }
     }
 }
