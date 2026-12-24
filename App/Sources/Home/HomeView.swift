@@ -46,7 +46,7 @@ struct HomeView: View {
             let height = max(300, min(windowHeight * 0.56, windowHeight - 340))
             ZStack(alignment: .topLeading) {
                 if model.tmdb != nil {
-                    HeroBackdrop(url: backdropURL(hero))
+                    HeroBackdrop(url: backdropURL(hero), nextURL: nextBackdropURL)
                         .overlay {
                             LinearGradient(stops: [.init(color: .clear, location: 0.23),
                                                    .init(color: .black.opacity(0.42), location: 0.54),
@@ -103,10 +103,6 @@ struct HomeView: View {
             if let tmdb = model.tmdb { await store.load(using: tmdb) }
         }
         .task(id: "\(model.servers.map { "\($0.id)-\($0.state)" })-\(model.watchProgressRevision)") { await loadResume() }
-        .task(id: nextBackdropURL) {
-            guard let url = nextBackdropURL else { return }
-            _ = try? await ImagePipeline.shared.image(for: url, maxPixelSize: 4096)
-        }
     }
 
     // MARK: 第一屏

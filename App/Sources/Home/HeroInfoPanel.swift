@@ -129,6 +129,7 @@ enum HeroMeta {
 /// 图片比区域高时不居中裁切，而是让人脸或画面主体落在上半部分看得见的地方。
 struct HeroBackdrop: View {
     let url: URL?
+    var nextURL: URL?
     /// 底部渐隐到的颜色；nil 表示压成黑色。
     var fadeTo: Color?
     var onTintChange: ((ArtworkColor?) -> Void)?
@@ -195,14 +196,14 @@ struct HeroBackdrop: View {
                 }
             }
             .accessibilityHidden(true)
-            .task(id: url) {
+            .task(id: [url, nextURL]) {
                 guard let url else {
                     artwork = nil
                     artworkURL = nil
                     onTintChange?(nil)
                     return
                 }
-                let loaded = try? await ImagePipeline.shared.image(for: url, maxPixelSize: 4096)
+                let loaded = try? await ImagePipeline.shared.backdrop(for: url, next: nextURL)
                 guard !Task.isCancelled else { return }
                 // 焦点和图片一起换上，避免先居中显示再跳到焦点。
                 let point = if let loaded { await BackdropFocus.shared.point(for: loaded.cgImage, url: url) }

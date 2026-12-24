@@ -75,6 +75,23 @@ private final class ImageRedirectGuard: NSObject, URLSessionTaskDelegate {
     }
 }
 
+/// 首页剧照不占海报缓存。快速翻页时，晚到的旧图也不能挤掉正在显示和预加载的两张。
+struct BackdropCache {
+    private var selected: Set<URL> = []
+    private var images: [URL: DecodedImage] = [:]
+
+    mutating func select(_ current: URL, next: URL?) {
+        selected = [current]
+        if let next { selected.insert(next) }
+        images = images.filter { selected.contains($0.key) }
+    }
+
+    subscript(url: URL) -> DecodedImage? {
+        get { images[url] }
+        set { if selected.contains(url) { images[url] = newValue } }
+    }
+}
+
 /// 图片加载管线：内存缓存 + URLCache 磁盘缓存 + ImageIO 按显示尺寸降采样解码。
 /// 海报墙一屏几十张图，降采样能把解码内存和 CPU 占用降一个数量级。
 public actor ImagePipeline {
@@ -82,6 +99,7 @@ public actor ImagePipeline {
 
     private let session: URLSession
     private nonisolated(unsafe) let memory = NSCache<NSString, CGImageBox>()
+    private var backdrops = BackdropCache()
     private var colors: [URL: ArtworkColor] = [:]
     private var inFlight: [String: Task<DecodedImage, Error>] = [:]
     private nonisolated let authorization = Mutex(ImageAuthorization())
@@ -109,9 +127,33 @@ public actor ImagePipeline {
         return memory.object(forKey: key as NSString).map { DecodedImage(cgImage: $0.image) }
     }
 
+    public func backdrop(for url: URL, next: URL?) async throws -> DecodedImage {
+        try Task.checkCancellation()
+        backdrops.select(url, next: next)
+        if let next, next != url, backdrops[next] == nil {
+            Task { _ = try? await loadBackdrop(next) }
+        }
+        return try await loadBackdrop(url)
+    }
+
+    private func loadBackdrop(_ url: URL) async throws -> DecodedImage {
+        if let cached = backdrops[url] { return cached }
+        let decoded = try await load(url, maxPixelSize: 4096)
+        backdrops[url] = decoded
+        return decoded
+    }
+
     public func image(for url: URL, maxPixelSize: Int) async throws -> DecodedImage {
         let key = "\(url.absoluteString)#\(maxPixelSize)"
         if let cached = cachedImage(for: url, maxPixelSize: maxPixelSize) { return cached }
+        let decoded = try await load(url, maxPixelSize: maxPixelSize)
+        memory.setObject(CGImageBox(decoded.cgImage), forKey: key as NSString,
+                         cost: decoded.cgImage.bytesPerRow * decoded.cgImage.height)
+        return decoded
+    }
+
+    private func load(_ url: URL, maxPixelSize: Int) async throws -> DecodedImage {
+        let key = "\(url.absoluteString)#\(maxPixelSize)"
         if let task = inFlight[key] { return try await task.value }
 
         var request = URLRequest(url: url)
@@ -135,10 +177,7 @@ public actor ImagePipeline {
         }
         inFlight[key] = task
         defer { inFlight[key] = nil }
-        let decoded = try await task.value
-        memory.setObject(CGImageBox(decoded.cgImage), forKey: key as NSString,
-                         cost: decoded.cgImage.bytesPerRow * decoded.cgImage.height)
-        return decoded
+        return try await task.value
     }
 
     /// 从已解码的剧照取主色。按色相聚合，避免黑边、白色背景和少量鲜艳点缀带偏底色。
