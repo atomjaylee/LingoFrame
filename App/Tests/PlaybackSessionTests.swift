@@ -16,6 +16,9 @@ private final class TestServer: Sendable {
     let held = Mutex<[NWConnection]>([])
     let subtitles = Mutex(false)
     let delayed = Mutex(false)
+    let clipRequests = Mutex(0)
+    let playbackRequests = Mutex(0)
+    let sendsSession = Mutex(false)
     private let video: Data
 
     init() throws {
@@ -49,6 +52,12 @@ private final class TestServer: Sendable {
             connection.send(content: bytes, completion: .contentProcessed { _ in connection.cancel() })
         }
         let path = request.split(separator: " ").dropFirst().first?.split(separator: "?").first ?? ""
+        if path.hasSuffix("/PlaybackInfo") {
+            playbackRequests.withLock { $0 += 1 }
+        }
+        if path.hasPrefix("/Videos/"), request.contains("PlaySessionId=") {
+            sendsSession.withLock { $0 = true }
+        }
         if path.hasSuffix("/slow") {
             delayed.withLock { $0 = true }
             Thread.sleep(forTimeInterval: 0.4)
@@ -73,7 +82,8 @@ private final class TestServer: Sendable {
         } else if path.hasSuffix("/PlaybackInfo") {
             reply("200 OK", Data(#"{"PlaySessionId":"play","MediaSources":[{"Id":"source","Container":"mkv","SupportsDirectPlay":true}]}"#.utf8))
         } else if path.contains("/Items/") {
-            reply("200 OK", Data(#"{"Id":"movie","Type":"Movie","RunTimeTicks":60000000}"#.utf8))
+            clipRequests.withLock { $0 += 1 }
+            reply("200 OK", Data(#"{"Id":"movie","Type":"Movie","RunTimeTicks":60000000,"MediaSources":[{"Id":"source","Container":"mkv","RunTimeTicks":60000000}]}"#.utf8))
         } else if path.hasPrefix("/Videos/") {
             let range = request.lowercased().components(separatedBy: "\r\n").first { $0.hasPrefix("range: bytes=") }
             let bounds = range?.dropFirst("range: bytes=".count).split(separator: "-", omittingEmptySubsequences: false)
@@ -104,10 +114,10 @@ struct PlaybackSessionTests {
         #expect(!canPrepare(at: 60))
     }
 
-    private func wait(_ condition: () -> Bool) async throws {
+    private func wait(at location: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(15)
         while !condition() {
-            try #require(ContinuousClock.now < deadline)
+            try #require(ContinuousClock.now < deadline, sourceLocation: location)
             try await Task.sleep(for: .milliseconds(30))
         }
     }
@@ -139,6 +149,119 @@ struct PlaybackSessionTests {
         try await test(session, server)
         session.close()
         await PlaybackSession.pendingReport?.value
+    }
+
+    private func clipNote(_ id: String = "movie", start: Int64 = 2000, end: Int64 = 3100,
+                          version: String? = nil) throws -> StudyNote {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("study.json")
+        let library = StudyLibrary(file: file)
+        let source = StudySource(serverID: "test", itemID: id, title: "Movie")
+        let cue = SubtitleCue(range: TimeRange(startMs: start, endMs: end), text: "Keep going.")
+        library.saveWord("Keep", source: source, cue: cue, translation: nil, mediaSourceID: version)
+        return try #require(StudyLibrary(file: file).words.first)
+    }
+
+    @Test func reviewClipEndsAndReplaysWithoutMovingPausedMovieOrReporting() async throws {
+        try await withMovie { session, server in
+            try await wait { session.engine.state == .playing && session.engine.currentTime > 0.3 }
+            session.engine.pause()
+            try await wait { session.engine.state == .paused && !server.reports.withLock { $0.isEmpty } }
+            let position = session.engine.resumePosition
+            let reports = server.reports.withLock { $0 }
+            let requests = server.playbackRequests.withLock { $0 }
+            server.sendsSession.withLock { $0 = false }
+            let clip = ReviewClip()
+            defer { clip.stop() }
+            let note = try clipNote()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            for _ in 0..<2 {
+                clip.play(note, client: session.client, main: session.engine)
+                let engine = try #require(clip.engine)
+                #expect(engine !== session.engine)
+                window.contentView = NSHostingView(rootView: PlayerSurface(engine: engine))
+                window.orderBack(nil)
+                try await wait { clip.state == .playing && engine.currentTime >= 2 }
+                #expect(engine.isMuted)
+                #expect(engine.currentTime < 3.1)
+                try await wait { clip.state == .finished }
+                #expect(clip.engine == nil)
+                #expect(engine.state == .idle)
+                #expect(session.engine.state == .paused)
+                #expect(abs(session.engine.resumePosition - position) < 0.12)
+            }
+            #expect(server.reports.withLock { $0 } == reports)
+            #expect(server.playbackRequests.withLock { $0 } == requests)
+            #expect(!server.sendsSession.withLock { $0 })
+            session.engine.play()
+            try await wait { session.engine.currentTime > position + 0.25 }
+        }
+    }
+
+    @Test func reviewClipCancelsOnDismissReplacementAndNormalPlayback() async throws {
+        try await withMovie { session, server in
+            try await wait { session.engine.state == .playing && session.engine.currentTime > 0.3 }
+            let clip = ReviewClip()
+            defer { clip.stop() }
+            let note = try clipNote(version: "source")
+            #expect(note.mediaSourceID == "source")
+            let count = server.clipRequests.withLock { $0 }
+            clip.play(note, client: session.client, main: session.engine)
+            #expect(clip.engine == nil)
+            #expect(server.clipRequests.withLock { $0 } == count)
+            session.engine.pause()
+            try await wait { session.engine.state == .paused }
+            let slow = try clipNote("slow")
+            clip.play(slow, client: session.client, main: session.engine)
+            try await wait { server.delayed.withLock { $0 } }
+            let stale = try #require(clip.engine)
+            clip.play(note, client: session.client, main: session.engine)
+            let current = try #require(clip.engine)
+            #expect(stale !== current)
+            try await wait { clip.state == .playing }
+            #expect(stale.state == .idle)
+            clip.stop()
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(current.state == .idle)
+            #expect(clip.state == .idle && clip.engine == nil)
+            clip.play(note, client: session.client, main: session.engine)
+            try await wait { clip.state == .playing }
+            session.engine.play()
+            try await wait { clip.engine == nil && session.engine.state == .playing }
+        }
+    }
+
+    @Test func reviewClipMissingSourceAndBadTimeNeverFallBackToNormalPlay() async throws {
+        try await withMovie { session, server in
+            try await wait { session.engine.state == .playing && session.engine.currentTime > 0.3 && !server.reports.withLock { $0.isEmpty } }
+            session.engine.pause()
+            try await wait { session.engine.state == .paused }
+            let reports = server.reports.withLock { $0 }
+            let clip = ReviewClip()
+            defer { clip.stop() }
+            let note = try clipNote()
+            clip.play(note, client: nil, main: session.engine)
+            #expect(clip.state == .failed && clip.engine == nil)
+            for invalid in [try clipNote(start: 2000, end: 2000), try clipNote(start: 8000, end: 9000),
+                            try clipNote(version: "removed")] {
+                clip.play(invalid, client: session.client, main: session.engine)
+                try await wait { clip.state != .loading }
+                #expect(clip.state == .failed)
+                #expect(clip.engine == nil)
+            }
+            server.offline.withLock { $0 = true }
+            clip.play(note, client: session.client, main: session.engine)
+            try await wait { clip.state != .loading }
+            #expect(clip.state == .failed)
+            server.offline.withLock { $0 = false }
+            #expect(clip.engine == nil)
+            #expect(session.engine.state == .paused)
+            #expect(server.reports.withLock { $0 } == reports)
+        }
     }
 
     @Test func learningKeysStayInPanelAndHiddenModeSurvivesReload() async throws {
