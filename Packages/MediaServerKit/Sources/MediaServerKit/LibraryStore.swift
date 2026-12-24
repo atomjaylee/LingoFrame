@@ -62,6 +62,31 @@ public actor LibraryDiskCache {
         store(LibrariesFile(libraries: libraries), at: librariesURL(serverID: serverID))
     }
 
+    struct ResumeCard: Codable, Sendable {
+        var item: EmbyItem
+        let lastPlayed: String?
+
+        init(_ item: EmbyItem, _ lastPlayed: String?) {
+            self.item = item
+            self.lastPlayed = lastPlayed
+            // 卡片不保存片源、播放地址或字幕下载地址。
+            self.item.mediaSources = nil
+            self.item.mediaStreams = nil
+            self.item.overview = nil
+            self.item.providerIds = nil
+        }
+    }
+
+    func readResume(serverID: String) -> [ResumeCard] {
+        let file = serverDirectory(serverID).appendingPathComponent("resume.json")
+        guard let data = try? Data(contentsOf: file) else { return [] }
+        return (try? JSONDecoder().decode([ResumeCard].self, from: data)) ?? []
+    }
+
+    func writeResume(_ entries: [(item: EmbyItem, lastPlayed: String?)], serverID: String) {
+        store(entries.map(ResumeCard.init), at: serverDirectory(serverID).appendingPathComponent("resume.json"))
+    }
+
     func removeServer(_ serverID: String) {
         try? FileManager.default.removeItem(at: serverDirectory(serverID))
     }
@@ -288,6 +313,44 @@ public final class LibraryStore {
 
     public func saveLibraries(_ libraries: [EmbyItem], serverID: String) {
         Task { [disk] in await disk.writeLibraries(libraries, serverID: serverID) }
+    }
+
+    public typealias ResumeItem = (serverID: String, item: EmbyItem)
+
+    /// 每台服务器独立刷新，先显示上一次的卡片。只把当次联网确认的条目交给播放器预热。
+    public func loadResume(_ servers: [(id: String, client: EmbyClient?)],
+                           update: ([ResumeItem]) -> Void) async -> [ResumeItem] {
+        typealias Card = LibraryDiskCache.ResumeCard
+        var rows: [String: [Card]] = [:]
+        var fresh = Set<String>()
+        func ordered(liveOnly: Bool = false) -> [ResumeItem] {
+            servers.filter { !liveOnly || fresh.contains($0.id) }
+                .flatMap { server in (rows[server.id] ?? []).map { (server.id, $0) } }
+                .sorted { ($0.1.lastPlayed ?? "") > ($1.1.lastPlayed ?? "") }
+                .map { ($0.0, $0.1.item) }
+        }
+        for server in servers { rows[server.id] = await disk.readResume(serverID: server.id) }
+        guard !Task.isCancelled else { return [] }
+        update(ordered())
+        typealias Page = (id: String, entries: [(item: EmbyItem, lastPlayed: String?)], complete: Bool)
+        await withTaskGroup(of: Page.self) { group in
+            for (id, client) in servers {
+                guard let client else { continue }
+                group.addTask {
+                    let page = await client.resumePage()
+                    return (id, page.entries, page.complete)
+                }
+            }
+            for await page in group {
+                guard !Task.isCancelled else { group.cancelAll(); return }
+                if !page.complete, rows[page.id]?.isEmpty == false { continue }
+                rows[page.id] = page.entries.map(Card.init)
+                fresh.insert(page.id)
+                update(ordered())
+                if page.complete { await disk.writeResume(page.entries, serverID: page.id) }
+            }
+        }
+        return ordered(liveOnly: true)
     }
 
     /// 手动刷新服务器后，这台服务器的列表下次出现时都要重新校验。

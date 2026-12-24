@@ -148,10 +148,15 @@ public struct EmbyClient: Sendable {
     /// 「继续观看」：没看完的条目，加上看完一集后的下一集（同一部剧已有没看完的就不重复）。
     /// 下一集本身没播放过，用整部剧的最近播放时间排序，和没看完的条目放在同一条时间线上。
     public func continueWatching(limit: Int = 24) async -> [(item: EmbyItem, lastPlayed: String?)] {
+        await resumePage(limit: limit).entries
+    }
+
+    func resumePage(limit: Int = 24) async -> (entries: [(item: EmbyItem, lastPlayed: String?)], complete: Bool) {
         async let resumeRequest = resumeItems(limit: limit)
         async let nextUpRequest = nextUp(limit: limit)
-        let resume = (try? await resumeRequest) ?? []
-        let nextUp = (try? await nextUpRequest) ?? []
+        let (unfinished, following) = (try? await resumeRequest, try? await nextUpRequest)
+        let resume = unfinished ?? []
+        let nextUp = following ?? []
         let seen = Set(resume.map(\.id)), busySeries = Set(resume.compactMap(\.seriesId))
         let upcoming = nextUp.filter { !seen.contains($0.id) && !busySeries.contains($0.seriesId ?? "") }
         let seriesIDs = Array(Set(upcoming.compactMap(\.seriesId)))
@@ -163,7 +168,7 @@ public struct EmbyClient: Sendable {
         }
         let entries = resume.map { (item: $0, lastPlayed: $0.userData?.lastPlayedDate) }
             + upcoming.map { (item: $0, lastPlayed: $0.seriesId.flatMap { seriesPlayed[$0] }) }
-        return entries.sorted { ($0.lastPlayed ?? "") > ($1.lastPlayed ?? "") }
+        return (entries.sorted { ($0.lastPlayed ?? "") > ($1.lastPlayed ?? "") }, unfinished != nil && following != nil)
     }
 
     public func latest(in parentID: String, limit: Int = 24) async throws -> [EmbyItem] {

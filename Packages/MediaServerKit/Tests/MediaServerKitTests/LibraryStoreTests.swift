@@ -274,3 +274,55 @@ private func temporaryDirectory() -> URL {
     #expect(headers["X-Emby-Token"] == "secret-token")
     #expect(headers["X-Emby-Authorization"]?.contains(#"Token="secret-token""#) == true)
 }
+
+@Test @MainActor func resumeShelfRestoresDisplayFieldsAndSurvivesOutage() async throws {
+    let dir = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let disk = LibraryDiskCache(directory: dir)
+    let movie = try EmbyCoding.decoder.decode(EmbyItem.self, from: Data("""
+    {"Id":"1","Name":"电影","Type":"Movie","UserData":{"PlaybackPositionTicks":123000000},
+     "MediaSources":[{"Id":"a","Path":"private-link"}],"MediaStreams":[{"DeliveryUrl":"private-link"}]}
+    """.utf8))
+    await disk.writeResume([(movie, "2026-03-04")], serverID: "a")
+    let snapshot = await disk.readResume(serverID: "a")
+    #expect(snapshot.first?.item.resumePositionSeconds == 12.3)
+    #expect(snapshot.first?.item.mediaSources == nil)
+    #expect(snapshot.first?.item.mediaStreams == nil)
+    #expect(await disk.readResume(serverID: "other").isEmpty)
+    let server = FakeServer(host: "resume-refresh.test", ids: [])
+    let shelf = LibraryStore(directory: dir)
+    var seen: [[String]] = []
+    server.state.withLock { $0.fail = true }
+    _ = await shelf.loadResume([("a", server.client)]) { seen.append($0.map(\.item.id)) }
+    #expect(seen.first == ["1"])
+    #expect(seen.last == ["1"])
+    #expect(await disk.readResume(serverID: "a").count == 1)
+    server.state.withLock { $0.fail = false }
+    _ = await shelf.loadResume([("a", server.client)]) { seen.append($0.map(\.item.id)) }
+    #expect(seen.last == [])
+    #expect(await disk.readResume(serverID: "a").isEmpty)
+}
+
+@Test @MainActor func resumeShelfPublishesEachServerAndSortsByWatchTime() async throws {
+    let dir = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func client(_ host: String, _ date: String) -> EmbyClient {
+        let session = StubProtocol.session(host: host) { request, _ in
+            if request.url?.path == "/Shows/NextUp" { return .json(#"{"Items":[]}"#) }
+            return .json(#"{"Items":[{"Id":"same","UserData":{"LastPlayedDate":"\#(date)"}}]}"#)
+        }
+        let account = EmbyAccount(serverURL: URL(string: "http://\(host)")!, serverID: nil, serverName: nil, userID: "u", userName: "u", accessToken: "")
+        return EmbyClient(account: account, identity: identity, session: session)
+    }
+    let shelf = LibraryStore(directory: dir)
+    var updates: [[String]] = []
+    let fresh = await shelf.loadResume([("one", client("one.test", "2026-01-01")),
+                                        ("two", client("two.test", "2026-01-02"))]) {
+        updates.append($0.map(\.serverID))
+    }
+    #expect(updates.map(\.count) == [0, 1, 2])
+    #expect(fresh.map(\.serverID) == ["two", "one"])
+    await shelf.removeServer("two")
+    _ = await shelf.loadResume([("one", nil), ("two", nil)]) { updates.append($0.map(\.serverID)) }
+    #expect(updates.last == ["one"])
+}

@@ -284,16 +284,10 @@ struct HomeView: View {
     }
 
     private func loadResume() async {
-        var all: [(serverID: String, item: EmbyItem, lastPlayed: String?)] = []
-        for server in model.servers where server.state != .offline {
-            let entries = await server.client.continueWatching()
-            guard !Task.isCancelled else { return }
-            all += entries.map { (server.id, $0.item, $0.lastPlayed) }
-        }
+        let servers = model.servers.map { ($0.id, $0.state == .offline ? nil : $0.client) }
+        let fresh = await model.libraryStore.loadResume(servers) { resume = $0 }
         guard !Task.isCancelled else { return }
-        resume = all.sorted { ($0.lastPlayed ?? "") > ($1.lastPlayed ?? "") }
-            .map { (serverID: $0.serverID, item: $0.item) }
-        await model.prepareHistory(resume)
+        await model.prepareHistory(fresh)
     }
 }
 
