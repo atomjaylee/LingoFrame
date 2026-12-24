@@ -1,4 +1,5 @@
 import AppKit
+import LearningCore
 import MediaServerKit
 import Network
 import PlaybackKit
@@ -13,6 +14,7 @@ private final class TestServer: Sendable {
     let offline = Mutex(false)
     let holdProgress = Mutex(false)
     let held = Mutex<[NWConnection]>([])
+    let subtitles = Mutex(false)
     let delayed = Mutex(false)
     private let video: Data
 
@@ -64,6 +66,10 @@ private final class TestServer: Sendable {
             reply(retry ? "503 Unavailable" : "204 No Content")
         } else if offline.withLock({ $0 }) {
             reply("403 Forbidden")
+        } else if path.hasSuffix("/PlaybackInfo"), subtitles.withLock({ $0 }) {
+            reply("200 OK", Data(#"{"PlaySessionId":"play","MediaSources":[{"Id":"source","Container":"mkv","SupportsDirectPlay":true,"MediaStreams":[{"Index":31,"Type":"Subtitle","Codec":"srt","Language":"eng"},{"Index":32,"Type":"Subtitle","Codec":"srt","Language":"eng"}]}]}"#.utf8))
+        } else if path.contains("/Subtitles/") {
+            reply("200 OK", Data("1\n00:00:00,000 --> 00:00:01,000\nRun.\n\n2\n00:00:01,000 --> 00:00:05,500\nKeep going.".utf8))
         } else if path.hasSuffix("/PlaybackInfo") {
             reply("200 OK", Data(#"{"PlaySessionId":"play","MediaSources":[{"Id":"source","Container":"mkv","SupportsDirectPlay":true}]}"#.utf8))
         } else if path.contains("/Items/") {
@@ -115,7 +121,7 @@ struct PlaybackSessionTests {
         try await wait { (server.listener.port?.rawValue ?? 0) > 0 }
         let port = try #require(server.listener.port)
         let account = EmbyAccount(serverURL: URL(string: "http://127.0.0.1:\(port.rawValue)")!,
-                                  serverID: "test", serverName: nil, userID: "user", userName: "user", accessToken: "test")
+                                  serverID: "test", serverName: nil, userID: UUID().uuidString, userName: "user", accessToken: "test")
         let client = EmbyClient(account: account, identity: ClientIdentity(appName: "test", appVersion: "1", deviceName: "Mac", deviceID: "test"))
         let engine = try NativePlayerEngine()
         engine.isMuted = true
@@ -123,13 +129,116 @@ struct PlaybackSessionTests {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: PlayerSurface(engine: engine))
         window.orderBack(nil)
-        let session = PlaybackSession(client: client, serverID: "test", engine: engine)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = PlaybackSession(client: client, serverID: "test", engine: engine, learningDefaults: defaults)
         defer { session.close(); window.close() }
         await session.start(.emby(serverID: "test", itemID: "movie", resume: false))
         try #require(session.errorMessage == nil)
         try await test(session, server)
         session.close()
         await PlaybackSession.pendingReport?.value
+    }
+
+    @Test func learningKeysStayInPanelAndHiddenModeSurvivesReload() async throws {
+        try await withMovie { session, server in
+            @MainActor func press(_ key: String) throws -> Bool {
+                session.performLearningCommand(try #require(Bindings.defaults.command(for: KeyChord(key))))
+            }
+            #expect(Bindings.defaults.command(for: KeyChord("s")) == nil)
+            for key in ["l", "t", "h"] { #expect(try !press(key)) }
+            server.subtitles.withLock { $0 = true }
+            session.setLearningPanelVisible(true)
+            #expect(try !press("l"))
+            #expect(try press("t"))
+            #expect(session.subtitleMode == .primaryOnly)
+            await session.play(itemID: "movie", resume: false)
+            try await wait { session.primaryCues.count == 2 && session.engine.state == .playing }
+            #expect(session.subtitleMode == .primaryOnly)
+            #expect(try press("l"))
+            #expect(session.loopMode == .three)
+            #expect(try press("h"))
+            #expect(session.subtitleMode == .blurPrimary)
+            #expect(try press("h"))
+            #expect(session.subtitleMode == .off)
+            #expect(try !press("l"))
+            try await wait { session.engine.absoluteTime > 1.3 }
+            #expect(session.loopPass == 1)
+            await session.start(.study(serverID: "test", itemID: "movie", position: nil))
+            #expect(session.subtitleMode == .off)
+            await session.play(itemID: "movie", resume: false)
+            #expect(session.subtitleMode == .off)
+            #expect(session.primaryCues.isEmpty)
+            #expect(try press("h"))
+            #expect(session.subtitleMode == .bilingual)
+            try await wait { session.primaryCues.count == 2 }
+            #expect(try press("l"))
+            #expect(!session.loopEnabled)
+            session.pauseAfterSentence = true
+            session.setLearningPanelVisible(false)
+            try await wait { session.engine.absoluteTime > 1.3 }
+            #expect(session.engine.state == .playing)
+        }
+    }
+
+    @Test func learningLoopAndSentencePauseStillWorkWhileVisible() async throws {
+        try await withMovie { session, server in
+            server.subtitles.withLock { $0 = true }
+            session.setLearningPanelVisible(true)
+            await session.play(itemID: "movie", resume: false)
+            try await wait { session.currentLine == 0 && session.engine.state == .playing }
+            session.pauseAfterSentence = true
+            #expect(session.performLearningCommand(.toggleLoop))
+            try await wait { session.loopPass == 2 && session.engine.absoluteTime < 1 }
+            #expect(session.engine.state == .playing)
+            #expect(session.performLearningCommand(.toggleLoop))
+            try await wait { session.engine.state == .paused }
+            #expect(session.engine.absoluteTime >= 1)
+            #expect(session.engine.absoluteTime < 1.5)
+        }
+    }
+
+    @Test func learningModeRestoresAcrossSessions() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let engine = try NativePlayerEngine()
+        func makeSession() -> PlaybackSession {
+            PlaybackSession(client: nil, serverID: nil, engine: engine, learningDefaults: defaults)
+        }
+        let session = makeSession()
+        #expect(session.subtitleMode == .bilingual)
+        for mode in [SubtitleMode.primaryOnly, .blurPrimary, .off, .bilingual] {
+            session.subtitleMode = mode
+            #expect(makeSession().subtitleMode == mode)
+        }
+    }
+
+    @Test func learningTranslationRestoresOnlyMatchingCuesAndTracks() async throws {
+        try await withMovie { session, server in
+            server.subtitles.withLock { $0 = true }
+            await session.play(itemID: "movie", resume: false)
+            session.setLearningPanelVisible(true)
+            try await wait { session.primaryCues.count == 2 }
+            let file = try #require(session.translationCacheURL)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let first = session.primaryCues[0], second = session.primaryCues[1]
+            let changed = SubtitleCue(range: second.range, text: "Changed.")
+            try Data("broken".utf8).write(to: file)
+            await TranslationCache.shared.append([first: "跑。", changed: "已改。"], to: file)
+            #expect(await session.prepareSystemTranslation())
+            #expect(session.translation(for: first) == "跑。")
+            #expect(session.translation(for: second) == nil)
+            await TranslationCache.shared.append([second: "继续。"], to: file)
+            #expect(await !session.prepareSystemTranslation())
+            #expect(session.translation(for: second) == "继续。")
+            session.selectPrimarySubtitle(session.subtitleOptions[1])
+            try await wait { session.primaryCues.count == 2 }
+            #expect(session.translationCacheURL != file)
+            #expect(await session.prepareSystemTranslation())
+            #expect(session.translation(for: first) == nil)
+        }
     }
 
     @Test func switchingToPreparedStudyItemIgnoresLateResponse() async throws {
