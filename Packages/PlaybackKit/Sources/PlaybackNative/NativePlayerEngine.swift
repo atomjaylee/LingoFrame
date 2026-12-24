@@ -1,4 +1,5 @@
 import AetherEngine
+import struct AetherEngine.SubtitleCue
 import AVFoundation
 import Combine
 import CoreGraphics
@@ -80,7 +81,7 @@ public struct DiscChapterOption: Identifiable, Equatable, Sendable {
 @MainActor
 @Observable
 public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlayer, @unchecked Sendable {
-    private struct NativeCue {
+    struct NativeCue: Sendable {
         var id: Int
         var startTime: Double
         var endTime: Double
@@ -221,7 +222,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var bitmapRecognitionGeneration: UInt64 = 0
     @ObservationIgnored private var bitmapRecognitionTask: Task<Void, Never>?
     @ObservationIgnored private var lastError: String?
-    @ObservationIgnored private var assRenderer: ASSSubtitleRenderer?
+    @ObservationIgnored private var assRenderer: ASSRenderQueue?
+    @ObservationIgnored private var primaryMapping: Task<Void, Never>?
+    @ObservationIgnored private var secondaryMapping: Task<Void, Never>?
     @ObservationIgnored private var assTrackID: Int?
     @ObservationIgnored private var assHeader: String?
     @ObservationIgnored private var assRenderSize: CGSize = .zero
@@ -272,6 +275,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         if startupStartedAt == nil { beginStartupMeasurement(context: "直接加载") }
         // 保留会话在起播前设置的识别开关，只清理上一段字幕的识别结果。
         resetBitmapSubtitleRecognition(disable: false)
+        nativeCues = []
         learningNativeCues = []
         activeLearningSubtitleID = nil
         learningScanPositions = [:]
@@ -525,6 +529,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     private func invalidatePlaybackTasks() {
+        primaryMapping?.cancel()
+        secondaryMapping?.cancel()
         pausedAudioPosition = nil
         pendingAudio = nil
         audioRebuild?.cancel()
@@ -789,6 +795,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     private func applySubtitle(_ id: Int?) {
         if id != selectedSubtitleID {
             if bitmapRecognitionTrackID == nil { resetBitmapSubtitleRecognition(disable: false) }
+            primaryMapping?.cancel()
             nativeCues = []
             currentSubtitleText = nil
             currentSubtitleImages = []
@@ -886,7 +893,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     private var subtitleTime: Double { externalSubtitleSelected ? currentTime : backend.sourceTime }
 
     public func setNativeSubtitlesVisible(_ visible: Bool) {
-        if visible && !nativeSubtitlesVisible { assRenderer?.invalidateFrame() }
+        if visible != nativeSubtitlesVisible { assRenderer?.invalidateFrame() }
         nativeSubtitlesVisible = visible
         updateSubtitle(at: subtitleTime)
         updateASSTimer()
@@ -895,6 +902,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     /// 按实际视频显示区域生成字幕图片，窗口缩放时保留原字幕相对视频的位置。
     public func setSubtitleRenderSize(_ size: CGSize) {
         guard assRenderSize != size else { return }
+        assRenderer?.invalidateFrame()
         assRenderSize = size
         updateSubtitle(at: subtitleTime)
     }
@@ -921,25 +929,18 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         resetASSRenderer()
         assTrackID = track.id
         assHeader = header
-        assRenderer = ASSSubtitleRenderer(header: header, fonts: backend.fontAttachments)
-        feedASSEvents()
+        assRenderer = ASSRenderQueue(header: header, fonts: backend.fontAttachments) { [weak self] image in
+            self?.currentSubtitleImages = image.map { [$0] } ?? []
+        }
+        assRenderer?.cues = backend.subtitleCues
+        renderASS(at: subtitleTime)
         updateASSTimer()
     }
 
-    private func feedASSEvents() {
-        guard let assRenderer else { return }
-        for cue in backend.subtitleCues {
-            guard let text = cue.text else { continue }
-            assRenderer.add(event: text, start: cue.startTime, end: cue.endTime)
-        }
-        renderASS(at: subtitleTime)
-    }
-
     private func renderASS(at time: Double) {
-        guard nativeSubtitlesVisible, let assRenderer else { return }
+        guard nativeSubtitlesVisible, let assRenderer, !isSeeking else { return }
         let size = assRenderSize == .zero ? presentationSize : assRenderSize
-        let frame = assRenderer.render(at: time, size: size)
-        if frame.changed { currentSubtitleImages = frame.image.map { [$0] } ?? [] }
+        assRenderer.render(at: time, size: size)
     }
 
     private func updateASSTimer() {
@@ -1102,6 +1103,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
         backend.$duration.sink { [weak self] in self?.duration = $0 }.store(in: &cancellables)
         backend.$isSeeking.removeDuplicates().sink { [weak self] seeking in
+            if seeking {
+                self?.assRenderer?.invalidateFrame()
+                if self?.assRenderer != nil { self?.currentSubtitleImages = [] }
+            }
             self?.isSeeking = seeking
             if !seeking { self?.seekTarget = nil }
             self?.updateASSTimer()
@@ -1145,42 +1150,89 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         backend.$sidecarASSHeader.sink { [weak self] _ in
             Task { @MainActor in self?.configureASSRenderer() }
         }.store(in: &cancellables)
-        Publishers.CombineLatest(backend.$subtitleCues, backend.$secondarySubtitleCues).sink { [weak self] primary, secondary in
-            guard let self else { return }
-            for (isLearning, cues) in [(false, primary), (true, secondary)] {
-                let id = isLearning ? activeLearningSubtitleID : selectedSubtitleID
-                let isASS = backend.subtitleTracks.contains { $0.id == id && ["ass", "ssa"].contains($0.codec.lowercased()) }
-                let previous = isLearning ? learningNativeCues : nativeCues
-                let mapped = cues.enumerated().map { index, cue in
-                    // 新字幕通常追加在末尾。按原文和时间核对，跳转、乱序插入或换轨后仍能识别变化。
-                    let event = isASS ? cue.text : nil
-                    if let event, previous.indices.contains(index) {
-                        let old = previous[index]
-                        if old.id == cue.id, old.startTime == cue.startTime, old.endTime == cue.endTime,
-                           old.assEvent == event { return old }
-                    }
-                    if !isLearning, let event {
-                        assRenderer?.add(event: event, start: cue.startTime, end: cue.endTime)
-                    }
-                    let image: NativeSubtitleImage? = if case .image(let value) = cue.body {
-                        NativeSubtitleImage(id: cue.id, cgImage: value.cgImage,
-                                            position: value.position, canvasSize: value.canvasSize)
-                    } else {
-                        nil
-                    }
-                    let text = isASS ? cue.text.map(SubtitleParser.plainASSDialogue) : cue.text
-                    return NativeCue(id: cue.id, startTime: cue.startTime, endTime: cue.endTime,
-                                     text: text, assEvent: event, image: image)
-                }
-                if isLearning { learningNativeCues = mapped }
-                else { nativeCues = mapped }
-            }
-            updateSubtitle(at: subtitleTime)
-            if assRenderer != nil { renderASS(at: subtitleTime) }
-            mergeDecodedTextSubtitleCues()
-            scheduleBitmapSubtitleRecognition()
-            advanceLearningSubtitleChannel()
+        backend.$subtitleCues.sink { [weak self] cues in
+            self?.receiveCues(cues, learning: false)
         }.store(in: &cancellables)
+        backend.$secondarySubtitleCues.sink { [weak self] cues in
+            self?.receiveCues(cues, learning: true)
+        }.store(in: &cancellables)
+    }
+
+    private func receiveCues(_ cues: [SubtitleCue], learning: Bool) {
+        let id = learning ? activeLearningSubtitleID : selectedSubtitleID
+        let isASS = backend.subtitleTracks.contains { $0.id == id && ["ass", "ssa"].contains($0.codec.lowercased()) }
+        let previous = learning ? learningNativeCues : nativeCues
+        if learning {
+            secondaryMapping?.cancel()
+        } else {
+            primaryMapping?.cancel()
+            assRenderer?.cues = cues
+        }
+        // 大文件的原样渲染和学习文本提取互不等待。小批增量保留同步更新，避免切轨时短暂显示旧对白。
+        if isASS && cues.count > 256 {
+            if learning {
+                // 等新轨道的文本备好再继续轮换，避免把上一轨的对白合入当前语言。
+                learningNativeCues = []
+            } else {
+                renderASS(at: subtitleTime)
+            }
+            let task = Task { [weak self] in
+                let mapped = await Self.mapASS(cues, previous: previous)
+                guard let self, !Task.isCancelled, id == (learning ? activeLearningSubtitleID : selectedSubtitleID) else { return }
+                applyCues(mapped, learning: learning)
+            }
+            if learning { secondaryMapping = task } else { primaryMapping = task }
+        } else {
+            applyCues(Self.mapCues(cues, isASS: isASS, previous: previous), learning: learning)
+        }
+    }
+
+    @concurrent
+    private static func mapASS(_ cues: [SubtitleCue], previous: [NativeCue]) async -> [NativeCue] {
+        mapCues(cues, isASS: true, previous: previous)
+    }
+
+    nonisolated static func mapCues(_ cues: [SubtitleCue], isASS: Bool, previous: [NativeCue]) -> [NativeCue] {
+        var mapped: [NativeCue] = []
+        mapped.reserveCapacity(cues.count)
+        var byID: [Int: Int]?
+        for (index, cue) in cues.enumerated() {
+            if isASS, cues.count > 256, index.isMultiple(of: 256), Task.isCancelled { return [] }
+            let event = isASS ? cue.text : nil
+            if let event, !previous.isEmpty {
+                // 正常追加按下标复用。跳转导致前插时，改按 ID 找回原对白，仍需核对原文和时间。
+                if byID == nil, index < previous.count, previous[index].id != cue.id {
+                    byID = [:]
+                    for i in previous.indices { byID?[previous[i].id] = i }
+                }
+                let i = byID?[cue.id] ?? index
+                if previous.indices.contains(i) {
+                    let old = previous[i]
+                    if old.id == cue.id, old.startTime == cue.startTime, old.endTime == cue.endTime, old.assEvent == event {
+                        mapped.append(old)
+                        continue
+                    }
+                }
+            }
+            let image: NativeSubtitleImage? = if case .image(let value) = cue.body {
+                NativeSubtitleImage(id: cue.id, cgImage: value.cgImage, position: value.position, canvasSize: value.canvasSize)
+            } else { nil }
+            let text = event.map(SubtitleParser.plainASSDialogue) ?? cue.text
+            mapped.append(NativeCue(id: cue.id, startTime: cue.startTime, endTime: cue.endTime,
+                                    text: text, assEvent: event, image: image))
+        }
+        return mapped
+    }
+
+    private func applyCues(_ mapped: [NativeCue], learning: Bool) {
+        if learning { learningNativeCues = mapped }
+        else {
+            nativeCues = mapped
+            updateSubtitle(at: subtitleTime)
+        }
+        mergeDecodedTextSubtitleCues()
+        scheduleBitmapSubtitleRecognition()
+        advanceLearningSubtitleChannel()
     }
 
     /// Emby 偶尔把可解码的文本轨标成图形轨；内核已经拿到文字时直接复用，不再多跑 OCR。

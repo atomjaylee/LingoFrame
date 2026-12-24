@@ -80,3 +80,39 @@ struct ASSSubtitleRendererTests {
         #expect(colors.contains { $0.alphaComponent > 0.5 && $0.redComponent > 0.7 && $0.greenComponent > 0.2 && $0.blueComponent < 0.2 })
     }
 }
+
+extension ASSSubtitleRendererTests {
+    @MainActor
+    @Test func latestFrameSurvivesBurstAndInvalidation() async throws {
+        var displayed: [NativeSubtitleImage?] = []
+        let queue = ASSRenderQueue(header: Self.header, fonts: []) { displayed.append($0) }
+        queue.cues = [.init(id: 1, startTime: 1, endTime: 3, body: .text("0,0,Default,,0,0,0,,Hello"))]
+        let size = CGSize(width: 640, height: 360)
+        for i in 0..<500 {
+            queue.render(at: i.isMultiple(of: 2) ? 2 : 4, size: size)
+        }
+        queue.invalidateFrame()
+        queue.render(at: 2, size: size)
+        for _ in 0..<200 where displayed.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(displayed.count == 1)
+        #expect(displayed.first??.canvasSize == size)
+        queue.render(at: 4, size: size)
+        for _ in 0..<200 where displayed.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(displayed.count == 2)
+        #expect(displayed.last.flatMap { $0 } == nil)
+    }
+}
+
+@Test func insertingEarlierASSCuesReusesOnlyUnchangedDialogue() {
+    let cached = NativePlayerEngine.NativeCue(id: 2, startTime: 2, endTime: 4,
+                                              text: "已清理", assEvent: "{\\i1}原文", image: nil)
+    let result = NativePlayerEngine.mapCues([
+        .init(id: 1, startTime: 0, endTime: 1, body: .text("{\\i1}前插")),
+        .init(id: 2, startTime: 2, endTime: 4, body: .text("{\\i1}原文")),
+    ], isASS: true, previous: [cached])
+    #expect(result.compactMap(\.text) == ["前插", "已清理"])
+    let changed = NativePlayerEngine.mapCues([
+        .init(id: 2, startTime: 2, endTime: 4, body: .text("{\\i1}修改")),
+    ], isASS: true, previous: result)
+    #expect(changed.first?.text == "修改")
+}

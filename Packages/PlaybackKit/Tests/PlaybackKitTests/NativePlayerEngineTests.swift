@@ -206,7 +206,7 @@ struct NativePlayerEngineTests {
         #expect(engine.currentSubtitleText?.contains("Second line") == true)
         engine.usesOriginalSubtitleStyle = true
         #expect(engine.currentSubtitleText == nil)
-        #expect(!engine.currentSubtitleImages.isEmpty)
+        try await waitUntil { !engine.currentSubtitleImages.isEmpty }
         engine.selectSubtitle(nil)
         #expect(engine.currentSubtitleImages.isEmpty)
         #expect(engine.currentSubtitleText == nil)
@@ -326,7 +326,13 @@ struct NativePlayerEngineTests {
         engine.setNativeSubtitlesVisible(false)
         #expect(engine.currentSubtitleImages.isEmpty)
         engine.setNativeSubtitlesVisible(true)
-        #expect(!engine.currentSubtitleImages.isEmpty)
+        try await waitUntil(timeout: 5) { !engine.currentSubtitleImages.isEmpty }
+        engine.setSubtitleRenderSize(CGSize(width: 3840, height: 2160))
+        engine.setNativeSubtitlesVisible(false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(engine.currentSubtitleImages.isEmpty)
+        engine.setNativeSubtitlesVisible(true)
+        try await waitUntil(timeout: 5) { engine.currentSubtitleImages.first?.canvasSize.width == 3840 }
         engine.isMuted = true
         engine.play()
         try await waitUntil(timeout: 5) { engine.currentTime > 4.25 }
@@ -341,6 +347,35 @@ struct NativePlayerEngineTests {
         try await engine.load(url: video, autoplay: false)
         #expect(engine.subtitleOptions.isEmpty && engine.selectedSubtitleID == nil)
         #expect(engine.currentSubtitleImages.isEmpty && engine.currentSubtitleText == nil)
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func largeASSKeepsPlainTextAndRedrawsAfterBackwardSeek() async throws {
+        let video = try makeTestMKV(duration: 8)
+        let subtitle = video.deletingPathExtension().appendingPathExtension("ass")
+        defer {
+            try? FileManager.default.removeItem(at: video)
+            try? FileManager.default.removeItem(at: subtitle)
+        }
+        var ass = ASSSubtitleRendererTests.header + "\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\i1}First\n"
+        for index in 1..<20_000 {
+            let minute = index / 60 + 1
+            let time = String(format: "%d:%02d:%02d", minute / 60, minute % 60, index % 60)
+            ass += "Dialogue: 0,\(time).00,\(time).90,Default,,0,0,0,,{\\an8}Line \(index)\n"
+        }
+        try ass.write(to: subtitle, atomically: true, encoding: .utf8)
+        let engine = try NativePlayerEngine()
+        defer { engine.stop() }
+        try await engine.load(url: video, startAt: 2, autoplay: false)
+        engine.addExternalSubtitle(URLRequest(url: subtitle), name: "English", language: "eng")
+        try await waitUntil { !engine.currentSubtitleImages.isEmpty }
+        #expect(engine.backend.subtitleCues.count == 20_000)
+        await engine.seek(to: 5, exact: true)
+        try await waitUntil { !engine.isSeeking && engine.currentSubtitleImages.isEmpty }
+        await engine.seek(to: 2, exact: true)
+        try await waitUntil { !engine.currentSubtitleImages.isEmpty }
+        engine.usesOriginalSubtitleStyle = false
+        try await waitUntil { engine.currentSubtitleText == "First" }
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))

@@ -49,7 +49,7 @@ final class ASSSubtitleRenderer {
             guard fields.count == 9, Int(fields[0]) != nil else { continue }
             guard seen.insert("\(start)|\(end)|\(line)").inserted else { continue }
             // 有些片源的每行 ReadOrder 都是 0，分配唯一序号，避免 libass 把后面的对白当成重复行。
-            var bytes = ("\(seen.count)," + fields.dropFirst().joined(separator: ",")).utf8CString
+            var bytes = ("\(seen.count)" + line[fields[0].endIndex...]).utf8CString
             let count = Int32(bytes.count - 1)
             bytes.withUnsafeMutableBufferPointer {
                 ass_process_chunk(track, $0.baseAddress, count, Int64((start * 1_000).rounded()),
@@ -120,5 +120,66 @@ final class ASSSubtitleRenderer {
         let position = CGRect(x: cropped.minX / size.width, y: (CGFloat(height) - cropped.maxY) / size.height,
                               width: cropped.width / size.width, height: cropped.height / size.height)
         return (true, NativeSubtitleImage(id: frameID, cgImage: image, position: position, canvasSize: size))
+    }
+}
+
+/// 每条轨道独占一个后台任务。只排队最新的时间点，字幕列表随请求一起传，丢帧不会漏掉新增对白。
+@MainActor
+final class ASSRenderQueue {
+    private struct Request: Sendable {
+        let time: Double
+        let size: CGSize
+        let cues: [SubtitleCue]
+        let revision: Int
+        let generation: Int
+    }
+
+    var cues: [SubtitleCue] = [] { didSet { revision &+= 1 } }
+    private var revision = 0
+    private var generation = 0
+    private let requests: AsyncStream<Request>.Continuation
+    private var worker: Task<Void, Never>?
+
+    init(header: String, fonts: [FontAttachment], display: @escaping @MainActor (NativeSubtitleImage?) -> Void) {
+        let (stream, continuation) = AsyncStream<Request>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        requests = continuation
+        worker = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled, let renderer = ASSSubtitleRenderer(header: header, fonts: fonts) else { return }
+            var loaded = -1, drawn = -1
+            var previous: [SubtitleCue] = []
+            for await request in stream {
+                guard !Task.isCancelled else { return }
+                if loaded != request.revision {
+                    for (index, cue) in request.cues.enumerated() {
+                        guard !Task.isCancelled else { return }
+                        guard let text = cue.text else { continue }
+                        if previous.indices.contains(index), previous[index] == cue, previous[index].text == text { continue }
+                        renderer.add(event: text, start: cue.startTime, end: cue.endTime)
+                    }
+                    previous = request.cues
+                    loaded = request.revision
+                }
+                if drawn != request.generation { renderer.invalidateFrame() }
+                drawn = request.generation
+                let frame = renderer.render(at: request.time, size: request.size)
+                if frame.changed {
+                    await MainActor.run { [weak self] in
+                        guard self?.generation == request.generation else { return }
+                        display(frame.image)
+                    }
+                }
+            }
+        }
+    }
+
+    deinit {
+        requests.finish()
+        worker?.cancel()
+    }
+
+    func invalidateFrame() { generation &+= 1 }
+
+    func render(at time: Double, size: CGSize) {
+        requests.yield(Request(time: time, size: size, cues: cues, revision: revision, generation: generation))
     }
 }
