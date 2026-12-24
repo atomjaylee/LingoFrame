@@ -165,7 +165,8 @@ struct StudyPage: View {
                 HStack(spacing: 18) {
                     Text(last.word.map { "已移除 \($0)" } ?? "已取消收藏").lineLimit(1)
                     Button("撤销") {
-                        if let note = removed.popLast() { study.restore(note) }
+                        study.restore(last)
+                        if study.errorMessage == nil { _ = removed.popLast() }
                     }.fontWeight(.bold)
                 }
                 .padding(.horizontal, 20).frame(height: 44)
@@ -369,7 +370,7 @@ struct StudyPage: View {
                      speaker: $speaker, play: { play(note.source, note.cue.range.start.seconds) },
                      remove: {
                          study.remove(note)
-                         removed.append(note)
+                         if study.errorMessage == nil { removed.append(note) }
                      })
     }
 

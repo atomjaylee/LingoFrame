@@ -557,7 +557,7 @@ extension PlaybackSession {
     func toggleSentence(_ cue: SubtitleCue, in study: StudyLibrary) {
         guard let source = studySource else { return }
         study.toggleSentence(source: source, cue: cue, translation: translation(for: cue))
-        flash(study.sentence(source: source, cue: cue) == nil ? "已取消收藏" : "已收藏句子")
+        flash(study.errorMessage ?? (study.sentence(source: source, cue: cue) == nil ? "已取消收藏" : "已收藏句子"))
     }
 }
 

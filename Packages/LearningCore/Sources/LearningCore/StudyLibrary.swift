@@ -90,12 +90,13 @@ public final class StudyLibrary {
     }
 
     public func toggleCourse(_ source: StudySource) {
-        if let i = courses.firstIndex(where: { $0.id == source.id }) {
-            courses.remove(at: i)
-        } else {
-            courses.insert(StudyCourse(source: source), at: 0)
+        edit {
+            if let i = courses.firstIndex(where: { $0.id == source.id }) {
+                courses.remove(at: i)
+            } else {
+                courses.insert(StudyCourse(source: source), at: 0)
+            }
         }
-        persist()
     }
 
     private func resume(_ source: StudySource, position: Double?) {
@@ -110,7 +111,7 @@ public final class StudyLibrary {
 
     /// 按实际学习秒数累计，拖动、倍速和单句循环不改变计时速度。
     public func recordSecond(_ source: StudySource, position: Double, date: Date = .now, autoEnroll: Bool = true) {
-        guard position.isFinite, position >= 0 else { return }
+        guard !readFailed, position.isFinite, position >= 0 else { return }
         if autoEnroll || courses.contains(where: { $0.id == source.id }) {
             resume(source, position: position)
         }
@@ -131,10 +132,11 @@ public final class StudyLibrary {
                          mediaSourceID: String? = nil, discTitleID: Int? = nil) {
         let text = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !hasWord(text) else { return }
-        words.insert(StudyNote(id: UUID(), source: source, cue: cue, translation: translation, word: text, date: .now,
-                               mediaSourceID: mediaSourceID, discTitleID: discTitleID), at: 0)
-        resume(source, position: nil)
-        persist()
+        edit {
+            words.insert(StudyNote(id: UUID(), source: source, cue: cue, translation: translation, word: text, date: .now,
+                                   mediaSourceID: mediaSourceID, discTitleID: discTitleID), at: 0)
+            resume(source, position: nil)
+        }
     }
 
     public func sentence(source: StudySource, cue: SubtitleCue) -> StudyNote? {
@@ -145,56 +147,75 @@ public final class StudyLibrary {
         if let saved = sentence(source: source, cue: cue) {
             remove(saved)
         } else {
-            sentences.insert(StudyNote(id: UUID(), source: source, cue: cue, translation: translation, word: nil, date: .now,
-                                       mediaSourceID: nil, discTitleID: nil), at: 0)
-            resume(source, position: nil)
-            persist()
+            edit {
+                sentences.insert(StudyNote(id: UUID(), source: source, cue: cue, translation: translation, word: nil, date: .now,
+                                           mediaSourceID: nil, discTitleID: nil), at: 0)
+                resume(source, position: nil)
+            }
         }
     }
 
     public func toggleMastery(_ note: StudyNote) {
         guard let i = words.firstIndex(where: { $0.id == note.id }) else { return }
-        words[i].mastered.toggle()
-        persist()
+        edit {
+            words[i].mastered.toggle()
+        }
     }
 
     public func remove(_ note: StudyNote) {
-        if note.word == nil { sentences.removeAll { $0.id == note.id } }
-        else { words.removeAll { $0.id == note.id } }
-        persist()
+        edit {
+            if note.word == nil { sentences.removeAll { $0.id == note.id } }
+            else { words.removeAll { $0.id == note.id } }
+        }
     }
 
     /// 撤销时保留原时间、例句和掌握状态，避免重复加入已在播放器重新收藏的内容。
     public func restore(_ note: StudyNote) {
-        if let word = note.word {
-            guard !hasWord(word) else { return }
-            let index = words.firstIndex { $0.date < note.date } ?? words.endIndex
-            words.insert(note, at: index)
-        } else {
-            guard sentence(source: note.source, cue: note.cue) == nil else { return }
-            let index = sentences.firstIndex { $0.date < note.date } ?? sentences.endIndex
-            sentences.insert(note, at: index)
+        edit {
+            if let word = note.word {
+                guard !hasWord(word) else { return }
+                let index = words.firstIndex { $0.date < note.date } ?? words.endIndex
+                words.insert(note, at: index)
+            } else {
+                guard sentence(source: note.source, cue: note.cue) == nil else { return }
+                let index = sentences.firstIndex { $0.date < note.date } ?? sentences.endIndex
+                sentences.insert(note, at: index)
+            }
         }
-        persist()
     }
 
     public func flush() {
         if pendingSeconds > 0 { persist() }
     }
 
-    private func persist() {
+    /// 只有文件写入成功才保留编辑结果。失败时回到修改前的状态，未刷盘的学习时长仍可重试。
+    private func edit(_ change: () -> Void) {
         guard !readFailed else { return }
+        let previous = (courses, words, sentences)
+        change()
+        if !persist() { (courses, words, sentences) = previous }
+    }
+
+    @discardableResult
+    private func persist() -> Bool {
+        guard !readFailed else { return false }
         do {
             let data = try JSONEncoder().encode(Snapshot(courses: courses, words: words, sentences: sentences, days: days))
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             try data.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            pendingSeconds = 0
-            errorMessage = nil
         } catch {
             errorMessage = "学习记录保存失败，请检查磁盘空间和文件权限。"
+            return false
         }
+        pendingSeconds = 0
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            errorMessage = nil
+        } catch {
+            errorMessage = "学习记录已保存，但无法设置文件权限。"
+        }
+        return true
     }
 }
 
