@@ -339,6 +339,43 @@ struct DiscRangeReaderTests {
         #expect(source.stats.requests == 1)
     }
 
+    @Test func probeStopsAtSequentialLimitButKeepsScatteredReads() throws {
+        StubProtocol.reset()
+        let main = try makeReader()
+        defer { main.close() }
+        main.source.retain()
+        let probe = DiscRangeReader(source: main.source, probing: true, probeLimit: 4096)
+        defer { probe.close() }
+        for offset in [0, 100_000, 200_000, 300_000] as [Int64] {
+            #expect(read(probe, at: offset, count: 2048).count == 2048)
+        }
+        #expect(!probe.reachedProbeLimit)
+        // 内核会在每次读取前重复定位到当前位置，仍要累计。
+        #expect(read(probe, at: 302_048, count: 2048).count == 2048)
+        #expect(read(probe, at: 304_096, count: 2048).isEmpty)
+        #expect(probe.reachedProbeLimit)
+        // 到量后跳到片尾读时长仍然可用。
+        #expect(read(probe, at: 500_000, count: 2048).count == 2048)
+        #expect(read(main, at: 304_096, count: 2048).count == 2048)
+    }
+
+    @Test func largerProbeReusesBlocksAndHonorsPartialFinalRead() throws {
+        StubProtocol.reset()
+        let main = try makeReader()
+        defer { main.close() }
+        let start: Int64 = 1 << 20
+        for budget: Int64 in [4096, 8192, 16384] {
+            main.source.retain()
+            let reader = DiscRangeReader(source: main.source, probing: true, probeLimit: budget)
+            defer { reader.close() }
+            #expect(read(reader, at: start, count: 3000).count == 3000)
+            #expect(read(reader, at: start + 3000, count: Int(budget)).count == Int(budget) - 3000)
+            #expect(reader.reachedProbeLimit)
+        }
+        // 一次盘头和一次正片下载。增大探测量仍在同一缓存块内。
+        #expect(main.source.stats.requests == 2)
+    }
+
     @Test func scatteredReadsResolveRedirectOnce() throws {
         StubProtocol.reset()
         let reader = try makeReader()

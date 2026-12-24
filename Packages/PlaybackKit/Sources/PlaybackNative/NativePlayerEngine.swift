@@ -173,6 +173,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     /// 正片正在使用的远程原盘，打开菜单时共用。
     @ObservationIgnored private var discSource: RemoteDiscSource?
+    @ObservationIgnored private var audioMemory: AudioMemory?
+    @ObservationIgnored private var discOptions: LoadOptions?
+    @ObservationIgnored private var pendingAudio: (id: Int, title: Int?, tracks: [AudioMemory.Track])?
+    @ObservationIgnored private var audioRebuild: Task<Void, Never>?
     @ObservationIgnored private var discOpening: Task<RemoteDiscSource?, Never>?
 
     func shareDiscSource() -> RemoteDiscSource? {
@@ -245,9 +249,12 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         try await load(source, preferDirectVideo: false)
     }
 
-    private func load(_ source: PlaybackSource, preferDirectVideo: Bool) async throws {
+    private func load(_ source: PlaybackSource, preferDirectVideo: Bool, memory: AudioMemory? = nil,
+                      preferredAudioID: Int? = nil, title: Int? = nil) async throws {
         try Task.checkCancellation()
         invalidatePlaybackTasks()
+        audioMemory = memory
+        discOptions = nil
         let generation = loadGeneration
         if startupStartedAt == nil { beginStartupMeasurement(context: "直接加载") }
         // 保留会话在起播前设置的识别开关，只清理上一段字幕的识别结果。
@@ -264,7 +271,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         state = .loading
         let url = source.url
         let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
-        let discReader = await discReader(for: source)
+        let target = DiscAudioTarget(title: title ?? 0, choices: memory?.choices(title: title ?? 0) ?? [])
+        let discReader = await discReader(for: source, target: target)
         // 预热或扫描目录时可能已经关窗或换片，旧任务不能再启动共用的播放器。
         guard generation == loadGeneration, !Task.isCancelled else {
             discReader?.close()
@@ -292,22 +300,32 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         cacheLimit.apply(to: &options, remoteDisc: remotePlayback && isDisc)
         // 续播读完索引就要跳到断点。缩短首次请求，避免把带宽继续用在片头。
         options.boundsResumedHeadFetch = remotePlayback && !isDisc && (source.startAt ?? 0) > 0
+        // 和预探测读同样多，数据还在块缓存里，不用再下载一遍。
+        if let discReader {
+            options.probesize = discReader.source.probeBytes
+        }
         // 进度条只在点击时按需取已有的缓存帧。
         if remotePlayback { options.generatesBackgroundScrubPreviews = false }
         do {
             if let discReader {
-                try await backend.load(source: .custom(discReader), startPosition: source.startAt, options: options)
+                discOptions = options
+                try await loadDisc(discReader, position: source.startAt, options: options, audioID: discReader.source.audioID,
+                                   title: title, anchor: discReader.source.needsAudioAnchor, generation: generation)
             } else if let folder {
                 try await backend.load(source: .custom(folder), startPosition: source.startAt, options: options)
             } else {
                 do {
-                    try await backend.load(url: url, startPosition: source.startAt, options: options)
+                    try await backend.load(url: url, startPosition: source.startAt, options: options,
+                                           audioSourceStreamIndex: preferredAudioID.flatMap(Int32.init(exactly:)),
+                                           discTitleID: title)
                 } catch AetherEngineError.dolbyVisionUnplayableOnSoftwarePath where direct {
                     // 服务器可能把杜比视界误标为 SDR，以片内信息为准。
                     guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
                     options.preferredDecodePath = .automatic
                     options.softwarePathHardwareDecode = false
-                    try await backend.load(url: url, startPosition: source.startAt, options: options)
+                    try await backend.load(url: url, startPosition: source.startAt, options: options,
+                                           audioSourceStreamIndex: preferredAudioID.flatMap(Int32.init(exactly:)),
+                                           discTitleID: title)
                 }
             }
             guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
@@ -327,11 +345,27 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }
     }
 
+    // 有的蓝光画面从非零时间戳开始，首包音频又晚几秒。让画面先定位，避免内核用
+    // 第一包音频重新定义影片起点，导致换轨时进度条跳到原盘的绝对时间。
+    private func loadDisc(_ reader: DiscRangeReader, position: Double?, options: LoadOptions, audioID: Int?,
+                          title: Int?, anchor: Bool, generation: UInt64) async throws {
+        var loading = options
+        if anchor { loading.autoplay = false }
+        try await backend.load(source: .custom(reader), startPosition: anchor ? nil : position, options: loading,
+                               audioSourceStreamIndex: audioID.flatMap(Int32.init(exactly:)), discTitleID: title)
+        guard anchor else { return }
+        guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
+        await backend.seek(to: position ?? 0, exact: true)
+        guard generation == loadGeneration, !Task.isCancelled else { throw CancellationError() }
+        if state.isFailed { throw DiscRangeError.unavailable }
+        if options.autoplay { backend.play() }
+    }
+
     /// 远程 ISO 走自己的读取器，只解析一次跳转。打不开时返回 nil，由引擎按普通地址处理。
-    private func discReader(for source: PlaybackSource) async -> DiscRangeReader? {
+    private func discReader(for source: PlaybackSource, target: DiscAudioTarget) async -> DiscRangeReader? {
         let url = source.url
         guard !url.isFileURL, DiscRangeReader.handles(url), !Task.isCancelled else { return nil }
-        let opening = DiscPrewarmStore.shared.take(url) ?? DiscRangeReader.open(url: url, headers: source.httpHeaders)
+        let opening = DiscRangeReader.open(url: url, headers: source.httpHeaders, target: target)
         discOpening = opening
         let disc = await withTaskCancellationHandler {
             await opening.value
@@ -344,10 +378,12 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     public func load(url: URL, id: String? = nil, startAt: Double? = nil, autoplay: Bool = true,
                      durationHint: Double? = nil, httpHeaders: [String: String] = [:],
-                     preferDirectVideo: Bool = false) async throws {
+                     preferDirectVideo: Bool = false, memory: AudioMemory? = nil,
+                     preferredAudioID: Int? = nil, discTitleID: Int? = nil) async throws {
         try await load(PlaybackSource(id: id ?? url.absoluteString, url: url, startAt: startAt,
                                       durationHint: durationHint, httpHeaders: httpHeaders,
-                                      autoplay: autoplay), preferDirectVideo: preferDirectVideo)
+                                      autoplay: autoplay), preferDirectVideo: preferDirectVideo, memory: memory,
+                       preferredAudioID: preferredAudioID, title: discTitleID)
     }
 
     /// 预热多少秒的片源。引擎按 4 秒切段，AVPlayer 要等第一段写完、第二段开始才起播，
@@ -464,6 +500,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     private func invalidatePlaybackTasks() {
+        pendingAudio = nil
+        audioRebuild?.cancel()
+        audioRebuild = nil
         discOpening?.cancel()
         discOpening = nil
         loadGeneration &+= 1
@@ -480,6 +519,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         backend.stop()
         state = .idle
         keepDiscSource(nil)
+        discOptions = nil
+        audioMemory = nil
         resetASSRenderer()
     }
 
@@ -503,6 +544,12 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                expected > 0 ? abs(duration - expected) < 1 : duration > 0 {
                 configureASSRenderer(force: true)
                 startLearningSubtitleChannel()
+                let choices = audioMemory?.choices(title: id) ?? []
+                let tracks = backend.audioTracks.map(AudioMemory.Track.init)
+                if let saved = choices.lazy.compactMap({ $0.match(in: tracks) }).first,
+                   saved != backend.activeAudioTrackIndex {
+                    selectAudio(saved, remember: false)
+                }
                 return true
             }
         }
@@ -576,16 +623,82 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }
     }
 
-    public func selectAudio(_ id: Int) {
+    public func selectAudio(_ id: Int) { selectAudio(id, remember: true) }
+
+    func selectAudio(_ id: Int, remember: Bool) {
+        guard audioRebuild == nil, let track = backend.audioTracks.first(where: { $0.id == id }) else { return }
+        // 内核在换轨完成后才重新发布标题和轨道列表，先保存本次选择的上下文。
+        pendingAudio = remember ? (id, selectedDiscTitleID, backend.audioTracks.map(AudioMemory.Track.init)) : nil
         selectedAudioID = id
-        backend.selectAudioTrack(index: id)
+        guard !DiscAudioTarget.complete(track),
+              let source = discSource, let options = discOptions else {
+            backend.selectAudioTrack(index: id)
+            return
+        }
+        let generation = loadGeneration
+        audioRebuild = Task { [weak self] in
+            guard let self, generation == loadGeneration, !Task.isCancelled else { return }
+            defer { if generation == loadGeneration { audioRebuild = nil } }
+            await rebuildAudio(id, source: source, options: options, generation: generation)
+        }
+    }
+
+    private func rememberAudio(_ id: Int) {
+        guard let pick = pendingAudio, pick.id == id else { return }
+        pendingAudio = nil
+        audioMemory?.save(id: pick.id, tracks: pick.tracks, title: pick.title)
+    }
+
+    // 一次打开同时换线路和音轨。分开调用内核的两个切换接口会连续重建两次。
+    private func rebuildAudio(_ id: Int, source: RemoteDiscSource, options: LoadOptions, generation: UInt64) async {
+        let position = resumePosition
+        let title = selectedDiscTitleID
+        let subtitle = selectedSubtitleID
+        let wasPlaying = state != .paused
+        let previous = backend.activeAudioTrackIndex
+        let nativeOnly = DiscAudioTarget.requiresNative(profile: backend.sourceDVProfile,
+                                                        compatibility: backend.sourceDVBLCompatID)
+        var next = options
+        next.autoplay = wasPlaying
+        next.preferredDecodePath = nativeOnly ? .automatic : .software
+        next.softwarePathHardwareDecode = !nativeOnly
+        if nativeOnly { next.probesize = nil }
+        for restoring in [false, true] {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            if restoring {
+                pendingAudio = nil
+                next = options
+                next.autoplay = wasPlaying
+            }
+            let wanted = restoring ? previous : id
+            source.retain()
+            let reader = DiscRangeReader(source: source, readsAhead: true)
+            do {
+                try await loadDisc(reader, position: position, options: next, audioID: wanted,
+                                   title: title, anchor: !nativeOnly && !restoring, generation: generation)
+                guard generation == loadGeneration, !Task.isCancelled else { return }
+                if !restoring, backend.activeAudioTrackIndex != id { continue }
+                if !restoring { rememberAudio(id) }
+                discOptions = next
+                hardwarePreferred = next.softwarePathHardwareDecode
+                selectSubtitle(subtitle)
+                startLearningSubtitleChannel()
+                if next.autoplay { startWhenBuffered() }
+                return
+            } catch {
+                guard generation == loadGeneration, !Task.isCancelled else { return }
+                if restoring { state = .failed(error.localizedDescription) }
+            }
+        }
     }
 
     /// 外挂字幕由内核分配独立编号，和内嵌字幕共用选择、关闭及样式切换逻辑。
     public func addExternalSubtitle(_ request: URLRequest, name: String?, language: String?, isForced: Bool = false) {
         guard let url = request.url else { return }
-        backend.addExternalSubtitleTrack(ExternalSubtitleTrack(url: url, name: name, language: language,
-                                                              isForced: isForced, httpHeaders: request.allHTTPHeaderFields))
+        let track = ExternalSubtitleTrack(url: url, name: name, language: language,
+                                          isForced: isForced, httpHeaders: request.allHTTPHeaderFields)
+        discOptions?.externalSubtitles.append(track)
+        backend.addExternalSubtitleTrack(track)
     }
 
     public func selectSubtitle(_ id: Int?) {
@@ -933,7 +1046,13 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             startLearningSubtitleChannel()
             configureASSRenderer()
         }.store(in: &cancellables)
-        backend.$activeAudioTrackIndex.sink { [weak self] in self?.selectedAudioID = $0 }.store(in: &cancellables)
+        // 点击菜单时选中项会先变化。只有内核确认已切到目标轨、播放恢复后才写入。
+        backend.$activeAudioTrackIndex.combineLatest(backend.$state).sink { [weak self] id, status in
+            guard let self else { return }
+            selectedAudioID = id
+            if case .error = status { pendingAudio = nil }
+            if audioRebuild == nil, let id, status == .playing || status == .paused { rememberAudio(id) }
+        }.store(in: &cancellables)
         backend.$activeSubtitleTrackIndex.sink { [weak self] id in
             guard let self else { return }
             selectedSubtitleID = id

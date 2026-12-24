@@ -343,11 +343,23 @@ final class PlaybackSession {
             UserDefaults.standard.string(forKey: BluRayStart.defaultsKey) == BluRayStart.menu.rawValue
         openingDiscMenu = menuFirst
         defer { if generation == loadGeneration { openingDiscMenu = false } }
+        var memory: AudioMemory?
+        var audioID: Int?
+        if let serverID, let item, let stream {
+            let saved = AudioMemory(account: serverID, item: item.id, series: item.seriesId)
+            memory = saved
+            if !stream.isDisc {
+                let tracks = stream.mediaSource.audioStreams.compactMap { track -> AudioMemory.Track? in
+                    guard let id = track.index, id >= 0, track.isExternal != true else { return nil }
+                    return AudioMemory.Track(id: id, language: track.language, codec: track.codec)
+                }
+                audioID = saved.preferredID(in: tracks) ?? Self.defaultAudio(of: stream.mediaSource)?.index
+            }
+        }
         try await engine.load(url: url, id: item?.id, startAt: start, autoplay: !menuFirst,
                               durationHint: durationHint, httpHeaders: client?.playbackHTTPHeaders ?? [:],
-                              preferDirectVideo: stream?.prefersDirectVideo ?? false)
-        guard generation == loadGeneration, !Task.isCancelled else { return }
-        await restoreDiscTitle(at: start)
+                              preferDirectVideo: stream?.prefersDirectVideo ?? false, memory: memory,
+                              preferredAudioID: audioID, discTitleID: savedDiscTitle(at: start))
         guard generation == loadGeneration, !Task.isCancelled else { return }
         if let client, let item, let stream {
             for (track, request) in client.externalSubtitleRequests(itemID: item.id, source: stream.mediaSource) {
@@ -936,15 +948,15 @@ final class PlaybackSession {
         else { UserDefaults.standard.set(title, forKey: discTitleKey) }
     }
 
-    private func restoreDiscTitle(at start: Double?) async {
-        guard let discTitleKey else { return }
+    // 第一次打开就指定续播版本，让探测和音轨记忆都对准实际播放的标题。
+    private func savedDiscTitle(at start: Double?) -> Int? {
+        guard let discTitleKey else { return nil }
         guard let start, start > 0 else {
             UserDefaults.standard.removeObject(forKey: discTitleKey)
-            return
+            return nil
         }
         let title = UserDefaults.standard.integer(forKey: discTitleKey)
-        guard title > 0, await engine.selectDiscTitle(title) else { return }
-        await engine.seek(to: start, exact: true)
+        return title > 0 ? title : nil
     }
 
     func selectDiscTitle(_ id: Int) {

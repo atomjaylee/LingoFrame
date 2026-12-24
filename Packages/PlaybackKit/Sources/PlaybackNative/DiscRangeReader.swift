@@ -52,6 +52,7 @@ struct DiscThroughput {
 /// 块缓存由主读取器和字幕等独立读取器共用。
 final class RemoteDiscSource: @unchecked Sendable {
     static let blockSize = 256 * 1024
+    static let probeBudgets: [Int64?] = [2 << 20, 4 << 20, 8 << 20, 16 << 20, nil]
     private static let retryBudget = Duration.seconds(30)
 
     struct Response {
@@ -85,6 +86,11 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var route: DiscVideoRoute?
     private var openingThroughput = DiscThroughput()
     private var isSD = false
+    // 仅在打开任务中写入，播放器接手后只读。
+    private(set) var probeBytes: Int64?
+    private(set) var audioID: Int?
+    private(set) var needsAudioAnchor = false
+    private var preparedTarget: DiscAudioTarget?
     private var scrubIndex: DiscScrubIndex?
 
     /// 同步等待网络，不要在主线程调用。
@@ -146,27 +152,60 @@ final class RemoteDiscSource: @unchecked Sendable {
     }
 
     /// 读取光盘结构和流信息，结果留在块缓存里，正式打开时不用再下载。会阻塞，不要在主线程调用。
-    @discardableResult
-    func probe() -> Bool {
-        retain()
-        let reader = DiscRangeReader(source: self, probing: true)
-        defer { reader.close() }
-        guard let info = try? AetherEngine.probe(source: .custom(reader)) else { return false }
+    func probe(target: DiscAudioTarget, prewarming: Bool = false) {
+        guard preparedTarget != target else { return }
+        probeBytes = nil
+        audioID = nil
+        needsAudioAnchor = false
+        var lockedID: Int?
+        for budget in Self.probeBudgets {
+            guard !Task.isCancelled else { return }
+            retain()
+            let reader = DiscRangeReader(source: self, probing: true, probeLimit: budget)
+            defer { reader.close() }
+            let result = try? AetherEngine.probe(source: .custom(reader), discTitleID: target.title)
+            guard let info = result, info.videoWidth > 0, info.videoHeight > 0 else {
+                if prewarming || !reader.reachedProbeLimit { return }
+                continue
+            }
+            // 同一次打开只定一次默认轨，避免探测量改变内核的自动选择。
+            if lockedID == nil { lockedID = target.pick(info.audioTracks)?.id }
+            let track = info.audioTracks.first { $0.id == lockedID }
+            let nativeOnly = DiscAudioTarget.requiresNative(profile: info.dvProfile, compatibility: info.dvBLCompatID)
+            let ready = DiscAudioTarget.complete(track)
+            if !prewarming, reader.reachedProbeLimit,
+               Self.needsMoreAudio(budget: budget, ready: ready, nativeOnly: nativeOnly) { continue }
+            if !prewarming || ready { preparedTarget = target }
+            probeBytes = budget
+            audioID = track?.id
+            needsAudioAnchor = track != nil && !ready && !nativeOnly
+            chooseRoute(info, clipInfo: reader.clipInfo, nativeOnly: nativeOnly, audioReady: ready)
+            return
+        }
+    }
+
+    // 只有必须原生播放的杜比视界需要在 16 MB 后继续等音频信息。
+    static func needsMoreAudio(budget: Int64?, ready: Bool, nativeOnly: Bool) -> Bool {
+        guard let budget, !ready else { return false }
+        return budget < 16 << 20 || nativeOnly
+    }
+
+    private func chooseRoute(_ info: SourceProbe, clipInfo: [UInt8], nativeOnly: Bool, audioReady: Bool) {
         // 蓝光的分段缓存可直接交给系统硬解。线路不足以支撑预读时仍直接读盘，避免起播和冷跳转长时间等待。
         let bluray = info.discTitles.contains { $0.playlist != nil }
         let supported = bluray && info.videoHeight >= 720 && ["h264", "hevc"].contains(info.videoCodecName ?? "")
         let title = info.discTitles.first { $0.id == (info.selectedDiscTitleID ?? 0) }
-        let size = Self.featureSize(title: title, clipInfo: reader.clipInfo, totalSize: totalSize)
+        let size = Self.featureSize(title: title, clipInfo: clipInfo, totalSize: totalSize)
         let fast = (info.isDolbyVision || supported) &&
             isFastEnough(size: size, duration: info.durationSeconds, isDolbyVision: info.isDolbyVision)
-        let selected = DiscVideoRoute(fastNative: fast, width: info.videoWidth, height: info.videoHeight, codec: info.videoCodecName)
-        let index = selected == .accelerated ? DiscScrubIndex(reader.clipInfo) : nil
+        let selected = DiscVideoRoute(fastNative: nativeOnly || (fast && audioReady), width: info.videoWidth,
+                                      height: info.videoHeight, codec: info.videoCodecName)
+        let index = selected == .accelerated ? DiscScrubIndex(clipInfo) : nil
         lock.lock()
         route = selected
         isSD = (1...720).contains(info.videoWidth) && (1...576).contains(info.videoHeight)
         scrubIndex = index
         lock.unlock()
-        return true
     }
 
     /// 单片段蓝光的 CLPI 在第 56 字节记录 192 字节源包的总数。花絮和其他版本不占正片带宽。
@@ -483,6 +522,10 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     private var lastFetchEnd: Int64 = -1
     private var window = DiscRangeReader.baseWindow
     private let probing: Bool
+    /// 连续读到这个量就当作文件结束。光盘目录由零散小文件组成，不会碰到上限。
+    private let probeLimit: Int64?
+    private var sequentialBytes: Int64 = 0
+    private(set) var reachedProbeLimit = false
     private(set) var clipInfo: [UInt8] = []
     private var clipStart: Int64?
     private var clipLength = 0
@@ -535,10 +578,14 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     private var cancelGeneration = 0
     private var activeTask: URLSessionTask?
 
-    static func open(url: URL, headers: [String: String]) -> Task<RemoteDiscSource?, Never> {
-        Task.detached(priority: .userInitiated) {
-            guard let source = try? RemoteDiscSource(url: url, headers: headers) else { return nil }
-            if !Task.isCancelled { source.probe() }
+    static func open(url: URL, headers: [String: String], target: DiscAudioTarget? = nil) -> Task<RemoteDiscSource?, Never> {
+        let warm = target == nil ? nil : DiscPrewarmStore.shared.take(url)
+        return Task.detached(priority: .userInitiated) {
+            let cached = await withTaskCancellationHandler {
+                await warm?.value
+            } onCancel: { warm?.cancel() }
+            guard let source = cached ?? (try? RemoteDiscSource(url: url, headers: headers)) else { return nil }
+            if !Task.isCancelled { source.probe(target: target ?? DiscAudioTarget(), prewarming: target == nil) }
             return source
         }
     }
@@ -556,21 +603,27 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         url.pathExtension.lowercased() == "iso"
     }
 
-    init(source: RemoteDiscSource, readsAhead: Bool = false, yieldsToVideo: Bool = false, probing: Bool = false) {
+    init(source: RemoteDiscSource, readsAhead: Bool = false, yieldsToVideo: Bool = false, probing: Bool = false,
+         probeLimit: Int64? = nil) {
         self.source = source
         self.readsAhead = readsAhead
         // DVD 定位会前后试读多次。引擎自身已有连续缓存，再并行预取反而会堵住下一次试读。
         self.prefetches = readsAhead && !source.isStandardDefinition
         self.yieldsToVideo = yieldsToVideo
         self.probing = probing
+        self.probeLimit = probeLimit
     }
 
     func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
         guard let buffer, size > 0 else { return -1 }
         lock.lock(); defer { lock.unlock() }
         guard position < source.totalSize else { return 0 }
+        if let probeLimit, sequentialBytes >= probeLimit {
+            reachedProbeLimit = true
+            return 0
+        }
         guard let (data, offset) = cachedOrFetched(length: Int(size)) else { return -1 }
-        let count = min(Int(size), data.count - offset)
+        let count = min(Int(size), data.count - offset, probeLimit.map { Int($0 - sequentialBytes) } ?? Int(size))
         guard count > 0 else { return 0 }
         data.withUnsafeBytes { bytes in
             buffer.update(from: bytes.bindMemory(to: UInt8.self).baseAddress!.advanced(by: offset), count: count)
@@ -587,6 +640,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
             }
         }
         position += Int64(count)
+        sequentialBytes += Int64(count)
         return Int32(count)
     }
 
@@ -719,6 +773,8 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         default: return -1
         }
         guard target >= 0 else { return -1 }
+        // 内核每次读之前都会定位一次，位置没变仍算连续读取。
+        if target != position { sequentialBytes = 0 }
         position = target
         return target
     }

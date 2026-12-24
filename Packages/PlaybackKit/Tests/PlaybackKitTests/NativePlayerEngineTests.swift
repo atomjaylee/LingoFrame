@@ -375,8 +375,11 @@ struct NativePlayerEngineTests {
         let player = try NativePlayerEngine()
         defer { player.stop() }
         player.isMuted = true
-        try await player.load(url: muxed, autoplay: false)
+        let memory = AudioMemory(account: "test", item: UUID().uuidString, series: nil)
+        defer { UserDefaults.standard.removeObject(forKey: memory.key(nil)) }
+        try await player.load(url: muxed, autoplay: false, memory: memory)
         try await waitUntil { player.state == .paused && player.subtitleOptions.count == 2 && player.audioOptions.count == 2 }
+        #expect(memory.choices(title: nil).isEmpty)
         await player.seek(to: 3, exact: true)
         try await waitUntil(timeout: 4) { abs(player.currentTime - 3) < 0.5 && !player.isSeeking }
         let second = player.subtitleOptions[1].id
@@ -389,12 +392,18 @@ struct NativePlayerEngineTests {
         menu.dismiss()
         try await waitUntil { returned && player.backend.activeAudioTrackIndex == audio && player.state == .paused }
         #expect(player.selectedSubtitleID == second)
+        let tracks = player.backend.audioTracks.map(AudioMemory.Track.init)
+        #expect(memory.preferredID(in: tracks) == audio)
         #expect(abs(player.currentTime - 3) < 0.5)
         let next = DiscMenuPlayer(primary: player) { _ in }
         next.handle(.selection(audio: nil, subtitle: 0))
         next.dismiss()
         #expect(player.selectedSubtitleID == nil)
         #expect(player.selectedAudioID == audio)
+        player.selectAudio(-1)
+        #expect(memory.preferredID(in: tracks) == audio)
+        try await player.load(url: muxed, autoplay: false, memory: memory, preferredAudioID: memory.preferredID(in: tracks))
+        #expect(player.backend.activeAudioTrackIndex == audio)
     }
 
     @Test func bitmapSubtitleKeepsDiscCanvasPosition() throws {

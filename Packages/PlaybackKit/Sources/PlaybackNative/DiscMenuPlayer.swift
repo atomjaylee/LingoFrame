@@ -401,7 +401,7 @@ public final class DiscMenuPlayer {
         // 换音轨会重建播放会话，必须在定位和字幕选择之后执行。
         if let audio, let id = Self.trackID(number: audio, streams: streams.filter { $0.kind == .audio },
                                             tracks: backend.audioTracks), primary.selectedAudioID != id {
-            primary.selectAudio(id)
+            primary.selectAudio(id, remember: changedAudio == audio)
             return id
         }
         return nil
