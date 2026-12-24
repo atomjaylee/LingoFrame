@@ -56,3 +56,29 @@ import Testing
             == [true, true, true, true, false])
     #expect(!RemoteDiscSource.needsMoreAudio(budget: 2 << 20, ready: true, nativeOnly: true))
 }
+
+@Test func probeHistorySeparatesSourcesTitlesAndTracksAndIgnoresFailedProbes() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let a = AudioMemory(account: "a", item: "1", series: nil, sourceID: "first")
+    let b = AudioMemory(account: "a", item: "1", series: nil, sourceID: "second")
+    let tracks = [AudioMemory.Track(id: 1, language: "eng", codec: "ac3"),
+                  .init(id: 2, language: "eng", codec: "ac3")]
+    a.save(id: 2, tracks: tracks, title: 0, defaults: defaults)
+    let target = a.discTarget(title: 0, defaults: defaults)
+    let all = RemoteDiscSource.probeBudgets
+    #expect(target.budgets(size: 100, defaults: defaults) == all)
+    target.recordProbe(8 << 20, size: 100, ready: true, defaults: defaults)
+    #expect(target.budgets(size: 100, defaults: defaults) == [8 << 20, 16 << 20, nil])
+    #expect(target.budgets(size: 101, defaults: defaults) == all)
+    #expect(b.discTarget(title: 0, defaults: defaults).budgets(size: 100, defaults: defaults) == all)
+    #expect(a.discTarget(title: 1, defaults: defaults).budgets(size: 100, defaults: defaults) == all)
+    a.save(id: 1, tracks: tracks, title: 0, defaults: defaults)
+    let other = a.discTarget(title: 0, defaults: defaults)
+    #expect(other.budgets(size: 100, defaults: defaults) == all)
+    other.recordProbe(16 << 20, size: 100, ready: false, defaults: defaults)
+    #expect(other.budgets(size: 100, defaults: defaults) == all)
+    target.recordProbe(16 << 20, size: 100, ready: true, defaults: defaults)
+    #expect(target.budgets(size: 100, defaults: defaults) == [16 << 20, nil])
+}

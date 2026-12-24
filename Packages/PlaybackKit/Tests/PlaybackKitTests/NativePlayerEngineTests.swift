@@ -420,7 +420,7 @@ struct NativePlayerEngineTests {
         let window = playbackWindow(for: engine)
         defer { engine.stop(); window.close() }
         engine.isMuted = true
-        let memory = AudioMemory(account: "test", item: UUID().uuidString, series: nil)
+        let memory = AudioMemory(account: "test", item: UUID().uuidString, series: nil, sourceID: "test-disc")
         defer {
             for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(memory.key(0)) {
                 UserDefaults.standard.removeObject(forKey: key)
@@ -466,6 +466,21 @@ struct NativePlayerEngineTests {
                 #expect(engine.currentTime < start + 9)
             }
             engine.stop()
+            if paused {
+                for attempt in 1...2 {
+                    let target = memory.discTarget(title: 0)
+                    try await engine.load(url: url, startAt: 15, memory: memory)
+                    try await waitUntil { engine.state == .playing && engine.currentTime > 15.2 }
+                    let source = try #require(engine.shareDiscSource())
+                    defer { source.release() }
+                    let bytes = try #require(source.probeBytes)
+                    #expect(bytes == 8 << 20)
+                    #expect(source.stats.probeAttempts == (attempt == 1 ? 3 : 1))
+                    #expect(target.budgets(size: source.totalSize).first == bytes)
+                    #expect(engine.backend.activeAudioTrackIndex == late)
+                    engine.stop()
+                }
+            }
         }
     }
 

@@ -282,8 +282,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         state = .loading
         let url = source.url
         let folder = url.isFileURL ? await Task.detached { LocalDiscFolder(url) }.value : nil
-        let target = DiscAudioTarget(title: title ?? 0, choices: memory?.choices(title: title ?? 0) ?? [])
-        let discReader = await discReader(for: source, target: target)
+        let discReader = await discReader(for: source, title: title ?? 0)
         // 预热或扫描目录时可能已经关窗或换片，旧任务不能再启动共用的播放器。
         guard generation == loadGeneration, !Task.isCancelled else {
             discReader?.close()
@@ -373,9 +372,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     /// 远程 ISO 走自己的读取器，只解析一次跳转。打不开时返回 nil，由引擎按普通地址处理。
-    private func discReader(for source: PlaybackSource, target: DiscAudioTarget) async -> DiscRangeReader? {
+    private func discReader(for source: PlaybackSource, title: Int) async -> DiscRangeReader? {
         let url = source.url
         guard !url.isFileURL, DiscRangeReader.handles(url), !Task.isCancelled else { return nil }
+        let target = audioMemory?.discTarget(title: title) ?? DiscAudioTarget(title: title)
         let opening = DiscRangeReader.open(url: url, headers: source.httpHeaders, target: target)
         discOpening = opening
         let disc = await withTaskCancellationHandler {

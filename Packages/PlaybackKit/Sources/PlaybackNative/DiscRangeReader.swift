@@ -68,6 +68,7 @@ final class RemoteDiscSource: @unchecked Sendable {
         var resolves = 0
         var bytes: Int64 = 0
         var cacheHits = 0
+        var probeAttempts = 0
     }
 
     let totalSize: Int64
@@ -153,16 +154,17 @@ final class RemoteDiscSource: @unchecked Sendable {
 
     /// 读取光盘结构和流信息，结果留在块缓存里，正式打开时不用再下载。会阻塞，不要在主线程调用。
     func probe(target: DiscAudioTarget, prewarming: Bool = false) {
-        guard preparedTarget != target else { return }
+        if let preparedTarget, preparedTarget.title == target.title, preparedTarget.choices == target.choices { return }
         probeBytes = nil
         audioID = nil
         needsAudioAnchor = false
         var lockedID: Int?
-        for budget in Self.probeBudgets {
+        for budget in target.budgets(size: totalSize) {
             guard !Task.isCancelled else { return }
             retain()
             let reader = DiscRangeReader(source: self, probing: true, probeLimit: budget)
             defer { reader.close() }
+            lock.lock(); statistics.probeAttempts += 1; lock.unlock()
             let result = try? AetherEngine.probe(source: .custom(reader), discTitleID: target.title)
             guard let info = result, info.videoWidth > 0, info.videoHeight > 0 else {
                 if prewarming || !reader.reachedProbeLimit { return }
@@ -175,6 +177,13 @@ final class RemoteDiscSource: @unchecked Sendable {
             let ready = DiscAudioTarget.complete(track)
             if !prewarming, reader.reachedProbeLimit,
                Self.needsMoreAudio(budget: budget, ready: ready, nativeOnly: nativeOnly) { continue }
+            guard !Task.isCancelled else { return }
+            // 换片源后旧音轨可能不存在，默认轨的探测结果不能写回旧音轨。
+            let requested = target.choices.first?.match(in: info.audioTracks.map(AudioMemory.Track.init))
+            let matches = target.choices.isEmpty || requested == track?.id
+            if !prewarming, matches, info.selectedDiscTitleID == target.title {
+                target.recordProbe(budget, size: totalSize, ready: ready)
+            }
             if !prewarming || ready { preparedTarget = target }
             probeBytes = budget
             audioID = track?.id

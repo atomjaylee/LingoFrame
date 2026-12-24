@@ -346,7 +346,8 @@ final class PlaybackSession {
         var memory: AudioMemory?
         var audioID: Int?
         if let serverID, let item, let stream {
-            let saved = AudioMemory(account: serverID, item: item.id, series: item.seriesId)
+            let saved = AudioMemory(account: serverID, item: item.id, series: item.seriesId,
+                                    sourceID: stream.mediaSource.id)
             memory = saved
             if !stream.isDisc {
                 let tracks = stream.mediaSource.audioStreams.compactMap { track -> AudioMemory.Track? in

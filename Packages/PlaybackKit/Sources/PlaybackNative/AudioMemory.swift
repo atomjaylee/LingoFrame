@@ -34,8 +34,10 @@ public struct AudioMemory: Sendable {
 
     private let itemKey: String
     private let seriesKey: String?
+    private let sourceID: String?
 
-    public init(account: String, item: String, series: String?) {
+    public init(account: String, item: String, series: String?, sourceID: String? = nil) {
+        self.sourceID = sourceID
         let scope = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
         itemKey = "audio.item.\(scope).\(item)"
         seriesKey = series.map { "audio.series.\(scope).\($0)" }
@@ -62,6 +64,14 @@ public struct AudioMemory: Sendable {
         }
     }
 
+    func discTarget(title: Int, defaults: UserDefaults = .standard) -> DiscAudioTarget {
+        let picks = choices(title: title, defaults: defaults)
+        // 音轨偏好可以跨版本，探测量只对同一片源、标题和音轨有效。
+        let track = picks.first.map { "\($0.language).\($0.codec).\($0.ordinal)" } ?? "default"
+        let probeKey = sourceID.map { "\(key(title)).probe.\($0).\(track)" }
+        return DiscAudioTarget(title: title, choices: picks, probeKey: probeKey)
+    }
+
     public func preferredID(in tracks: [Track]) -> Int? {
         choices(title: nil).lazy.compactMap { $0.match(in: tracks) }.first
     }
@@ -70,6 +80,21 @@ public struct AudioMemory: Sendable {
 struct DiscAudioTarget: Sendable, Equatable {
     var title = 0
     var choices: [AudioMemory.Choice] = []
+    var probeKey: String?
+
+    func budgets(size: Int64, defaults: UserDefaults = .standard) -> [Int64?] {
+        let all = RemoteDiscSource.probeBudgets
+        guard let probeKey,
+              let saved = defaults.dictionary(forKey: probeKey) as? [String: Int64],
+              saved["size"] == size, let bytes = saved["bytes"], let index = all.firstIndex(of: bytes)
+        else { return all }
+        return Array(all[index...])
+    }
+
+    func recordProbe(_ bytes: Int64?, size: Int64, ready: Bool, defaults: UserDefaults = .standard) {
+        guard ready, let probeKey, let bytes, RemoteDiscSource.probeBudgets.contains(bytes) else { return }
+        defaults.set(["size": size, "bytes": bytes], forKey: probeKey)
+    }
 
     func pick(_ tracks: [TrackInfo]) -> TrackInfo? {
         let candidates = tracks.map(AudioMemory.Track.init)
