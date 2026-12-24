@@ -98,6 +98,35 @@ private actor SubtitleCueCache {
     }
 }
 
+/// 每批译文单独一行，追加时不重写整集。写入中断只丢失未完成的那一批。
+actor TranslationCache {
+    static let shared = TranslationCache()
+
+    func read(_ file: URL) -> [SubtitleCue: String] {
+        guard let data = try? Data(contentsOf: file) else { return [:] }
+        var result: [SubtitleCue: String] = [:]
+        let decoder = JSONDecoder()
+        for line in data.split(separator: 10) {
+            if let batch = try? decoder.decode([SubtitleCue: String].self, from: Data(line)) {
+                result.merge(batch) { _, latest in latest }
+            }
+        }
+        return result
+    }
+
+    func append(_ batch: [SubtitleCue: String], to file: URL) {
+        guard !batch.isEmpty, let data = try? JSONEncoder().encode(batch) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: file.path) {
+            FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        guard let handle = try? FileHandle(forWritingTo: file) else { return }
+        defer { try? handle.close() }
+        guard (try? handle.seekToEnd()) != nil else { return }
+        try? handle.write(contentsOf: Data([10]) + data)
+    }
+}
+
 struct SeekFeedback: Equatable {
     enum Direction: Equatable { case backward, forward }
     var direction: Direction
@@ -186,7 +215,7 @@ final class PlaybackSession {
     @ObservationIgnored private var lastRecognizedBitmapCueCount = 0
     @ObservationIgnored private var lastCompanionCueID: Int?
     @ObservationIgnored private var lastCompanionCueCount = 0
-    @ObservationIgnored private var translatedCues: [SubtitleCue: String] = [:]
+    private var translatedCues: [SubtitleCue: String] = [:]
     @ObservationIgnored private var reportedStart = false
     @ObservationIgnored private var lastRequest: PlayRequest?
     @ObservationIgnored private var restartPosition: Double?
@@ -639,18 +668,38 @@ final class PlaybackSession {
         needsSystemTranslation ? "\(loadGeneration)|\(primarySubtitle?.id ?? bitmapLearningSubtitle?.id ?? -1)" : nil
     }
 
+    var translationCacheURL: URL? {
+        guard let client, let item, let stream, let track = learningPrimarySubtitle else { return nil }
+        return Self.subtitleCacheFile(account: client.account, itemID: item.id, sourceID: stream.mediaSource.id,
+                                      streamIndex: track.id).appendingPathExtension("en-zh-Hans.v1.jsonl")
+    }
+
+    /// 先还原缓存，再按需启动系统翻译。图片字幕会随播放继续增加。
+    func prepareSystemTranslation() async -> Bool {
+        guard let id = systemTranslationID, let file = translationCacheURL else { return false }
+        let saved = await TranslationCache.shared.read(file)
+        guard !Task.isCancelled, id == systemTranslationID else { return false }
+        translatedCues.merge(saved) { current, _ in current }
+        translationNote = nil
+        return primarySubtitle == nil || primaryCues.contains { translatedCues[$0] == nil }
+    }
+
     /// 英文轨没有配套中文时按句翻译，优先当前句及附近句子，并沿用原时间轴。
     func translateSubtitles(using translator: TranslationSession) async {
-        let generation = loadGeneration
-        let primary = primarySubtitle
+        guard let id = systemTranslationID, let file = translationCacheURL else { return }
+        var additions: [SubtitleCue: String] = [:]
+        defer {
+            if !additions.isEmpty { Task { [additions] in await TranslationCache.shared.append(additions, to: file) } }
+        }
         translationNote = "正在准备中文翻译，首次使用可能需要下载语言包…"
         do {
-            while !Task.isCancelled, generation == loadGeneration, primary == primarySubtitle, needsSystemTranslation {
+            while !Task.isCancelled, id == systemTranslationID {
                 let anchor = activeLine.flatMap { primaryCues.indices.contains($0) ? $0 : nil } ?? 0
                 let pending = primaryCues.indices.filter { translatedCues[primaryCues[$0]] == nil }
                     .sorted { abs($0 - anchor) < abs($1 - anchor) }.prefix(8)
                 if pending.isEmpty {
                     translationNote = nil
+                    if primarySubtitle != nil { return }
                     try await Task.sleep(for: .milliseconds(300))
                     continue
                 }
@@ -660,29 +709,24 @@ final class PlaybackSession {
                     TranslationSession.Request(sourceText: primaryCues[$0].text, clientIdentifier: String($0))
                 }
                 for try await response in translator.translate(batch: requests) {
-                    guard !Task.isCancelled, generation == loadGeneration, primary == primarySubtitle,
-                          needsSystemTranslation else { return }
-                    guard let id = response.clientIdentifier, let cue = batch[id], primaryCues.contains(cue) else { continue }
+                    guard !Task.isCancelled, id == systemTranslationID else { return }
+                    guard let key = response.clientIdentifier, let cue = batch[key], primaryCues.contains(cue) else { continue }
                     translatedCues[cue] = response.targetText
-                    applyTranslatedCues()
+                    additions[cue] = response.targetText
                 }
+                await TranslationCache.shared.append(additions, to: file)
+                additions.removeAll()
             }
         } catch {
-            guard !Task.isCancelled, generation == loadGeneration, primary == primarySubtitle, needsSystemTranslation else { return }
+            guard !Task.isCancelled, id == systemTranslationID else { return }
             translationNote = "中文翻译未完成，请切回英文后再试"
             log.error("系统字幕翻译失败：\(error.localizedDescription, privacy: .public)")
         }
     }
 
-    private func applyTranslatedCues() {
-        secondaryCues = primaryCues.compactMap { cue in
-            translatedCues[cue].map { SubtitleCue(range: cue.range, text: $0) }
-        }
-    }
-
     func translation(for cue: SubtitleCue) -> String? {
         // 系统译文和英文逐句对应，不能用时间重叠去匹配持续时间较长的图形字幕。
-        if secondarySubtitle == nil { return secondaryCues.first { $0.range == cue.range }?.text }
+        if secondarySubtitle == nil { return translatedCues[cue] }
         if secondarySubtitle?.isText == false {
             return secondaryCues.filter { $0.range.overlaps(cue.range) }
                 .min { abs($0.range.start.ms - cue.range.start.ms) < abs($1.range.start.ms - cue.range.start.ms) }?.text
@@ -741,7 +785,7 @@ final class PlaybackSession {
             if secondary?.isText == true {
                 self.secondaryCues = secondaryResult ?? []
                 self.translationNote = self.secondaryCues.isEmpty ? "中文字幕读取失败，请在字幕设置中换一条" : nil
-            } else if secondary == nil { self.applyTranslatedCues() }
+            }
             if primary != nil {
                 self.subtitleNote = primaryResult == nil ? "学习字幕读取失败，视频原字幕不受影响"
                     : primaryResult?.isEmpty == true ? "学习字幕无法解析，视频原字幕不受影响" : nil

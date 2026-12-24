@@ -365,12 +365,11 @@ struct SubtitleTranslation: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: session.systemTranslationID, initial: true) { _, id in
-                if id == nil { configuration = nil }
-                else {
-                    nextConfiguration.invalidate()
-                    configuration = nextConfiguration
-                }
+            .task(id: session.systemTranslationID) {
+                configuration = nil
+                guard await session.prepareSystemTranslation() else { return }
+                nextConfiguration.invalidate()
+                configuration = nextConfiguration
             }
             .translationTask(configuration) { translator in
                 await session.translateSubtitles(using: translator)
