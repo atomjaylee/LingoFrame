@@ -31,6 +31,7 @@ final class StudyPageState {
         case all = "全部", learning = "学习中", mastered = "已掌握"
     }
 
+    var forms: [UUID: String] = [:]
     var wordQuery = ""
     var sentenceQuery = ""
     var filter = WordFilter.all
@@ -95,6 +96,11 @@ struct StudyPage: View {
         .padding(.leading, inset)
         .padding(.trailing, RexChrome.contentTrailing)
         .padding(.top, 38)
+        .task(id: page == .words ? study.words.map(\.id) : []) {
+            guard page == .words else { return }
+            let forms = await WordForms.identify(study.words, known: state.forms)
+            if !Task.isCancelled { state.forms = forms }
+        }
         .onDisappear { speaker?.stopSpeaking(at: .immediate) }
         .onChange(of: page) { speaker?.stopSpeaking(at: .immediate) }
         .alert("找不到原资源库", isPresented: $missingServer) {
@@ -231,7 +237,7 @@ struct StudyPage: View {
             let term = query.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let results = notes.filter { note in
                 (page != .words || state.filter == .all || note.mastered == (state.filter == .mastered)) &&
-                (term.isEmpty || [note.word, note.cue.text, note.translation, note.source.title]
+                (term.isEmpty || [note.word, state.forms[note.id], note.cue.text, note.translation, note.source.title]
                     .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(term) })
             }
             if results.isEmpty {
@@ -244,18 +250,46 @@ struct StudyPage: View {
                 }.frame(maxWidth: .infinity, minHeight: 200)
             }
             LazyVStack(spacing: 0) {
-                ForEach(results) { note in
-                    StudyNoteRow(note: note, study: study, server: model.server(note.source.serverID)?.name,
-                                 speaker: $speaker, play: { play(note.source, note.cue.range.start.seconds) },
-                                 remove: {
-                                     study.remove(note)
-                                     removed.append(note)
-                                 })
-                    Divider()
+                if page == .words {
+                    ForEach(WordForms.group(results, by: state.forms)) { group in
+                        if group.notes.count > 1 {
+                            DisclosureGroup {
+                                ForEach(group.notes) { note in noteRow(note) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Text(group.id).font(.title3.bold())
+                                    Text(group.notes.compactMap(\.word).filter { $0.lowercased() != group.id }.joined(separator: "  ·  "))
+                                        .foregroundStyle(.secondary).lineLimit(1)
+                                    Spacer()
+                                    Text("\(group.notes.count) 个词形").foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, 18)
+                            }
+                            .padding(.horizontal, 14)
+                        } else if let note = group.notes.first {
+                            noteRow(note)
+                        }
+                        Divider()
+                    }
+                } else {
+                    ForEach(results) { note in
+                        noteRow(note)
+                        Divider()
+                    }
                 }
             }
         }
     }
+
+    private func noteRow(_ note: StudyNote) -> some View {
+        StudyNoteRow(note: note, study: study, server: model.server(note.source.serverID)?.name,
+                     speaker: $speaker, play: { play(note.source, note.cue.range.start.seconds) },
+                     remove: {
+                         study.remove(note)
+                         removed.append(note)
+                     })
+    }
+
 }
 
 private struct StudyCover: View {
