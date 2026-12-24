@@ -445,7 +445,7 @@ public final class DiscMenuPlayer {
             for _ in 0..<400 {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                 if primary.state.isFailed || primary.state == .idle { break }
-                guard primary.state.isActive, primary.backend.activeAudioTrackIndex == audioID else { continue }
+                guard !primary.isChangingAudio, primary.state.isActive, primary.backend.activeAudioTrackIndex == audioID else { continue }
                 if abs(primary.currentTime - returnPosition) > 0.5 {
                     await primary.seek(to: returnPosition, exact: true)
                 }

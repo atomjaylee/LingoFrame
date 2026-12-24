@@ -175,7 +175,18 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var discSource: RemoteDiscSource?
     @ObservationIgnored private var audioMemory: AudioMemory?
     @ObservationIgnored private var discOptions: LoadOptions?
-    @ObservationIgnored private var pendingAudio: (id: Int, title: Int?, tracks: [AudioMemory.Track])?
+
+    private struct AudioChange {
+        var id: Int
+        var remember: Bool
+        let title: Int?
+        let tracks: [TrackInfo]
+    }
+
+    // 原生播放器可能在换轨完成后才发出临时的 0 秒。暂停位置保留到播放或主动跳转。
+    @ObservationIgnored private var pausedAudioPosition: Double?
+    @ObservationIgnored private var pendingAudio: AudioChange?
+    var isChangingAudio: Bool { pendingAudio != nil }
     @ObservationIgnored private var audioRebuild: Task<Void, Never>?
     @ObservationIgnored private var discOpening: Task<RemoteDiscSource?, Never>?
 
@@ -429,7 +440,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         DiscRangeReader.handles(url) ? DiscPrewarmStore.shared.isReady(url) : AetherEngine.isPrewarmed(url: url)
     }
 
-    public func play() { backend.play() }
+    public func play() {
+        pausedAudioPosition = nil
+        backend.play()
+    }
     public func pause() { backend.pause() }
 
     /// 起播和跳转后各催一次。缓冲够用且系统仅在防卡顿时才播放，后续卡顿交还系统处理。
@@ -500,6 +514,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     private func invalidatePlaybackTasks() {
+        pausedAudioPosition = nil
         pendingAudio = nil
         audioRebuild?.cancel()
         audioRebuild = nil
@@ -557,6 +572,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func selectDiscChapter(_ id: Int) {
+        pausedAudioPosition = nil
         seekGeneration &+= 1
         pendingSkipTarget = nil
         seekTarget = nil
@@ -581,6 +597,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     public func seek(to seconds: Double, exact: Bool = false) async {
         guard !Task.isCancelled else { return }
+        pausedAudioPosition = nil
         pendingSkipTarget = nil
         startTask?.cancel()
         seekGeneration &+= 1
@@ -626,33 +643,66 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public func selectAudio(_ id: Int) { selectAudio(id, remember: true) }
 
     func selectAudio(_ id: Int, remember: Bool) {
-        guard audioRebuild == nil, let track = backend.audioTracks.first(where: { $0.id == id }) else { return }
-        // 内核在换轨完成后才重新发布标题和轨道列表，先保存本次选择的上下文。
-        pendingAudio = remember ? (id, selectedDiscTitleID, backend.audioTracks.map(AudioMemory.Track.init)) : nil
+        // 重建期间内核会清空轨道列表。沿用第一次点击前的列表，只保留最后一次选择。
+        let tracks = pendingAudio?.tracks ?? backend.audioTracks
+        guard tracks.contains(where: { $0.id == id }) else { return }
         selectedAudioID = id
-        guard !DiscAudioTarget.complete(track),
-              let source = discSource, let options = discOptions else {
-            backend.selectAudioTrack(index: id)
+        if pendingAudio != nil {
+            pendingAudio?.id = id
+            pendingAudio?.remember = remember
             return
         }
+        if state == .paused { pausedAudioPosition = resumePosition }
+        pendingAudio = AudioChange(id: id, remember: remember, title: selectedDiscTitleID, tracks: tracks)
         let generation = loadGeneration
         audioRebuild = Task { [weak self] in
             guard let self, generation == loadGeneration, !Task.isCancelled else { return }
-            defer { if generation == loadGeneration { audioRebuild = nil } }
-            await rebuildAudio(id, source: source, options: options, generation: generation)
+            defer {
+                if generation == loadGeneration {
+                    pendingAudio = nil
+                    audioRebuild = nil
+                    selectedAudioID = backend.activeAudioTrackIndex
+                }
+            }
+            while let pick = pendingAudio, let track = pick.tracks.first(where: { $0.id == pick.id }) {
+                if backend.activeAudioTrackIndex != pick.id {
+                    let incomplete = !DiscAudioTarget.complete(track)
+                    let lostPosition = pausedAudioPosition.map { abs(backend.currentTime - $0) > 0.5 } ?? false
+                    if incomplete || lostPosition, let source = discSource, let options = discOptions {
+                        await rebuildAudio(pick.id, source: source, options: options,
+                                           incomplete: incomplete, generation: generation)
+                    } else {
+                        backend.selectAudioTrack(index: pick.id)
+                        guard await waitForAudio(pick.id, generation: generation) else { return }
+                    }
+                }
+                guard generation == loadGeneration, !Task.isCancelled, !state.isFailed else { return }
+                if pendingAudio?.id != pick.id { continue }
+                guard backend.activeAudioTrackIndex == pick.id, state.isActive else { return }
+                if pendingAudio?.remember == true {
+                    audioMemory?.save(id: pick.id, tracks: pick.tracks.map(AudioMemory.Track.init), title: pick.title)
+                }
+                return
+            }
         }
     }
 
-    private func rememberAudio(_ id: Int) {
-        guard let pick = pendingAudio, pick.id == id else { return }
-        pendingAudio = nil
-        audioMemory?.save(id: pick.id, tracks: pick.tracks, title: pick.title)
+    private func waitForAudio(_ id: Int, generation: UInt64) async -> Bool {
+        // 内核的普通换轨接口只提交请求，等播放会话恢复之后才能处理下一次点击。
+        for _ in 0..<1200 {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+            guard generation == loadGeneration, !state.isFailed else { return false }
+            guard backend.activeAudioTrackIndex == id, state.isActive else { continue }
+            return true
+        }
+        return false
     }
 
     // 一次打开同时换线路和音轨。分开调用内核的两个切换接口会连续重建两次。
-    private func rebuildAudio(_ id: Int, source: RemoteDiscSource, options: LoadOptions, generation: UInt64) async {
-        let position = resumePosition
-        let title = selectedDiscTitleID
+    private func rebuildAudio(_ id: Int, source: RemoteDiscSource, options: LoadOptions,
+                              incomplete: Bool, generation: UInt64) async {
+        let position = pausedAudioPosition ?? resumePosition
+        let title = pendingAudio?.title ?? selectedDiscTitleID
         let subtitle = selectedSubtitleID
         let wasPlaying = state != .paused
         let previous = backend.activeAudioTrackIndex
@@ -660,13 +710,14 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                                                         compatibility: backend.sourceDVBLCompatID)
         var next = options
         next.autoplay = wasPlaying
-        next.preferredDecodePath = nativeOnly ? .automatic : .software
-        next.softwarePathHardwareDecode = !nativeOnly
-        if nativeOnly { next.probesize = nil }
+        if incomplete {
+            next.preferredDecodePath = nativeOnly ? .automatic : .software
+            next.softwarePathHardwareDecode = !nativeOnly
+            if nativeOnly { next.probesize = nil }
+        }
         for restoring in [false, true] {
             guard generation == loadGeneration, !Task.isCancelled else { return }
             if restoring {
-                pendingAudio = nil
                 next = options
                 next.autoplay = wasPlaying
             }
@@ -675,10 +726,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             let reader = DiscRangeReader(source: source, readsAhead: true)
             do {
                 try await loadDisc(reader, position: position, options: next, audioID: wanted,
-                                   title: title, anchor: !nativeOnly && !restoring, generation: generation)
+                                   title: title, anchor: incomplete && !nativeOnly && !restoring, generation: generation)
                 guard generation == loadGeneration, !Task.isCancelled else { return }
                 if !restoring, backend.activeAudioTrackIndex != id { continue }
-                if !restoring { rememberAudio(id) }
                 discOptions = next
                 hardwarePreferred = next.softwarePathHardwareDecode
                 selectSubtitle(subtitle)
@@ -950,7 +1000,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     private func updateTrackNames(_ title: TitleInfo?, labels: [Int: String]) {
         menuLabels = labels
-        audioOptions = TrackNames.options(backend.audioTracks, kind: .audio, streams: title?.streams ?? [], labels: labels)
+        if pendingAudio == nil || !backend.audioTracks.isEmpty {
+            audioOptions = TrackNames.options(backend.audioTracks, kind: .audio, streams: title?.streams ?? [], labels: labels)
+        }
         subtitleOptions = TrackNames.options(backend.subtitleTracks, kind: .subtitle, streams: title?.streams ?? [], labels: labels)
         nativeSubtitleDescription = subtitleOptions.first { $0.id == selectedSubtitleID }?.title
     }
@@ -961,7 +1013,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             switch value {
             case .idle: state = .idle
             case .loading: state = .loading
-            case .playing: state = .playing
+            case .playing:
+                pausedAudioPosition = nil
+                state = .playing
             case .paused: state = .paused
             case .seeking: break
             case .ended: state = .ended
@@ -999,7 +1053,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
         backend.clock.$currentTime.sink { [weak self] value in
             guard let self else { return }
-            currentTime = value
+            currentTime = pausedAudioPosition ?? value
             advanceLearningSubtitleChannel()
             if externalSubtitleSelected {
                 subtitleClockSampleTime = CACurrentMediaTime()
@@ -1034,6 +1088,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             }.store(in: &cancellables)
         backend.$audioTracks.sink { [weak self] tracks in
             guard let self else { return }
+            if tracks.isEmpty, pendingAudio != nil { return }
             audioOptions = TrackNames.options(tracks, kind: .audio, streams: backend.selectedDiscTitle?.streams ?? [], labels: menuLabels)
         }.store(in: &cancellables)
         backend.$subtitleTracks.sink { [weak self] tracks in
@@ -1046,12 +1101,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             startLearningSubtitleChannel()
             configureASSRenderer()
         }.store(in: &cancellables)
-        // 点击菜单时选中项会先变化。只有内核确认已切到目标轨、播放恢复后才写入。
-        backend.$activeAudioTrackIndex.combineLatest(backend.$state).sink { [weak self] id, status in
-            guard let self else { return }
+        backend.$activeAudioTrackIndex.sink { [weak self] id in
+            guard let self, pendingAudio == nil else { return }
             selectedAudioID = id
-            if case .error = status { pendingAudio = nil }
-            if audioRebuild == nil, let id, status == .playing || status == .paused { rememberAudio(id) }
         }.store(in: &cancellables)
         backend.$activeSubtitleTrackIndex.sink { [weak self] id in
             guard let self else { return }

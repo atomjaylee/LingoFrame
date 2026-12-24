@@ -8,6 +8,8 @@ import Testing
 @testable import PlaybackKit
 @testable import PlaybackNative
 
+private let audioDisc = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../../build/DiscMenu/test/audio.iso").standardizedFileURL
 private let ffmpeg = ProcessInfo.processInfo.environment["PIXON_TEST_FFMPEG"] ?? "/usr/local/bin/ffmpeg"
 
 private func makeTestMKV(duration: Int = 4, videoCodec: String = "h264_videotoolbox") throws -> URL {
@@ -404,6 +406,67 @@ struct NativePlayerEngineTests {
         #expect(memory.preferredID(in: tracks) == audio)
         try await player.load(url: muxed, autoplay: false, memory: memory, preferredAudioID: memory.preferredID(in: tracks))
         #expect(player.backend.activeAudioTrackIndex == audio)
+    }
+
+    // Tools/DiscMenu/test/make_discs.py 生成的三音轨原盘。第三条在第 6 秒才有数据。
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: audioDisc.path)), .timeLimit(.minutes(2)))
+    func consecutiveDiscAudioSelections() async throws {
+        let server = try serveVideo(audioDisc)
+        defer { server.cancel() }
+        try await waitUntil { server.port?.rawValue ?? 0 > 0 }
+        let port = try #require(server.port)
+        let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/movie.iso"))
+        let engine = try NativePlayerEngine()
+        let window = playbackWindow(for: engine)
+        defer { engine.stop(); window.close() }
+        engine.isMuted = true
+        let memory = AudioMemory(account: "test", item: UUID().uuidString, series: nil)
+        defer {
+            for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(memory.key(0)) {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        for paused in [true, false] {
+            UserDefaults.standard.removeObject(forKey: memory.key(0))
+            try await engine.load(url: url, startAt: 15, memory: memory)
+            try await waitUntil { engine.state == .playing && engine.currentTime > 15.6 }
+            try #require(engine.backend.playbackBackend == .native)
+            let tracks = engine.backend.audioTracks
+            try #require(tracks.count == 3 && tracks[1].channels == 6 && tracks[2].channels == 0)
+            let complete = tracks[1].id
+            let late = tracks[2].id
+            let start = engine.currentTime
+            if paused {
+                engine.pause()
+                try await waitUntil { engine.state == .paused }
+                engine.selectAudio(complete)
+                try await waitUntil { !engine.isChangingAudio }
+                #expect(engine.backend.activeAudioTrackIndex == complete)
+                #expect(engine.state == .paused)
+                #expect(abs(engine.currentTime - start) < 0.5)
+                engine.selectAudio(late)
+            } else {
+                engine.selectAudio(late)
+                let deadline = ContinuousClock.now + .seconds(3)
+                while engine.state != .loading && ContinuousClock.now < deadline { await Task.yield() }
+                try #require(engine.state == .loading)
+                engine.selectAudio(complete)
+            }
+            let wanted = paused ? late : complete
+            try await waitUntil { !engine.isChangingAudio && engine.state.isActive && !engine.isSeeking }
+            #expect(engine.backend.playbackBackend == .software)
+            #expect(engine.backend.activeAudioTrackIndex == wanted)
+            #expect(engine.selectedAudioID == wanted)
+            #expect(memory.choices(title: 0).first?.match(in: tracks.map(AudioMemory.Track.init)) == wanted)
+            if paused {
+                #expect(engine.state == .paused)
+                #expect(abs(engine.currentTime - start) < 0.5)
+                engine.play()
+                try await waitUntil(timeout: 12) { engine.currentTime >= start + 7.5 }
+                #expect(engine.currentTime < start + 9)
+            }
+            engine.stop()
+        }
     }
 
     @Test func bitmapSubtitleKeepsDiscCanvasPosition() throws {

@@ -7,6 +7,7 @@ java/  Java 菜单
 mixed/ 直达主菜单无动作，需由首次播放指令启动 Java 菜单
 still-java/ 背景停在静止画面后，Java 才显示按钮
 menu.iso 与 menu/ 内容相同
+audio.iso 两条立即出声和一条延迟 6 秒的 5.1 测试音轨
 """
 from pathlib import Path
 from struct import pack
@@ -81,10 +82,10 @@ def video(seconds):
     return data + (bytes(4) + bytes.fromhex('471fff10') + bytes(184)) * (-(len(data) // 192) % 32)
 
 
-def write_streams(base, clips, still=False):
+def write_streams(base, clips, still=False, playlists=PLAYLISTS):
     for name in ('PLAYLIST', 'CLIPINF', 'STREAM'):
         (base / name).mkdir(parents=True)
-    for number, seconds in PLAYLISTS.items():
+    for number, seconds in playlists.items():
         name, ticks, menu = f'{number:05d}', seconds * 45000, number == MENU
         clip = (menu_graphics() if menu else b'') + clips[seconds]
         (base / 'STREAM' / f'{name}.m2ts').write_bytes(clip)
@@ -106,6 +107,24 @@ def write_streams(base, clips, still=False):
         marks = size4(w(1) + bytes([0, 1]) + w(0) + l(0) + w(65535) + l(0))
         (base / 'PLAYLIST' / f'{name}.mpls').write_bytes(
             b'MPLS0200' + l(58) + l(58 + len(items)) + bytes(24) + size4(bytes([0, 1]) + bytes(12)) + items + marks)
+
+
+def audio_disc():
+    # 恒定码率使第三轨首包落在 4～8 MB 之间，验证逐级探测和跨线路切换。
+    clip = out / 'audio.m2ts'
+    silence = ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=5.1']
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=24',
+                    *silence, '-itsoffset', '6', *silence, '-map', '0:v', '-map', '1:a', '-map', '1:a', '-map', '2:a',
+                    '-t', '36', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '24', '-b:v', '7M',
+                    '-minrate', '7M', '-maxrate', '7M', '-bufsize', '1M', '-x264-params', 'nal-hrd=cbr',
+                    '-c:a', 'ac3', '-b:a', '384k', '-muxdelay', '0', '-muxpreload', '0', '-mpegts_m2ts_mode', '1',
+                    clip], check=True)
+    root = out / 'audio'
+    write_streams(root / 'BDMV', {36: clip.read_bytes()}, playlists={1: 36})
+    clip.unlink()
+    subprocess.run(['hdiutil', 'makehybrid', '-quiet', '-udf', '-udf-volume-name', 'PIXONTEST',
+                    '-o', out / 'audio.iso', root], check=True)
+    shutil.rmtree(root)
 
 
 def graphic_disc(root, clips, intro):
@@ -159,6 +178,7 @@ if __name__ == '__main__':
     (out / 'menu' / 'AACS' / 'Unit_Key_RO.inf').write_bytes(bytes(64))
     subprocess.run(['hdiutil', 'makehybrid', '-quiet', '-udf', '-udf-volume-name', 'PIXONTEST',
                     '-o', out / 'menu.iso', out / 'menu'], check=True)
+    audio_disc()
     graphic_disc(out / 'intro', clips, intro=True)
     java_disc(out / 'java', clips)
     mixed_disc(out / 'mixed')
