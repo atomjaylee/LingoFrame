@@ -115,6 +115,7 @@ final class PlaybackSession {
     private(set) var item: EmbyItem?
     private(set) var stream: ResolvedStream?
     private(set) var siblings: [EmbyItem] = []
+    private var nextSeason: [EmbyItem] = []
     private(set) var localURL: URL?
     private(set) var discMenu: DiscMenuPlayer?
     private(set) var openingDiscMenu = false
@@ -204,8 +205,8 @@ final class PlaybackSession {
     }
 
     var nextItem: EmbyItem? {
-        guard let item, let i = siblings.firstIndex(where: { $0.id == item.id }), i + 1 < siblings.count else { return nil }
-        return siblings[i + 1]
+        guard let item, let i = siblings.firstIndex(where: { $0.id == item.id }) else { return nil }
+        return i + 1 < siblings.count ? siblings[i + 1] : nextSeason.first
     }
 
     // MARK: 开始与结束
@@ -254,7 +255,7 @@ final class PlaybackSession {
     private func load(_ request: PlayRequest, prepared: PreparedPlayback? = nil, from position: Double?) async {
         let generation = beginLoad()
         // 同季换集先用已有条目切换按钮，完整详情和进度仍以新请求为准。
-        let season = siblings
+        let season = nextSeason.first?.id == request.resource?.itemID ? nextSeason : siblings
         let target = season.first { $0.id == request.resource?.itemID }
         finishCurrent()
         guard generation == loadGeneration else { return }
@@ -347,6 +348,11 @@ final class PlaybackSession {
             let loaded = try? await client.episodes(of: seriesID, season: item.seasonId)
             guard let self, !Task.isCancelled, generation == loadGeneration else { return }
             if let loaded, loaded.contains(where: { $0.id == item.id }) { siblings = loaded }
+            if siblings.last?.id == item.id {
+                let following = try? await client.nextSeason(after: item)
+                guard !Task.isCancelled, generation == loadGeneration else { return }
+                nextSeason = following ?? []
+            }
             if errorMessage == nil { prepareNextItem(generation: generation) }
         }
     }
@@ -449,6 +455,7 @@ final class PlaybackSession {
         engine.stop()
         item = nil
         siblings = []
+        nextSeason = []
         episodesTask?.cancel()
         episodesTask = nil
         stream = nil

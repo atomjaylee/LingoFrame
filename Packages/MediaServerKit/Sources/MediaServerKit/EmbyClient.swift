@@ -249,6 +249,29 @@ public struct EmbyClient: Sendable {
         return applyingDiscProgress(to: page.items)
     }
 
+    /// 只在季末查询。跳过特别篇和空季，网络错误不能当成空季继续往后跳。
+    public func nextSeason(after item: EmbyItem) async throws -> [EmbyItem] {
+        guard item.kind == .episode, let series = item.seriesId, item.parentIndexNumber != 0 else { return [] }
+        let seasons = try await seasons(of: series)
+        guard let current = item.parentIndexNumber ?? seasons.first(where: { $0.id == item.seasonId })?.indexNumber,
+              current > 0 else { return [] }
+        let later = seasons.filter { ($0.indexNumber ?? 0) > current && $0.id != item.seasonId }
+            .sorted { ($0.indexNumber ?? 0) < ($1.indexNumber ?? 0) }
+        for season in later {
+            try Task.checkCancellation()
+            let rows = try await episodes(of: series, season: season.id).filter {
+                $0.kind == .episode && $0.id != item.id
+                    && ($0.parentIndexNumber == nil || $0.parentIndexNumber == season.indexNumber)
+                    && ($0.seriesId == nil || $0.seriesId == series)
+                    && ($0.seasonId == nil || $0.seasonId == season.id)
+            }
+            if !rows.isEmpty {
+                return rows.sorted { ($0.indexNumber ?? .max) < ($1.indexNumber ?? .max) }
+            }
+        }
+        return []
+    }
+
     public func setPlayed(_ played: Bool, itemID: String) async throws {
         if played {
             try await transport.postIgnoringResult("\(user)/PlayedItems/\(itemID)", body: Optional<Empty>.none)
