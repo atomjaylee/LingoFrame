@@ -198,6 +198,65 @@ struct DiscMenuDiscTests {
         #expect(await s.wait(3) { pixel(s.menu.overlay, 200, 150) == [0, 255, 0, 255] })
     }
 
+    @Test func javaMenuKeepsAnimatingAndLoopingBackground() async throws {
+        let s = try await Session("loop-java", load: false)
+        defer { s.close() }
+        try #require(await s.wait(20) { s.menu.interactive && s.menu.overlay != nil && s.menu.video?.state == .playing })
+        var frames = 0
+        var image = s.menu.overlay
+        let end = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < end {
+            if s.menu.overlay !== image { image = s.menu.overlay; frames += 1 }
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        #expect(frames >= 20)
+        // 跳回开头的循环要能一直继续，新一轮出画面前保留旧画面。
+        for _ in 0..<3 {
+            let video = s.menu.video
+            // 旧画面只保留几十毫秒，要查得比通用等待更密。
+            let limit = ContinuousClock.now + .seconds(8)
+            while s.menu.video === video, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(2)) }
+            try #require(s.menu.video !== video)
+            #expect(s.menu.outgoing === video)
+            #expect(await s.wait(3) { s.menu.outgoing == nil && s.menu.video?.state == .playing })
+        }
+    }
+
+    @Test func slowMenuVideoKeepsPreviousPictureUntilFirstFrame() async throws {
+        let primary = try NativePlayerEngine()
+        primary.isMuted = true
+        let menu = DiscMenuPlayer(primary: primary) { _ in Issue.record("慢网切换不应退出菜单") }
+        let first = MenuStream(serial: 1) {}
+        let next = MenuStream(serial: 2) {}
+        defer { next.close(); menu.stop(); primary.stop() }
+        let bytes = try Data(contentsOf: discs.appendingPathComponent("menu/BDMV/STREAM/00002.m2ts"))
+        first.supply(bytes)
+        first.close()
+        menu.handle(.playlist(first, duration: 25, start: 0, title: -1))
+        let previous = try #require(menu.video)
+        for _ in 0..<200 where !previous.backend.hasFirstFrameReadyForDisplay {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try #require(previous.backend.hasFirstFrameReadyForDisplay)
+
+        // 只送一个蓝光数据块，让下一段在原来的 8 秒切换期限后才出画面。
+        next.supply(bytes.prefix(6144))
+        menu.handle(.playlist(next, duration: 25, start: 0, title: -1))
+        let current = try #require(menu.video)
+        try await Task.sleep(for: .milliseconds(8300))
+        try #require(!current.backend.hasFirstFrameReadyForDisplay)
+        #expect(menu.outgoing === previous && previous.backend.hasFirstFrameReadyForDisplay)
+        #expect(previous.isMuted)
+
+        next.supply(bytes.dropFirst(6144))
+        next.close()
+        for _ in 0..<200 where menu.outgoing != nil || !current.backend.hasFirstFrameReadyForDisplay {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(menu.video === current && current.backend.hasFirstFrameReadyForDisplay)
+        #expect(menu.outgoing == nil)
+    }
+
     @Test func returningToSameFeatureAfterSettingsKeepsPosition() async throws {
         let s = try await Session("menu", startAt: 35)
         defer { s.close() }

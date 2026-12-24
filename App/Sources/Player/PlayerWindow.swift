@@ -484,27 +484,8 @@ private struct DiscMenuScreen: View {
     var body: some View {
         ZStack(alignment: .top) {
             Color.black
-            if let video = menu.video {
-                PlayerSurface(engine: video).id(ObjectIdentifier(video))
-            }
-            if let background = menu.background {
-                Image(decorative: background, scale: 1).resizable()
-                    .aspectRatio(menu.showingDVDStill ? menu.overlay.map { CGFloat($0.width) / CGFloat($0.height) } : nil,
-                                 contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            if let overlay = menu.overlay {
-                GeometryReader { proxy in
-                    Image(decorative: overlay, scale: 1).resizable()
-                        .contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            if case .active(let point) = phase { pointAt(point, size: proxy.size, click: false) }
-                        }
-                        .onTapGesture { point in pointAt(point, size: proxy.size, click: true) }
-                }
-                .aspectRatio(CGFloat(overlay.width) / CGFloat(overlay.height), contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            DiscMenuVideo(menu: menu)
+            DiscMenuGraphics(menu: menu)
             if menu.loading {
                 ProgressView("正在读取原盘菜单").controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
@@ -566,10 +547,6 @@ private struct DiscMenuScreen: View {
         .accessibilityLabel(label).help(label)
     }
 
-    private func pointAt(_ point: CGPoint, size: CGSize, click: Bool) {
-        menu.pointer(x: point.x / size.width, y: point.y / size.height, click: click)
-    }
-
     private func reveal(keep: Bool) {
         showTools = true
         dismissal?.cancel()
@@ -578,6 +555,51 @@ private struct DiscMenuScreen: View {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             withAnimation(.easeOut(duration: 0.15)) { showTools = false }
         }
+    }
+}
+
+/// 新片段在下层准备，出画面后才移走上层的旧画面。
+private struct DiscMenuVideo: View {
+    let menu: DiscMenuPlayer
+
+    var body: some View {
+        ForEach([menu.video, menu.outgoing].compactMap { $0 }, id: \.discMenuID) { PlayerSurface(engine: $0) }
+    }
+}
+
+private extension NativePlayerEngine {
+    var discMenuID: ObjectIdentifier { ObjectIdentifier(self) }
+}
+
+/// 菜单动画每秒刷新几十次。单独成一个视图，视频层和工具栏不用跟着重算。
+private struct DiscMenuGraphics: View {
+    let menu: DiscMenuPlayer
+
+    var body: some View {
+        ZStack {
+            if let background = menu.background {
+                Image(decorative: background, scale: 1).resizable()
+                    .aspectRatio(menu.showingDVDStill ? menu.overlay.map { CGFloat($0.width) / CGFloat($0.height) } : nil,
+                                 contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if let overlay = menu.overlay {
+                GeometryReader { proxy in
+                    Image(decorative: overlay, scale: 1).resizable()
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            if case .active(let point) = phase { pointAt(point, size: proxy.size, click: false) }
+                        }
+                        .onTapGesture { point in pointAt(point, size: proxy.size, click: true) }
+                }
+                .aspectRatio(CGFloat(overlay.width) / CGFloat(overlay.height), contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func pointAt(_ point: CGPoint, size: CGSize, click: Bool) {
+        menu.pointer(x: point.x / size.width, y: point.y / size.height, click: click)
     }
 }
 

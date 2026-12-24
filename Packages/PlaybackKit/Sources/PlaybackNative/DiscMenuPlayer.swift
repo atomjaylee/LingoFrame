@@ -1,4 +1,5 @@
 import AetherEngine
+import Combine
 import CoreGraphics
 import Foundation
 import Observation
@@ -10,6 +11,8 @@ public final class DiscMenuPlayer {
     public private(set) var overlay: CGImage?
     public private(set) var background: CGImage?
     public private(set) var video: NativePlayerEngine?
+    /// 上一段画面。新片段显示首帧前留在上层，循环和翻页时不会闪黑。
+    public private(set) var outgoing: NativePlayerEngine?
     public private(set) var loading = true
     public private(set) var interactive = false
     public private(set) var showingDVDStill = false
@@ -29,6 +32,7 @@ public final class DiscMenuPlayer {
     @ObservationIgnored private var menuSource: RemoteDiscSource?
     @ObservationIgnored private var transport: DiscMenuTransport?
     @ObservationIgnored private var playback: Task<Void, Never>?
+    @ObservationIgnored private var handover: AnyCancellable?
     @ObservationIgnored private var trackChange: Task<Void, Never>?
     @ObservationIgnored private var timeout: Task<Void, Never>?
     private var audio = 0
@@ -132,8 +136,7 @@ public final class DiscMenuPlayer {
         guard playingIntro else { return }
         lastIntro = serial
         playback?.cancel()
-        video?.stop()
-        video = nil
+        dropVideo()
         loading = true
         transport?.send(7, serial)
         armTimeout()
@@ -287,8 +290,7 @@ public final class DiscMenuPlayer {
 
     private func showStill(_ bytes: Data, serial: UInt32, seconds: Int) {
         playback?.cancel()
-        video?.stop()
-        video = nil
+        dropVideo()
         showingDVDStill = true
         loading = true
         playback = Task { [weak self] in
@@ -307,19 +309,21 @@ public final class DiscMenuPlayer {
 
     private func startVideo(_ stream: MenuStream, duration: Double) {
         playback?.cancel()
-        video?.stop()
         guard let player = try? NativePlayerEngine() else { finish("无法播放原盘菜单"); return }
-        video = player
+        replaceVideo(with: player)
         player.volume = primary.volume
         player.isMuted = primary.isMuted
         let audioBridgeMode = primary.audioOutputMode.bridgeMode
-        loading = overlay == nil
+        loading = overlay == nil && outgoing == nil
         playback = Task { [weak self] in
             do {
                 var options = LoadOptions(audioBridgeMode: audioBridgeMode,
                                            declaredDurationSeconds: duration > 0 ? duration : nil,
                                            autoplay: true, preferredDecodePath: .software)
                 options.softwarePathHardwareDecode = true
+                // 菜单流常声明没有数据的轨道，默认会为它们读满 50 MB 才开始播放。
+                options.probesize = 4 << 20
+                options.maxAnalyzeDuration = 2_000_000
                 try await player.backend.load(source: .custom(stream), startPosition: nil, options: options)
                 guard !Task.isCancelled else { return }
                 if self?.suspended == true {
@@ -334,6 +338,37 @@ public final class DiscMenuPlayer {
                 if self.overlay == nil { self.finish("菜单视频不可用，已返回正片") }
             }
         }
+    }
+
+    private func replaceVideo(with player: NativePlayerEngine) {
+        handover = nil
+        // 连续翻页时，中间那段可能还没出画面，继续保留更早的一段。
+        if let video, video.backend.hasFirstFrameReadyForDisplay {
+            outgoing?.stop()
+            outgoing = video
+            video.isMuted = true
+            if video.state == .playing { video.pause() }
+        } else {
+            video?.stop()
+        }
+        video = player
+        guard outgoing != nil else { return }
+        // 慢网下首帧可能很晚才到。读盘超时由菜单统一处理，不能提前撤掉旧画面。
+        handover = player.backend.$hasFirstFrameReadyForDisplay
+            .first(where: { $0 })
+            .sink { [weak self] _ in self?.dropOutgoing() }
+    }
+
+    private func dropOutgoing() {
+        handover = nil
+        outgoing?.stop()
+        outgoing = nil
+    }
+
+    private func dropVideo() {
+        dropOutgoing()
+        video?.stop()
+        video = nil
     }
 
     private func watchVideo(_ player: NativePlayerEngine, serial: UInt32) {
@@ -351,7 +386,7 @@ public final class DiscMenuPlayer {
                     self?.transport?.send(2, serial)
                     return
                 }
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
             }
         }
     }
@@ -499,7 +534,6 @@ public final class DiscMenuPlayer {
         transport = nil
         menuSource?.setMenuActive(false)
         menuSource = nil
-        video?.stop()
-        video = nil
+        dropVideo()
     }
 }
