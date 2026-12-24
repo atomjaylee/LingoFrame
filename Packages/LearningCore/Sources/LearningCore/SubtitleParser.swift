@@ -47,16 +47,49 @@ public enum SubtitleParser {
         return (hours * 3600 + minutes * 60) * 1000 + Int64((seconds * 1000).rounded())
     }
 
-    private static var htmlTagPattern: Regex<Substring> { /<[^>]+>/ }
-    private static var assOverridePattern: Regex<Substring> { /\{[^}]*\}/ }
-
-    /// 去掉 <i>、<font> 等标签和 {\an8} 这类 ASS 覆盖代码，把 \N 换成换行。
+    /// 标记都是 ASCII，直接压缩 UTF-8 字节。先去 HTML 再去 ASS，保留未闭合标记和空的 <>。
     static func clean(_ line: String) -> String {
-        var s = line.replacingOccurrences(of: "\\N", with: "\n").replacingOccurrences(of: "\\n", with: "\n")
-        s.replace(htmlTagPattern, with: "")
-        s.replace(assOverridePattern, with: "")
-        s = s.replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+        var bytes = Array(line.utf8)
+        var read = 0, write = 0
+        var tag: Int?
+        while read < bytes.count {
+            var byte = bytes[read]
+            read += 1
+            if byte == UInt8(ascii: "\\"), read < bytes.count,
+               bytes[read] == UInt8(ascii: "N") || bytes[read] == UInt8(ascii: "n") {
+                byte = UInt8(ascii: "\n")
+                read += 1
+            }
+            if byte == UInt8(ascii: "<"), tag == nil { tag = write }
+            if byte == UInt8(ascii: ">"), let start = tag {
+                tag = nil
+                if write > start + 1 {
+                    write = start
+                    continue
+                }
+            }
+            bytes[write] = byte
+            write += 1
+        }
+        let end = write
+        write = 0
+        var overrideStart: Int?
+        for index in 0..<end {
+            let byte = bytes[index]
+            if byte == UInt8(ascii: "{"), overrideStart == nil { overrideStart = write }
+            if byte == UInt8(ascii: "}"), let start = overrideStart {
+                write = start
+                overrideStart = nil
+                continue
+            }
+            bytes[write] = byte
+            write += 1
+        }
+        var s = String(decoding: bytes.prefix(write), as: UTF8.self)
+        if s.utf8.contains(UInt8(ascii: "&")) {
+            s = s.replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+        }
         return s.trimmingCharacters(in: .whitespaces)
     }
 }

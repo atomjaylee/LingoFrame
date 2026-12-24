@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import LearningCore
 
@@ -44,4 +45,21 @@ import Testing
     #expect(cues.latestIndex(atOrBefore: MediaTime(ms: 500)) == nil)
     #expect(cues.latestIndex(atOrBefore: MediaTime(ms: 2500)) == 0)
     #expect(cues.latestIndex(atOrBefore: MediaTime(ms: 3000)) == 1)
+}
+
+@Test func subtitleCleanupPreservesMarkupOrderAndMalformedText() {
+    let samples = [
+        #"  <i>你好🌏</i>{\an8}A\NB\nC  "#, "{foo<i>}bar</i>", "<>{} <unfinished {open",
+        "2 < 3 and 5 > 4", "<i>{oops</i>", "a{one{two}b}<>c", "a<>{<i>xx}b",
+        #" \{\pos(20,30)}🧑🏽‍💻é\N&amp;lt;i&amp;gt;&nbsp;&amp; "#,
+        #"{\move(1,2,3,4)\blur3}看板{\r} &amp;nbsp; &lt;b&gt;"#, "x\\<i>N", "x\ny", " \t\u{3000}Test "
+    ]
+    for line in samples {
+        var expected = line.replacingOccurrences(of: "\\N", with: "\n").replacingOccurrences(of: "\\n", with: "\n")
+        expected.replace(/<[^>]+>/, with: "")
+        expected.replace(/\{[^}]*\}/, with: "")
+        expected = expected.replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+        #expect(SubtitleParser.clean(line) == expected.trimmingCharacters(in: .whitespaces))
+    }
 }
