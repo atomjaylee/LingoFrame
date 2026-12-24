@@ -29,6 +29,9 @@ public struct StudyNote: Identifiable, Codable, Sendable {
     public let word: String?
     public var mastered = false
     public let date: Date
+    /// 仅新收藏的生词记录片源和原盘标题。旧记录仍按影片定位。
+    public let mediaSourceID: String?
+    public let discTitleID: Int?
 }
 
 public struct StudyDay: Codable, Sendable {
@@ -124,10 +127,12 @@ public final class StudyLibrary {
         savedWords.contains(word.lowercased())
     }
 
-    public func saveWord(_ word: String, source: StudySource, cue: SubtitleCue, translation: String?) {
+    public func saveWord(_ word: String, source: StudySource, cue: SubtitleCue, translation: String?,
+                         mediaSourceID: String? = nil, discTitleID: Int? = nil) {
         let text = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !hasWord(text) else { return }
-        words.insert(StudyNote(id: UUID(), source: source, cue: cue, translation: translation, word: text, date: .now), at: 0)
+        words.insert(StudyNote(id: UUID(), source: source, cue: cue, translation: translation, word: text, date: .now,
+                               mediaSourceID: mediaSourceID, discTitleID: discTitleID), at: 0)
         resume(source, position: nil)
         persist()
     }
@@ -140,7 +145,8 @@ public final class StudyLibrary {
         if let saved = sentence(source: source, cue: cue) {
             remove(saved)
         } else {
-            sentences.insert(StudyNote(id: UUID(), source: source, cue: cue, translation: translation, word: nil, date: .now), at: 0)
+            sentences.insert(StudyNote(id: UUID(), source: source, cue: cue, translation: translation, word: nil, date: .now,
+                                       mediaSourceID: nil, discTitleID: nil), at: 0)
             resume(source, position: nil)
             persist()
         }

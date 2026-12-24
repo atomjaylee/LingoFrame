@@ -646,7 +646,8 @@ private struct TranscriptList: View {
     private func saveWord(_ word: String, cue: SubtitleCue) {
         guard !word.isEmpty, let source = session.studySource else { return }
         guard !model.study.hasWord(word) else { session.flash("生词本已有这个词"); return }
-        model.study.saveWord(word, source: source, cue: cue, translation: session.translation(for: cue))
+        model.study.saveWord(word, source: source, cue: cue, translation: session.translation(for: cue),
+                             mediaSourceID: session.stream?.mediaSource.id, discTitleID: session.engine.selectedDiscTitleID)
         session.flash(model.study.errorMessage ?? "已加入生词本")
     }
 
