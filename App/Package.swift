@@ -17,6 +17,6 @@ let package = Package(
                         "Sources/App", "Sources/Home", "Sources/Library", "Sources/Settings",
                         "Sources/Player/PlayerCommands.swift", "Sources/Player/PlayerLearning.swift",
                         "Sources/Player/PlayerPanels.swift", "Sources/Player/PlayerWindow.swift",
-                    ], sources: ["Sources/Player/PlaybackSession.swift", "Tests"]),
+                    ], sources: ["Sources/Player/PlaybackSession.swift", "Sources/Player/ReviewClip.swift", "Tests"]),
     ]
 )

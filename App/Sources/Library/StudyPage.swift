@@ -2,6 +2,7 @@ import AVFoundation
 import DesignSystem
 import LearningCore
 import MediaServerKit
+import PlaybackKit
 import SwiftUI
 
 enum StudySection: String, CaseIterable {
@@ -340,7 +341,13 @@ private struct DailyReview: View {
     let study: StudyLibrary
     let today: Date
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     @State private var revealed: UUID?
+    @State private var clip = ReviewClip()
+
+    private var mainBusy: Bool {
+        ReviewClip.busy(model.playbackEngine) || model.activeSession?.discMenu != nil || model.activeSession?.openingDiscMenu == true
+    }
 
     var body: some View {
         let plan = study.reviewPlan(on: today)
@@ -349,13 +356,30 @@ private struct DailyReview: View {
                 Text("每日复习").font(.title3.bold())
                 Text("\(plan.completed) / \(plan.total)").monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
-                Button { dismiss() } label: { Image(systemName: "xmark") }
+                if let note = plan.due.first { clipControls(note) }
+                Button { clip.stop(); dismiss() } label: { Image(systemName: "xmark") }
                     .buttonStyle(RexIconButtonStyle(diameter: 30)).accessibilityLabel("关闭复习")
                     .keyboardShortcut(.cancelAction)
             }
             ProgressView(value: Double(plan.completed), total: Double(max(plan.total, 1))).tint(.orange)
             if let note = plan.due.first, let word = note.word {
                 let showing = revealed == note.id
+                if let player = clip.engine {
+                    PlayerSurface(engine: player)
+                        .id(ObjectIdentifier(player))
+                        .frame(height: 196)
+                        .overlay {
+                            if clip.state == .loading || player.isWaitingForMedia {
+                                ProgressView("正在加载片段…").controlSize(.small)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(.black).environment(\.colorScheme, .dark)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .allowsHitTesting(false)
+                } else if let message = clip.message {
+                    Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         let prompt = note.reviewPrompt
@@ -377,7 +401,7 @@ private struct DailyReview: View {
                             DictionaryMeaning(word: word, sentence: note.cue.text)
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: showing ? 0 : 226, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: showing || clip.engine != nil ? 0 : 226, alignment: .leading)
                     .padding(.vertical, 8)
                 }
                 .id(note.id)
@@ -386,9 +410,9 @@ private struct DailyReview: View {
                 }
                 if showing {
                     HStack(spacing: 16) {
-                        Button("忘了") { study.review(note, remembered: false) }
+                        Button("忘了") { clip.stop(); study.review(note, remembered: false) }
                             .buttonStyle(RexChipStyle(isSelected: true, height: 42))
-                        Button("记得") { study.review(note, remembered: true) }
+                        Button("记得") { clip.stop(); study.review(note, remembered: true) }
                             .buttonStyle(RexPrimaryButtonStyle(height: 42))
                     }
                 } else {
@@ -404,7 +428,36 @@ private struct DailyReview: View {
             }
         }
         .padding(26)
-        .frame(width: 520, height: 460)
+        .frame(width: 520, height: 510)
+        .onChange(of: plan.due.first?.id) { clip.stop() }
+        .onChange(of: mainBusy) { _, busy in if busy { clip.stop() } }
+        .onDisappear { clip.stop() }
+    }
+
+    @ViewBuilder private func clipControls(_ note: StudyNote) -> some View {
+        if mainBusy {
+            Text("暂停正片后可播放片段").font(.subheadline).foregroundStyle(.secondary)
+        } else if let player = clip.engine {
+            if clip.state == .playing {
+                Button { player.isMuted.toggle() } label: {
+                    Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                }
+                .buttonStyle(RexIconButtonStyle(diameter: 30))
+                .accessibilityLabel(player.isMuted ? "打开片段声音" : "片段静音")
+            }
+            Button { clip.stop() } label: {
+                Label(clip.state == .loading ? "取消加载" : "停止片段", systemImage: "stop.fill")
+            }
+            .buttonStyle(RexChipStyle(isSelected: true, height: 32))
+        } else {
+            Button {
+                clip.play(note, client: model.server(note.source.serverID)?.client, main: model.playbackEngine)
+            } label: {
+                Label(clip.state == .finished ? "重播片段" : "播放原片片段", systemImage: "play.fill")
+            }
+            .buttonStyle(RexChipStyle(isSelected: true, height: 32))
+            .help("只播放这句台词，不改变续播位置")
+        }
     }
 }
 
