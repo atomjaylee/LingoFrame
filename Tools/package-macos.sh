@@ -4,7 +4,7 @@ set -euo pipefail
 
 app="${1:?请指定 Pixon.app 路径}"
 arch="${2:?请指定 x86_64 或 arm64}"
-dmg="${3:?请指定输出 DMG 路径}"
+dmg="${3:?请指定输出 DMG 路径或 --install-local}"
 case "$arch" in
     x86_64) other=arm64 ;;
     arm64) other=x86_64 ;;
@@ -53,6 +53,30 @@ codesign --force --sign - --timestamp=none "$stage/Pixon.app"
 codesign --verify --deep --strict --verbose=2 "$stage/Pixon.app"
 find "$menu/jre-$arch" -type f \( -perm +111 -o -name '*.dylib' \) \
     -exec codesign --verify --strict {} +
+
+if [[ "$dmg" == --install-local ]]; then
+    target=/Applications/Pixon.app
+    [[ "$arch" == "$(uname -m)" ]] || { echo "安装包与本机架构不符" >&2; exit 1; }
+    for bundle in "$stage/Pixon.app" "$target"; do
+        [[ ! -L "$bundle" ]] || { echo "拒绝替换符号链接：$bundle" >&2; exit 1; }
+        [[ -e "$bundle" ]] || continue
+        id="$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")"
+        [[ "$id" == app.elenglish.mac ]] || { echo "应用标识不符：$bundle" >&2; exit 1; }
+    done
+    # 整包交换，失败时原应用保持不变。成功后旧版随临时目录一起清理。
+    TMPDIR="$work" xcrun swift - "$stage/Pixon.app" "$target" <<'SWIFT'
+import Darwin
+let paths = Array(CommandLine.arguments.suffix(2))
+let source = paths[0], target = paths[1]
+let flags = access(target, F_OK) == 0 ? RENAME_SWAP : RENAME_EXCL
+guard renamex_np(source, target, UInt32(flags)) == 0 else {
+    perror("安装 Pixon 失败")
+    exit(1)
+}
+SWIFT
+    du -sh "$target"
+    exit 0
+fi
 
 # ULMO 只压缩磁盘映像，复制到应用程序目录后无需在播放时解压。
 hdiutil create -volname Pixon -srcfolder "$stage" -format ULMO -ov "$dmg"

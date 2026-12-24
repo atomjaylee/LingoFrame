@@ -48,7 +48,17 @@ swift test --package-path App --scratch-path App/.build --no-parallel --filter P
 
 ## 打包与发布
 
-本地从通用 Release 构建生成两种安装包。
+日常本机安装复用固定的编译目录。脚本在临时目录里打包并验签，整包替换 `/Applications/Pixon.app`，随后清理旧版。账号、设置和学习记录保留，不额外生成 DMG 或备份。运行中的 Pixon 下次启动时使用新版。
+
+```bash
+arch="$(uname -m)"
+xcodebuild -project ELEnglish.xcodeproj -scheme ELEnglish -configuration Release \
+  -destination 'generic/platform=macOS' -derivedDataPath build/DerivedData \
+  ARCHS="$arch" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build &&
+  bash Tools/package-macos.sh build/DerivedData/Build/Products/Release/Pixon.app "$arch" --install-local
+```
+
+需要分发时，从通用 Release 构建生成两种安装包。
 
 ```bash
 xcodebuild -project ELEnglish.xcodeproj -scheme ELEnglish -configuration Release \
