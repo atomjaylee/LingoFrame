@@ -244,12 +244,26 @@ final class PlaybackSession {
         return i + 1 < siblings.count ? siblings[i + 1] : nextSeason.first
     }
 
+    /// 从学习中心、笔记本或日历进入的播放只记在学位置。正常观影中打开字幕面板仍按观影上报。
+    private var isStudyPlayback: Bool {
+        if case .study = lastRequest { return true }
+        return false
+    }
+
     // MARK: 开始与结束
 
     func start(_ request: PlayRequest, prepared: PreparedPlayback? = nil) async {
         defer { if prepared?.stream.isDisc == false { prepared?.openingTask?.cancel() } }
         if case .study(let server, let id, let position) = request,
            serverID == server, item?.id == id, engine.state.isActive {
+            // 同一部正片复用播放器时，先用跳转前的位置结束观影上报。
+            if reportedStart {
+                reporter?.cancel()
+                reporter = nil
+                send(.stopped)
+                reportedStart = false
+            }
+            lastRequest = request
             if let position {
                 jump(to: position, line: primaryCues.index(at: MediaTime(seconds: position)))
             } else if engine.state == .paused {
@@ -283,7 +297,13 @@ final class PlaybackSession {
     func play(itemID: String, resume: Bool) async {
         guard let serverID else { errorMessage = "请先登录 Emby"; return }
         let prepared = preparedNext?.item.id == itemID ? preparedNext : nil
-        await start(.emby(serverID: serverID, itemID: itemID, resume: resume), prepared: prepared)
+        if isStudyPlayback {
+            // 选集和从头播放需要重载，不能走同一影片内点击学习记录的逐句跳转。
+            await load(.study(serverID: serverID, itemID: itemID, position: resume ? nil : 0),
+                       prepared: prepared, from: nil)
+        } else {
+            await start(.emby(serverID: serverID, itemID: itemID, resume: resume), prepared: prepared)
+        }
     }
 
     private func load(_ request: PlayRequest, prepared: PreparedPlayback? = nil, from position: Double?) async {
@@ -454,8 +474,8 @@ final class PlaybackSession {
     /// 关闭窗口时上报停止并释放播放器。
     func close() {
         _ = beginLoad()
-        lastRequest = nil
         finishCurrent()
+        lastRequest = nil
     }
 
     /// 播放到结尾：立即上报停止（Emby 会据此把这一集标记为已看）。
@@ -465,7 +485,7 @@ final class PlaybackSession {
             selectDiscTitle(featurePosition.title)
             return
         }
-        if let discTitleKey { UserDefaults.standard.removeObject(forKey: discTitleKey) }
+        if !isStudyPlayback, let discTitleKey { UserDefaults.standard.removeObject(forKey: discTitleKey) }
         reporter?.cancel()
         reporter = nil
         guard reportedStart else { return }
@@ -1032,7 +1052,7 @@ final class PlaybackSession {
     }
 
     private func rememberDiscTitle() {
-        guard let discTitleKey, let title = engine.selectedDiscTitleID, engine.isPlayingFeature else { return }
+        guard !isStudyPlayback, let discTitleKey, let title = engine.selectedDiscTitleID, engine.isPlayingFeature else { return }
         if title == 0 { UserDefaults.standard.removeObject(forKey: discTitleKey) }
         else { UserDefaults.standard.set(title, forKey: discTitleKey) }
     }
@@ -1041,7 +1061,7 @@ final class PlaybackSession {
     private func savedDiscTitle(at start: Double?) -> Int? {
         guard let discTitleKey else { return nil }
         guard let start, start > 0 else {
-            UserDefaults.standard.removeObject(forKey: discTitleKey)
+            if !isStudyPlayback { UserDefaults.standard.removeObject(forKey: discTitleKey) }
             return nil
         }
         let title = UserDefaults.standard.integer(forKey: discTitleKey)
@@ -1183,7 +1203,7 @@ final class PlaybackSession {
         }
         if state == .ended { handleEnded(); return }
         if state.isFailed { reporter?.cancel(); return }
-        guard state == .playing, client != nil, !reportedStart else { return }
+        guard !isStudyPlayback, state == .playing, client != nil, !reportedStart else { return }
         reportedStart = true
         send(.start)
         reporter = Task { [weak self] in
@@ -1227,7 +1247,7 @@ final class PlaybackSession {
     }
 
     private func makeReport(_ kind: Report, ended: Bool = false) -> PlaybackReport? {
-        guard let item, let stream else { return nil }
+        guard !isStudyPlayback, let item, let stream else { return nil }
         var paused = engine.state != .playing
         var event: String?
         if case .progress(let e, let p) = kind {
@@ -1237,9 +1257,11 @@ final class PlaybackSession {
         let extra = engine.isPlayingFeature ? nil : featurePosition
         let duration = extra?.duration
             ?? (engine.duration.isFinite && engine.duration > 0 ? engine.duration : durationHint)
+        // 连按快进后立即关窗时，播放时钟还停在旧帧。仅停止上报采用已选定的续播位置。
+        let position = if case .stopped = kind { engine.resumePosition } else { engine.absoluteTime }
         let report = PlaybackReport(
             itemId: item.id, mediaSourceId: stream.mediaSource.id, playSessionId: stream.playSessionID,
-            positionSeconds: extra?.seconds ?? engine.absoluteTime,
+            positionSeconds: extra?.seconds ?? position,
             isPaused: paused, isMuted: engine.isMuted, playMethod: stream.method, playbackRate: engine.rate,
             eventName: event, durationSeconds: stream.isDisc ? duration : nil)
         if case .start = kind { return report }
