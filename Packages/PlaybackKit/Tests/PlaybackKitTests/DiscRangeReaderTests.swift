@@ -108,7 +108,11 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var edgeRequests = 0
     nonisolated(unsafe) static var edgeFailuresLeft = 0
     nonisolated(unsafe) static var interruptAfter: (Int, DispatchSemaphore)?
-    nonisolated(unsafe) static var offsets: [Int] = []
+    nonisolated(unsafe) private static var recordedOffsets: [Int] = []
+    static var offsets: [Int] {
+        lock.lock(); defer { lock.unlock() }
+        return recordedOffsets
+    }
     nonisolated(unsafe) static var failureStatus = 403
     nonisolated(unsafe) static var ignoresRange = false
     nonisolated(unsafe) static var responseLimit = totalBytes
@@ -120,7 +124,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         edgeRequests = 0
         edgeFailuresLeft = 0
         interruptAfter = nil
-        offsets = []
+        recordedOffsets = []
         failureStatus = 403
         ignoresRange = false
         responseLimit = totalBytes
@@ -157,7 +161,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         let header = request.value(forHTTPHeaderField: "Range")!
         let bounds = header.dropFirst("bytes=".count).split(separator: "-").map { Int($0)! }
         Self.lock.lock()
-        Self.offsets.append(bounds[0])
+        Self.recordedOffsets.append(bounds[0])
         let cut = Self.interruptAfter
         Self.interruptAfter = nil
         Self.lock.unlock()
@@ -318,7 +322,64 @@ struct DiscRangeReaderTests {
         }
         #expect(ready)
         #expect(read(menu, at: boundary, count: 16) == (Int(boundary)..<Int(boundary)+16).map(byte(at:)))
+        // 首块到达就会放行，整段下载完才计入请求数。
+        for _ in 0..<200 where menu.source.stats.requests < 4 { try await Task.sleep(for: .milliseconds(5)) }
         #expect(menu.source.stats.requests == 4)
+    }
+
+    /// 预读一次下 4 MB。慢网下等它整段完成，菜单视频会每隔几兆断供一两秒。
+    @Test func menuVideoContinuesBeforeWholePrefetchFinishes() async throws {
+        StubProtocol.reset()
+        let menu = try makeReader()
+        defer { menu.close() }
+        let block = RemoteDiscSource.blockSize
+        #expect(read(menu, at: Int64(3 * block), count: 16).count == 16)
+        #expect(read(menu, at: Int64(4 * block), count: 16).count == 16)
+        // 预读从第 8 块开始，只送到第一块就停住，2 秒后才断开重连。
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        StubProtocol.interruptAfter = (block, resume)
+        menu.beginMenuVideo()
+        #expect(read(menu, at: Int64(8 * block - 2048), count: 2048).count == 2048)
+        let start = ContinuousClock.now
+        let ready = await withCheckedContinuation { continuation in
+            menu.scheduleMenuRead(size: 61_440) {
+                continuation.resume(returning: menu.source.cached(at: Int64(8 * block)) != nil)
+            }
+        }
+        #expect(ready)
+        #expect(start.duration(to: .now) < .seconds(1))
+    }
+
+    @Test func cacheEvictionSparesMenuOpening() {
+        let cache = DiscBlockCache()
+        defer { cache.close() }
+        let size = Int64(RemoteDiscSource.blockSize)
+        for i in 0..<12 as Range<Int64> {
+            cache.store(Data(repeating: UInt8(i), count: Int(size)), at: i * size, limit: 4, keepHead: 0, keep: size..<(3 * size))
+        }
+        #expect((0..<12).filter { cache.contains($0 * size) } == [1, 2, 10, 11])
+        #expect(cache.read(at: size, length: 1) == Data([1]))
+    }
+
+    @Test func readingMenuArtworkKeepsVideoPrefetch() throws {
+        StubProtocol.reset()
+        let menu = try makeReader()
+        defer { menu.close() }
+        let block = RemoteDiscSource.blockSize
+        #expect(read(menu, at: Int64(4 * block), count: 16).count == 16)
+        #expect(read(menu, at: Int64(5 * block), count: 16).count == 16)
+        let resume = DispatchSemaphore(value: 0)
+        StubProtocol.interruptAfter = (1000, resume)
+        menu.beginMenuVideo()
+        #expect(read(menu, at: Int64(6 * block), count: 16).count == 16)
+        for _ in 0..<200 where !StubProtocol.offsets.contains(9 * block) { Thread.sleep(forTimeInterval: 0.005) }
+        try #require(StubProtocol.offsets.contains(9 * block))
+        #expect(read(menu, at: Int64(3 * block), count: 16) == (3 * block..<3 * block + 16).map(byte(at:)))
+        resume.signal()
+        #expect(read(menu, at: Int64(9 * block), count: 16) == (9 * block..<9 * block + 16).map(byte(at:)))
+        // 预读被取消时，这一块会从头再请求一次。
+        #expect(StubProtocol.offsets.filter { $0 == 9 * block }.count == 1)
     }
 
     @Test func probeReusesClipInfoAcrossBlocksOnlyOnce() throws {

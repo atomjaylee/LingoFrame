@@ -79,6 +79,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var cacheLimit = PlaybackCacheLimit.mb96
     private let lock = NSCondition()
     private var menuActive = false
+    private var menuOpening: Range<Int64>?
     private var lastVideoRequest: ContinuousClock.Instant?
     private var resolvedURL: URL
     private let cache = DiscBlockCache()
@@ -291,6 +292,19 @@ final class RemoteDiscSource: @unchecked Sendable {
         cacheLimit = limit
     }
 
+    /// 菜单背景播完会跳回开头。留住片头几秒，下一轮不用等网络。
+    func keepMenuOpening(at offset: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        let start = Self.blockStart(of: offset)
+        menuOpening = start..<(start + min(8 << 20, Int64(cacheLimit.discReadBytes / 4)))
+    }
+
+    /// 预读超过缓存容量会挤掉还没播放的数据。
+    var menuPrefetchBytes: Int64 {
+        lock.lock(); defer { lock.unlock() }
+        return Int64(min(8 * DiscRangeReader.maxWindow, cacheLimit.discReadBytes / 2))
+    }
+
     var cacheFileSize: Int64 {
         lock.lock(); defer { lock.unlock() }
         return cache.fileSize
@@ -313,7 +327,8 @@ final class RemoteDiscSource: @unchecked Sendable {
     func store(_ data: Data, at start: Int64) -> Bool {
         lock.lock(); defer { lock.broadcast(); lock.unlock() }
         cache.store(data, at: start, limit: cacheLimit.discReadBytes / Self.blockSize,
-                    keepHead: menuActive ? Int64(DiscRangeReader.maxWindow) : 0)
+                    keepHead: menuActive ? Int64(DiscRangeReader.maxWindow) : 0,
+                    keep: menuActive ? menuOpening : nil)
         return cache.contains(start)
     }
 
@@ -577,6 +592,8 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
 
     /// 菜单翻页和按键处理都依赖读盘线程，视频需要多留几块余量。目录和字幕不预取。
     private var menuVideo = false
+    private var marksOpening = false
+    private var detourEnd: Int64 = -1
     private var maxAhead: Int { menuVideo ? 3 : 2 }
     private let readsAhead: Bool
     private let prefetches: Bool
@@ -627,6 +644,11 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         guard let buffer, size > 0 else { return -1 }
         lock.lock(); defer { lock.unlock() }
         guard position < source.totalSize else { return 0 }
+        if marksOpening {
+            // 菜单进程发通知前会回头读目录，要等它再读视频才知道片头在哪。第一包此前已经读过。
+            marksOpening = false
+            source.keepMenuOpening(at: max(0, position - 61_440))
+        }
         if let probeLimit, sequentialBytes >= probeLimit {
             reachedProbeLimit = true
             return 0
@@ -657,16 +679,23 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
     func beginMenuVideo() {
         lock.lock(); defer { lock.unlock() }
         menuVideo = !source.isStandardDefinition
+        marksOpening = menuVideo
     }
 
     /// 等下一包所需的数据到齐再通知菜单进程取视频。等待期间菜单进程仍能处理按键。
+    /// 只等用得到的块。等整段 4 MB 下载完，画面会在每段交界处断供。
     func scheduleMenuRead(size: Int, request: @escaping @Sendable () -> Void) {
         guard lock.try() else { request(); return }
-        let pending = aheads.first { $0.start - position < Int64(size) && position < $0.end }
+        let first = position, last = min(position + Int64(size), source.totalSize) - 1
+        let pending = aheads.filter { $0.start <= last && first < $0.end }
         lock.unlock()
-        if let pending {
-            pending.finished.notify(queue: .global(qos: .userInitiated), execute: request)
-        } else {
+        guard pending.contains(where: { $0.finished.wait(timeout: .now()) == .timedOut }) else { request(); return }
+        DispatchQueue.global(qos: .userInitiated).async { [source] in
+            for ahead in pending {
+                for offset in [max(first, ahead.start), min(last, ahead.end - 1)] {
+                    source.waitForBlock(at: offset, finished: ahead.finished) { ahead.isCancelled }
+                }
+            }
             request()
         }
     }
@@ -696,9 +725,15 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
                 return (hit, 0)
             }
         }
+        let start = RemoteDiscSource.blockStart(of: position)
+        if menuVideo, lastFetchEnd >= 0, position != lastFetchEnd, start != lastFetchEnd {
+            if start != detourEnd { return fetchDetour(at: start, generation: generation) }
+            // 离开后又接着往下读，说明视频换了位置。
+            window = Self.baseWindow
+            lastFetchEnd = start
+        }
         // 跳到了别处，之前提前下载的内容用不上了。
         cancelAheads()
-        let start = RemoteDiscSource.blockStart(of: position)
         // 直接硬解的正片换位置后，读到第一块就启动并发预读。
         let initial = readsAhead && lastFetchEnd >= 0 && source.videoRoute == .accelerated
             ? Self.baseWindow * 4 : Self.baseWindow
@@ -724,13 +759,25 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         return offset < data.count ? (data, offset) : nil
     }
 
+    /// 菜单程序会在播放途中读图片和字体。只取这一块，视频的预读照常进行。
+    private func fetchDetour(at start: Int64, generation: Int) -> (data: Data, offset: Int)? {
+        let length = Int(min(Int64(Self.baseWindow), source.totalSize - start))
+        guard let data = source.fetch(offset: start, length: length,
+                                      isCancelled: { [self] in currentGeneration() != generation },
+                                      onTask: { [self] task in setActiveTask(task) }) else { return nil }
+        detourEnd = start + Int64(data.count)
+        if !source.store(data, at: start) { pendingRead = (start, data) }
+        let offset = Int(position - start)
+        return offset < data.count ? (data, offset) : nil
+    }
+
     /// 连续读取时提前下载后面的数据，避免每读完一块都等一次网络往返。
     private func fetchAhead() {
         guard prefetches || menuVideo, window > Self.baseWindow else { return }
         // 只有接着上次的位置往后读才算连续，回头读缓存里的旧内容不触发。
         if readsAhead && source.menuHasPriority { return }
         // 已经下载好的缓存和并发连接分开限制，避免刚点开菜单就排满连接。
-        let limit = Int64((menuVideo ? 8 : maxAhead) * Self.maxWindow)
+        let limit = menuVideo ? source.menuPrefetchBytes : Int64(maxAhead * Self.maxWindow)
         let remaining = lastFetchEnd - position
         guard remaining >= 0, remaining <= limit else { return }
         cancelLock.lock()

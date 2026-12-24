@@ -49,7 +49,7 @@ final class DiscBlockCache {
     }
 
     /// 一次最多写入一个预读窗口。复用淘汰的数据块位置，不按原盘文件长度分配空间。
-    func store(_ data: Data, at start: Int64, limit: Int, keepHead: Int64) {
+    func store(_ data: Data, at start: Int64, limit: Int, keepHead: Int64, keep: Range<Int64>? = nil) {
         guard let file, !data.isEmpty else { return }
         let fd = fileno(file)
         let offsets = stride(from: 0, to: data.count, by: Self.size)
@@ -57,7 +57,7 @@ final class DiscBlockCache {
         let overflow = blocks.count + added - limit
         if overflow > 0 {
             let end = start + Int64(data.count)
-            let oldest = blocks.filter { $0.key >= keepHead && !(start..<end).contains($0.key) }
+            let oldest = blocks.filter { $0.key >= keepHead && !(start..<end).contains($0.key) && keep?.contains($0.key) != true }
                 .sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(overflow)
             for (key, block) in oldest {
                 blocks[key] = nil
