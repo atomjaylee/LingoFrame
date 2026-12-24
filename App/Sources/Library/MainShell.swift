@@ -136,7 +136,11 @@ struct MainShell: View {
 
     @ViewBuilder private var content: some View {
         switch section {
-        case .home: HomeView(openLibraryPage: { select(.library) }, windowHeight: viewport.height)
+        case .home:
+            HomeView(openLibraryPage: { select(.library) }, windowHeight: viewport.height) { page in
+                if page == .calendar { studyState.date = Calendar.current.startOfDay(for: .now) }
+                select(.study(page))
+            }
         case .library: LibraryPage()
         case .search: SearchView()
         case .study(let page):

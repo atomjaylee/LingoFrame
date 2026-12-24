@@ -25,6 +25,83 @@ extension EmbyItem {
     }
 }
 
+private extension AppModel {
+    var currentCourse: StudyCourse? {
+        study.courses.first { server($0.source.serverID) != nil }
+    }
+}
+
+/// 只在已有学习记录时展示，继续学习使用独立的学习位置。
+struct HomeStudyStrip: View {
+    let showStudy: (StudySection) -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.contentLeadingInset) private var inset
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var reviewing = false
+    @State private var today = Calendar.current.startOfDay(for: .now)
+
+    var body: some View {
+        let study = model.study
+        if !study.courses.isEmpty || !study.words.isEmpty || !study.sentences.isEmpty || !study.days.isEmpty {
+            let course = model.currentCourse
+            HStack(spacing: 0) {
+                action(course == nil ? "学习中心" : "继续学习", value: course?.source.title ?? "查看在学影片",
+                       icon: "play.circle.fill") {
+                    guard let course else { showStudy(.courses); return }
+                    model.showPlayer(.study(serverID: course.source.serverID, itemID: course.source.itemID,
+                                            position: course.position), using: openWindow)
+                }
+                Divider().frame(height: 32)
+                reviewAction
+                Divider().frame(height: 32)
+                action("今日学习", value: studyDuration(study.days[today]?.seconds ?? 0), icon: "calendar") {
+                    showStudy(.calendar)
+                }
+            }
+            .rexGlass()
+            .padding(.leading, inset)
+            .padding(.trailing, RexChrome.contentTrailing)
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                today = Calendar.current.startOfDay(for: .now)
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active { today = Calendar.current.startOfDay(for: .now) }
+            }
+            .sheet(isPresented: $reviewing) { DailyReview(study: study, today: today) }
+        }
+    }
+
+    private var reviewAction: some View {
+        let plan = model.study.reviewPlan(on: today)
+        let available = model.study.reviewError == nil && !plan.due.isEmpty
+        let status = plan.completed > 0 ? "已完成 \(plan.completed) 个词" : "查看生词本"
+        return action("每日复习", value: available ? "\(plan.due.count) 个词待复习" : status,
+                      icon: "rectangle.stack.fill", highlighted: available) {
+            if available { reviewing = true } else { showStudy(.words) }
+        }
+    }
+
+    private func action(_ title: String, value: String, icon: String, highlighted: Bool = false, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 19)).frame(width: 24)
+                    .foregroundStyle(highlighted ? Color.orange : Color.primary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.75))
+                    Text(value).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, minHeight: 70)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ClickablePlainButtonStyle())
+    }
+}
+
 /// 页面之间切换时保留各自的搜索条件、日期及本次窗口已获取的剧照。
 @MainActor @Observable
 final class StudyPageState {

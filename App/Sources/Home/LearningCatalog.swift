@@ -146,3 +146,24 @@ final class RecommendationStore {
         return LearningCatalog.allEntries.first { $0.id == id }
     }
 }
+
+/// 轮播从同一份推荐里选取；下方两行按资源库匹配结果互斥展示。
+struct HomeShelves {
+    let heroes: [CatalogEntry]
+    let library: [CatalogEntry]
+    let discover: [CatalogEntry]
+
+    init(refs: [String: TMDBRef], inLibrary: (TMDBRef) -> Bool) {
+        var seen = Set<TMDBRef>()
+        var available: [CatalogEntry] = []
+        var others: [CatalogEntry] = []
+        let entries = LearningCatalog.allEntries.filter { entry in
+            guard let ref = refs[entry.id], seen.insert(ref).inserted else { return false }
+            if inLibrary(ref) { available.append(entry) } else { others.append(entry) }
+            return true
+        }
+        heroes = Array((entries.filter(\.featured) + entries.filter { !$0.featured }).prefix(5))
+        library = available
+        discover = others
+    }
+}

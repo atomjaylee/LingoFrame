@@ -3,13 +3,13 @@ import MediaServerKit
 import SwiftUI
 import TMDBKit
 
-/// 首页：适合学英语的剧集和电影推荐，信息和高清海报、背景、片名 Logo 都来自 TMDB。
-/// 精选作品的高清剧照铺满整个窗口，第一屏底部显示片名 Logo、评分、简介和轮播圆点，
-/// 往下滚动时「继续学习」和按难度分组的海报行从剧照上滑过。
+/// 首页保留全窗剧照，先续播和学习，再浏览资源库已有的推荐和其他作品。
 struct HomeView: View {
     let openLibraryPage: () -> Void
     let windowHeight: Double
+    let showStudy: (StudySection) -> Void
 
+    @Environment(\.theme) private var theme
     @Environment(AppModel.self) private var model
     @Environment(\.contentLeadingInset) private var inset
     @Environment(\.colorScheme) private var colorScheme
@@ -24,50 +24,59 @@ struct HomeView: View {
 
     private var store: RecommendationStore { model.recommendations }
 
-    private var heroes: [(entry: CatalogEntry, title: TMDBTitle)] {
-        let entries = LearningCatalog.allEntries
-        return Array((entries.filter(\.featured) + entries.filter { !$0.featured })
-            .compactMap { e in store.titles[e.id].map { (e, $0) } }.prefix(20))
-    }
-
-    private var hero: (entry: CatalogEntry, title: TMDBTitle)? {
-        heroes.indices.contains(heroIndex) ? heroes[heroIndex] : heroes.first
-    }
-
     private func backdropURL(_ title: TMDBTitle?) -> URL? {
         model.tmdb?.imageURL(title?.highResolutionBackdropPath ?? title?.backdropPath, size: .original)
     }
 
-    private var nextBackdropURL: URL? {
-        guard heroes.count > 1 else { return nil }
-        return backdropURL(heroes[(heroIndex + 1) % heroes.count].title)
-    }
-
-    private func moveHero(by offset: Int) {
-        let count = heroes.count
+    private func moveHero(by offset: Int, count: Int) {
         guard count > 1 else { return }
         heroIndex = (heroIndex + offset + count) % count
     }
 
     var body: some View {
-        GeometryReader { geo in
+        let titles = store.titles
+        let shelves = HomeShelves(refs: titles.mapValues(\.ref)) { model.match($0) != nil }
+        let heroes = shelves.heroes.compactMap { titles[$0.id] }
+        let index = heroes.indices.contains(heroIndex) ? heroIndex : 0
+        let hero = heroes.isEmpty ? nil : heroes[index]
+        let nextBackdropURL = heroes.count > 1 ? backdropURL(heroes[(index + 1) % heroes.count]) : nil
+        return GeometryReader { geo in
             let scale = min(1, max(0.8, geo.size.width / 1440))
+            // 预留续播卡片和学习栏的高度，最小窗口下仍能看到两行。
+            let height = max(300, min(windowHeight * 0.56, windowHeight - 340))
             ZStack(alignment: .topLeading) {
                 if model.tmdb != nil {
-                    HeroBackdrop(url: backdropURL(hero?.title))
+                    HeroBackdrop(url: backdropURL(hero))
+                        .overlay {
+                            LinearGradient(stops: [.init(color: .clear, location: 0.23),
+                                                   .init(color: .black.opacity(0.42), location: 0.54),
+                                                   .init(color: Color(white: 0.045), location: 0.96)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                        .overlay {
+                            RadialGradient(colors: [.black.opacity(0.46), .clear],
+                                           center: UnitPoint(x: 0.31, y: 0.5), startRadius: 0, endRadius: 340)
+                        }
                         .overlay { Color.black.opacity(scrollDim * 0.78).allowsHitTesting(false) }
                 }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16 * scale) {
+                    VStack(alignment: .leading, spacing: theme.metrics.space(6)) {
                         if model.tmdb == nil {
-                            onboarding(height: max(geo.size.height * 0.7, 480))
+                            onboarding(height: 280)
+                        } else if let hero {
+                            heroSection(hero, heroes: heroes, index: index, height: height, scale: scale)
+                        } else if store.isLoading {
+                            ProgressView().frame(maxWidth: .infinity).frame(height: height)
                         } else {
-                            heroSection(height: max(windowHeight * 0.72, 440), scale: scale)
+                            Color.clear.frame(height: 32)
                         }
                         if !resume.isEmpty { continueRow(scale: scale) }
-                        ForEach(LearningCatalog.groups) { group in
-                            let items = group.entries.compactMap { e in store.titles[e.id].map { (e, $0) } }
-                            if !items.isEmpty { catalogRow(group, items: items) }
+                        HomeStudyStrip(showStudy: showStudy)
+                        if !shelves.library.isEmpty {
+                            catalogRow("资源库已有", entries: shelves.library)
+                        }
+                        if !shelves.discover.isEmpty {
+                            catalogRow("发现更多", entries: shelves.discover)
                         }
                     }
                     .padding(.bottom, 48)
@@ -82,13 +91,11 @@ struct HomeView: View {
                 }
             }
             .ignoresSafeArea()
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: hero?.title.ref)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: hero?.ref)
+            .onChange(of: heroes.count) { if !heroes.indices.contains(heroIndex) { heroIndex = 0 } }
         }
         // 剧照铺满整页时文字一律白色；还没有 TMDB 时跟随外观设置。
         .environment(\.colorScheme, model.tmdb == nil ? colorScheme : .dark)
-        .overlay {
-            if store.isLoading && store.titles.isEmpty { ProgressView().controlSize(.large) }
-        }
         .overlay(alignment: .bottom) {
             if let message = store.errorMessage { ErrorBanner(message: message) {} }
         }
@@ -104,94 +111,73 @@ struct HomeView: View {
 
     // MARK: 第一屏
 
-    private func heroSection(height: Double, scale: Double) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func heroSection(_ title: TMDBTitle, heroes: [TMDBTitle], index: Int, height: Double, scale: Double) -> some View {
+        HStack(alignment: .bottom, spacing: 24) {
+            heroPanel(title, scale: scale)
             Spacer(minLength: 0)
-            if let hero {
-                heroPanel(hero.title, scale: scale)
-                    .padding(.leading, inset)
-            }
-            carouselDots(scale: scale)
-                .frame(maxWidth: .infinity)
-                .padding(.leading, inset)
-                .padding(.trailing, RexChrome.contentTrailing * scale)
-                .padding(.top, 28 * scale)
-        }
-        .frame(height: height)
-        .background {
-            if let hero {
-                NavigationLink(value: detailRoute(hero.title.ref)) {
-                    Color.clear.contentShape(Rectangle())
-                }
-                .buttonStyle(ClickablePlainButtonStyle())
-                .accessibilityLabel("查看\(hero.title.title)海报详情")
-                .padding(.leading, inset)
-            }
-        }
-        .overlay {
             if heroes.count > 1 {
-                HStack {
-                    Button { moveHero(by: -1) } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .accessibilityLabel("上一张海报")
-                    .help("上一张")
-                    Spacer()
-                    Button { moveHero(by: 1) } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .accessibilityLabel("下一张海报")
-                    .help("下一张")
+                HStack(spacing: 10) {
+                    Button { moveHero(by: -1, count: heroes.count) } label: { Image(systemName: "chevron.left") }
+                        .accessibilityLabel("上一张海报").help("上一张")
+                    carouselDots(heroes, current: index, scale: scale)
+                    Button { moveHero(by: 1, count: heroes.count) } label: { Image(systemName: "chevron.right") }
+                        .accessibilityLabel("下一张海报").help("下一张")
                 }
                 .buttonStyle(RexBackButtonStyle())
-                .padding(.leading, inset)
-                .padding(.trailing, 18 * scale)
             }
+        }
+        .padding(.trailing, RexChrome.contentTrailing)
+        .frame(height: height, alignment: .bottom)
+        .background {
+            NavigationLink(value: detailRoute(title.ref)) {
+                Color.clear.contentShape(Rectangle())
+            }
+            .buttonStyle(ClickablePlainButtonStyle())
+            .accessibilityLabel("查看\(title.title)海报详情")
         }
         .contentShape(Rectangle())
         .onHover { heroHovered = $0 }
+        .padding(.leading, inset)
     }
 
     private func heroPanel(_ title: TMDBTitle, scale: Double) -> some View {
         NavigationLink(value: detailRoute(title.ref)) {
             VStack(alignment: .leading, spacing: 0) {
-                TitleLogo(title: title, tmdb: model.tmdb, height: 150 * scale, maxWidth: 260 * scale)
-                Text((Array(title.genres.prefix(2)) + [title.releaseDate ?? title.year.map(String.init)]
-                    .compactMap { $0 }).joined(separator: " · "))
-                    .font(.system(size: 14 * scale, weight: .semibold))
-                    .padding(.top, 12 * scale)
-                Text(title.overview ?? "")
-                    .font(.system(size: 14 * scale, weight: .medium))
-                    .lineSpacing(2 * scale)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.top, 6 * scale)
-                if let rating = title.voteAverage {
-                    HStack(spacing: 4 * scale) {
+                TitleLogo(title: title, tmdb: model.tmdb, height: 94 * scale, maxWidth: 280 * scale)
+                HStack(spacing: 8) {
+                    if let rating = title.voteAverage {
                         RatingBadge(.tmdb, text: "TMDB")
                         Text(String(format: "%.1f", rating))
-                            .font(.system(size: 12 * scale, weight: .semibold))
                     }
-                    .padding(.top, 6 * scale)
+                    if let year = title.year { Text(String(year)) }
+                    Text(title.genres.prefix(2).joined(separator: " · ")).lineLimit(1)
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.top, 12)
+                if let overview = title.overview {
+                    Text(overview)
+                        .font(.system(size: 14, weight: .medium))
+                        .lineSpacing(3).lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.top, 8)
                 }
             }
-            .frame(width: 300 * scale, alignment: .leading)
+            .frame(width: 460 * scale, alignment: .leading)
+            .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
             .foregroundStyle(.white)
         }
         .buttonStyle(ClickablePlainButtonStyle())
         .accessibilityLabel("查看\(title.title)详情")
     }
 
-    private func carouselDots(scale: Double) -> some View {
+    private func carouselDots(_ heroes: [TMDBTitle], current: Int, scale: Double) -> some View {
         HStack(spacing: 0) {
-            if heroes.count > 1 {
-                ForEach(heroes.indices, id: \.self) { index in
-                    CarouselPageButton(title: heroes[index].title.title, isCurrent: heroIndex == index,
-                                       isPaused: heroHovered || scrollDim > 0.5 || scenePhase != .active || reduceMotion, scale: scale,
-                                       select: { heroIndex = index }, advance: { moveHero(by: 1) })
-                        .id(heroes[index].title.ref)
-                }
+            ForEach(heroes.indices, id: \.self) { index in
+                CarouselPageButton(title: heroes[index].title, isCurrent: current == index,
+                                   isPaused: heroHovered || scrollDim > 0.5 || scenePhase != .active || reduceMotion, scale: scale,
+                                   select: { heroIndex = index }, advance: { moveHero(by: 1, count: heroes.count) })
+                    .id(heroes[index].ref)
             }
         }
         .frame(height: 24 * scale)
@@ -218,21 +204,16 @@ struct HomeView: View {
 
     // MARK: 行
 
-    private func rowTitle(_ title: String, subtitle: String? = nil) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title).font(.system(size: 20, weight: .bold))
-            if let subtitle { Text(subtitle).font(.system(size: 13, weight: .medium)).foregroundStyle(RexChrome.inkTertiary.color) }
-        }
-        .padding(.leading, inset)
+    private func rowTitle(_ title: String) -> some View {
+        Text(title).themedFont(.title2).accessibilityAddTraits(.isHeader)
+            .padding(.leading, inset)
     }
 
     private func continueRow(scale: Double) -> some View {
-        VStack(alignment: .leading, spacing: 10 * scale) {
-            Text("继续观看")
-                .font(.system(size: 15 * scale, weight: .semibold))
-                .padding(.leading, inset)
+        VStack(alignment: .leading, spacing: theme.metrics.space(2)) {
+            rowTitle("继续观看")
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 18 * scale) {
+                LazyHStack(alignment: .top, spacing: theme.metrics.space(4)) {
                     ForEach(resume.indices, id: \.self) { index in
                         let entry = resume[index]
                         HomeResumeCard(serverID: entry.serverID, item: entry.item, scale: scale)
@@ -240,7 +221,7 @@ struct HomeView: View {
                     }
                 }
                 .padding(.leading, inset)
-                .padding(.trailing, RexChrome.contentTrailing * scale)
+                .padding(.trailing, RexChrome.contentTrailing)
                 .padding(.vertical, 4 * scale)
             }
             .scrollIndicators(.never)
@@ -248,21 +229,21 @@ struct HomeView: View {
         }
     }
 
-    private func catalogRow(_ group: CatalogGroup, items: [(CatalogEntry, TMDBTitle)]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            rowTitle(group.title, subtitle: group.subtitle)
+    private func catalogRow(_ name: String, entries: [CatalogEntry]) -> some View {
+        let items = entries.compactMap { entry in store.titles[entry.id].map { (entry, $0) } }
+        return VStack(alignment: .leading, spacing: theme.metrics.space(2)) {
+            rowTitle(name)
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 16) {
+                LazyHStack(alignment: .top, spacing: theme.metrics.space(4)) {
                     ForEach(items, id: \.0.id) { entry, title in
                         NavigationLink(value: detailRoute(title.ref)) {
                             MediaCard(title: title.title,
-                                      subtitle: [title.year.map(String.init), model.match(title.ref) == nil ? nil : "资源库已有"]
-                                          .compactMap { $0 }.joined(separator: " · "),
+                                      subtitle: title.year.map(String.init),
                                       imageURL: model.tmdb?.imageURL(title.posterPath, size: .poster),
                                       badge: BadgeModel(entry.level, kind: .accent))
                         }
                         .buttonStyle(ClickablePlainButtonStyle())
-                        .frame(width: 150)
+                        .frame(width: theme.metrics.posterWidth)
                         .help(entry.reason)
                     }
                 }
@@ -385,6 +366,7 @@ private struct HomeResumeCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
+    @Environment(\.theme) private var theme
     private var play: PlayAction { PlayAction(openWindow: openWindow, model: model, serverID: serverID) }
 
     private var imageURL: URL? {
@@ -425,12 +407,12 @@ private struct HomeResumeCard: View {
                                     .padding(.bottom, 9 * scale)
                             }
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 12 * scale, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: theme.metrics.radiusMd, style: .continuous))
                     HStack(alignment: .firstTextBaseline, spacing: 6 * scale) {
-                        Text(item.cardTitle).font(.system(size: 15 * scale, weight: .semibold))
+                        Text(item.cardTitle).font(.system(size: 14, weight: .semibold))
                         if let episode {
-                            Text(episode).font(.system(size: 12 * scale, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.65))
+                            Text(episode).font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .lineLimit(1)
@@ -441,8 +423,8 @@ private struct HomeResumeCard: View {
             .buttonStyle(ClickablePlainButtonStyle())
             .accessibilityLabel("继续观看\(item.cardTitle)\(episode.map { "，\($0)" } ?? "")")
             HStack {
-                Text(playbackTime).font(.system(size: 12 * scale, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.6))
+                Text(playbackTime).font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Menu { playbackActions } label: {
                     Image(systemName: "ellipsis").font(.system(size: 13 * scale, weight: .semibold))
@@ -453,7 +435,7 @@ private struct HomeResumeCard: View {
                 .accessibilityLabel("\(item.cardTitle)播放选项")
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
         .contextMenu { playbackActions }
     }
 
@@ -486,7 +468,7 @@ struct TitleLogo: View {
 
 #Preview("首页 · 初始状态") {
     NavigationStack {
-        HomeView(openLibraryPage: {}, windowHeight: 760)
+        HomeView(openLibraryPage: {}, windowHeight: 760, showStudy: { _ in })
     }
     .appEnvironment(AppModel())
     .frame(width: 1200, height: 760)
