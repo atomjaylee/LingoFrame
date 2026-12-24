@@ -46,6 +46,11 @@ public final class StudyLibrary {
     }
 
     private let file: URL
+    // 复习记录独立保存，旧版学习文件不用迁移，也不会因答题被重写。
+    private var reviewFile: URL { file.appendingPathExtension("reviews") }
+    private var reviews: [String: ReviewRecord] = [:]
+    private var reviewReadFailed = false
+    public private(set) var reviewError: String?
     private var readFailed = false
     private var pendingSeconds = 0
     public private(set) var courses: [StudyCourse] = []
@@ -67,6 +72,14 @@ public final class StudyLibrary {
             words = saved.words
             sentences = saved.sentences
             days = saved.days
+            if FileManager.default.fileExists(atPath: reviewFile.path) {
+                do {
+                    reviews = try JSONDecoder().decode([String: ReviewRecord].self, from: Data(contentsOf: reviewFile))
+                } catch {
+                    reviewReadFailed = true
+                    reviewError = "复习进度读取失败，原文件已保留。生词本仍可使用。"
+                }
+            }
         } catch {
             readFailed = true
             errorMessage = "学习记录读取失败，已保留原文件。本次修改无法保存。"
@@ -175,6 +188,60 @@ public final class StudyLibrary {
             errorMessage = nil
         } catch {
             errorMessage = "学习记录保存失败，请检查磁盘空间和文件权限。"
+        }
+    }
+}
+
+public struct ReviewPlan: Sendable {
+    public let due: [StudyNote]
+    public let completed: Int
+    public var total: Int { due.count + completed }
+}
+
+private struct ReviewRecord: Codable {
+    let answered: Date
+    let next: Date
+    let interval: Int
+}
+
+extension StudyLibrary {
+    public func reviewPlan(on date: Date = .now) -> ReviewPlan {
+        guard !reviewReadFailed else { return ReviewPlan(due: [], completed: 0) }
+        let calendar = Calendar.current
+        guard let day = calendar.dateInterval(of: .day, for: date) else { return ReviewPlan(due: [], completed: 0) }
+        let completed = reviews.values.filter { $0.answered >= day.start && $0.answered < day.end }.count
+        let remaining = 15 - completed
+        guard remaining > 0 else { return ReviewPlan(due: [], completed: completed) }
+        let due = words.compactMap { note -> (StudyNote, Date)? in
+            guard !note.mastered else { return nil }
+            guard let record = reviews[note.id.uuidString] else { return (note, note.date) }
+            guard record.next < day.end, record.answered < day.start else { return nil }
+            return (note, record.next)
+        }.sorted { $0.1 < $1.1 }
+        return ReviewPlan(due: due.prefix(remaining).map(\.0), completed: completed)
+    }
+
+    /// 只允许回答仍在今日队列中的词。保存成功后再翻页，写入失败时可以重试。
+    @discardableResult
+    public func review(_ note: StudyNote, remembered: Bool, on date: Date = .now) -> Bool {
+        guard !readFailed, !reviewReadFailed, reviewPlan(on: date).due.contains(where: { $0.id == note.id }) else { return false }
+        let key = note.id.uuidString
+        let previous = reviews[key]?.interval ?? 0
+        let interval = remembered ? ([3, 7, 14, 30].first { $0 > previous } ?? 30) : 1
+        let calendar = Calendar.current
+        guard let next = calendar.date(byAdding: .day, value: interval, to: calendar.startOfDay(for: date)) else { return false }
+        var updated = reviews
+        updated[key] = ReviewRecord(answered: date, next: next, interval: interval)
+        do {
+            let data = try JSONEncoder().encode(updated)
+            try data.write(to: reviewFile, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: reviewFile.path)
+            reviews = updated
+            reviewError = nil
+            return true
+        } catch {
+            reviewError = "无法保存复习进度，请检查磁盘空间和文件权限后重试。"
+            return false
         }
     }
 }

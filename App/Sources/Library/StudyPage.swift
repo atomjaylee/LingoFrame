@@ -49,6 +49,9 @@ struct StudyPage: View {
     @Environment(\.openWindow) private var openWindow
     @State private var removed: [StudyNote] = []
     @State private var missingServer = false
+    @State private var reviewing = false
+    @State private var today = Calendar.current.startOfDay(for: .now)
+    @Environment(\.scenePhase) private var scenePhase
     @State private var speaker: AVSpeechSynthesizer?
 
     private var study: StudyLibrary { model.study }
@@ -100,6 +103,15 @@ struct StudyPage: View {
             guard page == .words else { return }
             let forms = await WordForms.identify(study.words, known: state.forms)
             if !Task.isCancelled { state.forms = forms }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            today = Calendar.current.startOfDay(for: .now)
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { today = Calendar.current.startOfDay(for: .now) }
+        }
+        .sheet(isPresented: $reviewing) {
+            DailyReview(study: study, today: today)
         }
         .onDisappear { speaker?.stopSpeaking(at: .immediate) }
         .onChange(of: page) { speaker?.stopSpeaking(at: .immediate) }
@@ -163,9 +175,10 @@ struct StudyPage: View {
         if let featured {
             cover(featured, large: true)
             HStack(spacing: 14) {
-                shortcut(.words, "\(study.words.filter { !$0.mastered }.count) 个待复习")
+                let plan = study.reviewPlan(on: today)
+                shortcut(.words, study.reviewError != nil ? "查看复习进度" : "今日 \(plan.due.count) 个待复习",
+                         review: study.reviewError == nil && !plan.due.isEmpty)
                 shortcut(.sentences, "\(study.sentences.count) 句收藏")
-                let today = Calendar.current.startOfDay(for: .now)
                 shortcut(.calendar, "今日 " + studyDuration(study.days[today]?.seconds ?? 0))
             }
             if study.courses.count > 1 {
@@ -175,19 +188,24 @@ struct StudyPage: View {
                 }
             }
         } else {
+            if !study.words.isEmpty { reviewBanner }
             hint("选择一部影片开始学习", "在详情页点击书本图标，或在播放时打开「字幕与学习」。")
         }
     }
 
-    private func shortcut(_ section: StudySection, _ detail: String) -> some View {
+    private func shortcut(_ section: StudySection, _ detail: String, review: Bool = false) -> some View {
         Button {
+            if review {
+                reviewing = true
+                return
+            }
             if section == .calendar { state.date = Calendar.current.startOfDay(for: .now) }
             show(section)
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: section.icon).font(.system(size: 20))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(section.rawValue).font(.headline)
+                    Text(review ? "每日复习" : section.rawValue).font(.headline)
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -227,6 +245,7 @@ struct StudyPage: View {
             }
         } else {
             if page == .words {
+                reviewBanner
                 HStack(spacing: 4) {
                     ForEach(StudyPageState.WordFilter.allCases, id: \.self) { option in
                         Button(option.rawValue) { state.filter = option }
@@ -290,6 +309,103 @@ struct StudyPage: View {
                      })
     }
 
+    private var reviewBanner: some View {
+        let plan = study.reviewPlan(on: today)
+        return HStack(spacing: 16) {
+            Image(systemName: "rectangle.stack.fill").font(.title2).foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("每日复习").font(.headline)
+                if let error = study.reviewError {
+                    Text(error).foregroundStyle(.secondary)
+                } else if plan.due.isEmpty {
+                    Text(plan.completed == 0 ? "今天没有到期的生词" : "今日已完成 \(plan.completed) 个词")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("今日待复习 \(plan.due.count) 个  ·  已完成 \(plan.completed) 个").foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if !plan.due.isEmpty {
+                Button(plan.completed > 0 ? "继续复习" : "开始复习") {
+                    speaker?.stopSpeaking(at: .immediate)
+                    reviewing = true
+                }.buttonStyle(RexPrimaryButtonStyle(height: 38))
+            }
+        }
+        .padding(18).rexGlass(cornerRadius: 16)
+    }
+}
+
+private struct DailyReview: View {
+    let study: StudyLibrary
+    let today: Date
+    @Environment(\.dismiss) private var dismiss
+    @State private var revealed: UUID?
+
+    var body: some View {
+        let plan = study.reviewPlan(on: today)
+        VStack(spacing: 18) {
+            HStack(spacing: 10) {
+                Text("每日复习").font(.title3.bold())
+                Text("\(plan.completed) / \(plan.total)").monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(RexIconButtonStyle(diameter: 30)).accessibilityLabel("关闭复习")
+                    .keyboardShortcut(.cancelAction)
+            }
+            ProgressView(value: Double(plan.completed), total: Double(max(plan.total, 1))).tint(.orange)
+            if let note = plan.due.first, let word = note.word {
+                let showing = revealed == note.id
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        let prompt = note.reviewPrompt
+                        if !showing {
+                            Text(prompt == nil ? "回想这个词的意思" : "原句中缺了哪个词？")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Text(showing ? note.cue.text : (prompt ?? word))
+                            .font(.system(size: 23, weight: .semibold)).lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if showing, let translation = note.translation {
+                            Text(translation).font(.system(size: 15)).foregroundStyle(.secondary)
+                        }
+                        Label(note.source.title + "  ·  " + TimeFormat.clock(note.cue.range.start.seconds),
+                              systemImage: "film").font(.subheadline).foregroundStyle(.secondary)
+                        if showing {
+                            Divider()
+                            Text(word).font(.title.bold()).foregroundStyle(.orange)
+                            DictionaryMeaning(word: word, sentence: note.cue.text)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: showing ? 0 : 226, alignment: .leading)
+                    .padding(.vertical, 8)
+                }
+                .id(note.id)
+                if let error = study.reviewError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                if showing {
+                    HStack(spacing: 16) {
+                        Button("忘了") { study.review(note, remembered: false) }
+                            .buttonStyle(RexChipStyle(isSelected: true, height: 42))
+                        Button("记得") { study.review(note, remembered: true) }
+                            .buttonStyle(RexPrimaryButtonStyle(height: 42))
+                    }
+                } else {
+                    Button("查看答案") { revealed = note.id }.buttonStyle(RexPrimaryButtonStyle(height: 42))
+                }
+            } else {
+                Spacer()
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 48)).foregroundStyle(.green)
+                Text("今日复习完成").font(.title2.bold())
+                Text("今天复习了 \(plan.completed) 个词").foregroundStyle(.secondary)
+                Spacer()
+                Button("完成") { dismiss() }.buttonStyle(RexPrimaryButtonStyle(height: 42))
+            }
+        }
+        .padding(26)
+        .frame(width: 520, height: 460)
+    }
 }
 
 private struct StudyCover: View {
