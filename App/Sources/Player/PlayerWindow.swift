@@ -217,6 +217,7 @@ private struct PlayerScreen: View {
     /// 鼠标在画面上 / 在控制面板上。控制条跟着鼠标出现和消失（像 Infuse 一样）。
     @State private var mouseInside = false
     @State private var overControls = false
+    @State private var overNextEpisode = false
     @State private var menuTracking = false
     @State private var showsEpisodes = false
 
@@ -393,6 +394,18 @@ private struct PlayerScreen: View {
                     .offset(y: controlsVisible ? 0 : 10)
             }
             .allowsHitTesting(controlsVisible)
+            if let next = session.nextItem, session.errorMessage == nil {
+                NextEpisodePrompt(session: session, next: next, isScrubbing: isScrubbing)
+                    .id(next.id)
+                    .onHover { inside in
+                        overNextEpisode = inside
+                        if inside { hideTask?.cancel() } else { scheduleHide(after: 0.7) }
+                    }
+                    .onDisappear { overNextEpisode = false }
+                    .padding(.trailing, 24)
+                    .padding(.bottom, controlsVisible ? 104 : 18)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            }
         }
         .foregroundStyle(.white)
         .animation(.easeOut(duration: 0.16), value: controlsVisible)
@@ -405,7 +418,7 @@ private struct PlayerScreen: View {
             switch phase {
             case .active:
                 mouseInside = true
-                poke()
+                if !overNextEpisode { poke() }
             case .ended:
                 // 鼠标移出画面：控制条淡出（正在拖进度条时保留）。
                 mouseInside = false
@@ -654,24 +667,12 @@ private struct StatusOverlay: View {
                 } catch { return }
             }
             .onDisappear { waitNotice = nil }
-        } else if state == .ended {
+        } else if state == .ended, session.nextItem == nil {
             card {
-                if let next = session.nextItem {
-                    Text("下一集").themedFont(.subhead).foregroundStyle(theme.colors.inkMuted.color)
-                    Text([next.episodeCode, next.name].compactMap { $0 }.joined(separator: "  ")).themedFont(.title2)
-                    Button { Task { await session.play(itemID: next.id, resume: false) } } label: {
-                        PrimaryButtonLabel("播放下一集")
-                    }
+                Text("播放完毕").themedFont(.title2)
+                Button { Task { await session.replay() } } label: { PrimaryButtonLabel("重新播放", systemImage: "arrow.counterclockwise") }
                     .buttonStyle(RexPrimaryButtonStyle())
                     .padding(.top, theme.metrics.space(2))
-                    AutoAdvanceCountdown { Task { await session.play(itemID: next.id, resume: false) } }
-                        .id(next.id)
-                } else {
-                    Text("播放完毕").themedFont(.title2)
-                    Button { Task { await session.replay() } } label: { PrimaryButtonLabel("重新播放", systemImage: "arrow.counterclockwise") }
-                        .buttonStyle(RexPrimaryButtonStyle())
-                        .padding(.top, theme.metrics.space(2))
-                }
             }
         }
     }
@@ -686,33 +687,88 @@ private struct StatusOverlay: View {
     }
 }
 
-/// 播完一集后倒数几秒自动播下一集，可以取消；下一集通常已在最后几分钟预加载好。
-private struct AutoAdvanceCountdown: View {
-    let advance: @MainActor () -> Void
-    @Environment(\.theme) private var theme
-    @State private var remaining = 10
+/// 最后十秒跟随播放进度。自动连播只由真正的播放结束触发，不截掉片尾。
+private struct NextEpisodePrompt: View {
+    let session: PlaybackSession
+    let next: EmbyItem
+    let isScrubbing: Bool
     @State private var cancelled = false
+    @State private var advancing = false
+    @State private var showedCountdown = false
+    @State private var fallbackSeconds = 10
 
     var body: some View {
-        HStack(spacing: theme.metrics.space(2)) {
-            if cancelled {
-                Text("已取消自动播放")
-            } else {
-                Text("\(remaining) 秒后自动播放").monospacedDigit()
-                Button("取消") { cancelled = true }
-                    .buttonStyle(RexTextButtonStyle())
+        let engine = session.engine
+        let ended = engine.state == .ended
+        let left = engine.duration - engine.currentTime
+        let inTail = engine.state.isActive && engine.duration > 0 && left >= 0 && left <= 10
+        let available = !isScrubbing && !engine.isSeeking && engine.isPlayingFeature
+        Group {
+            if available && !advancing && (ended || (inTail && !cancelled)) {
+                button(seconds: ended ? (showedCountdown ? 1 : fallbackSeconds) : max(1, Int(left.rounded(.up))))
+                    .onAppear { if !ended { showedCountdown = true } }
+                    .transition(.opacity)
             }
         }
-        .themedFont(.subhead)
-        .foregroundStyle(theme.colors.inkMuted.color)
-        .task {
-            while remaining > 0 {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, !cancelled else { return }
-                remaining -= 1
+        .task(id: ended && available && !cancelled) {
+            guard ended, available, !cancelled else { return }
+            // 片长未知或直到播完才查到下一集时，仍给用户十秒取消。
+            if !showedCountdown {
+                fallbackSeconds = 10
+                while fallbackSeconds > 0 {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    fallbackSeconds -= 1
+                }
             }
+            guard !Task.isCancelled, !cancelled, engine.state == .ended else { return }
             advance()
         }
+    }
+
+    private func advance() {
+        guard !advancing else { return }
+        advancing = true
+        let current = session.item?.id
+        Task {
+            guard session.item?.id == current, session.nextItem?.id == next.id else { return }
+            await session.play(itemID: next.id, resume: false)
+        }
+    }
+
+    private func button(seconds: Int) -> some View {
+        HStack(spacing: 0) {
+            Button(action: advance) {
+                HStack(spacing: 7) {
+                    Image(systemName: "play.fill").font(.system(size: 11))
+                    Text("下一集").font(.system(size: 14, weight: .semibold))
+                    if !cancelled {
+                        Text("\(seconds) 秒")
+                            .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 32, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .frame(height: 36)
+                .contentShape(Rectangle())
+            }
+            .help(["立即播放", next.episodeCode, next.name].compactMap { $0 }.joined(separator: " "))
+            if !cancelled {
+                Rectangle().fill(.white.opacity(0.24)).frame(width: 1, height: 14)
+                Button { cancelled = true } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        .frame(width: 34, height: 36).contentShape(Rectangle())
+                }
+                .accessibilityLabel("取消自动连播")
+                .help("取消自动连播")
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 10))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.16), lineWidth: 1))
+        .clickablePointer()
     }
 }
 
