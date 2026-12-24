@@ -49,7 +49,11 @@ public final class StudyLibrary {
     private var readFailed = false
     private var pendingSeconds = 0
     public private(set) var courses: [StudyCourse] = []
-    public private(set) var words: [StudyNote] = []
+    // 字幕中的每个词都要判断是否已收藏，只在生词本变化时更新索引。
+    private var savedWords = Set<String>()
+    public private(set) var words: [StudyNote] = [] {
+        didSet { savedWords = Set(words.compactMap { $0.word?.lowercased() }) }
+    }
     public private(set) var sentences: [StudyNote] = []
     public private(set) var days: [Date: StudyDay] = [:]
     public private(set) var errorMessage: String?
@@ -104,7 +108,7 @@ public final class StudyLibrary {
     }
 
     public func hasWord(_ word: String) -> Bool {
-        words.contains { $0.word?.lowercased() == word.lowercased() }
+        savedWords.contains(word.lowercased())
     }
 
     public func saveWord(_ word: String, source: StudySource, cue: SubtitleCue, translation: String?) {
