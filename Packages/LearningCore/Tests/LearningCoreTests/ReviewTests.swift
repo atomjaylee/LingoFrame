@@ -145,3 +145,41 @@ struct ReviewTests {
     #expect(DictionaryEntry(word: "run", text: "  ") == nil)
     #expect(DictionaryEntry(word: "test", text: "a short definition")?.summary == "a short definition")
 }
+
+@MainActor
+@Test func failedLibraryEditsRollBackAndCanBeRetried() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("study.json")
+    let study = StudyLibrary(file: file)
+    let source = StudySource(serverID: "S", itemID: "movie", title: "Movie")
+    let cue = SubtitleCue(range: TimeRange(startMs: 900, endMs: 1800), text: "We can go.")
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+    study.saveWord("can", source: source, cue: cue, translation: nil)
+    #expect(study.errorMessage != nil)
+    #expect(!study.hasWord("can"))
+    #expect(study.courses.isEmpty)
+    study.toggleSentence(source: source, cue: cue, translation: nil)
+    #expect(study.sentences.isEmpty)
+    try FileManager.default.removeItem(at: file)
+    study.saveWord("can", source: source, cue: cue, translation: nil)
+    let note = try #require(StudyLibrary(file: file).words.first)
+    #expect(study.errorMessage == nil)
+    try FileManager.default.moveItem(at: file, to: dir.appendingPathComponent("copy"))
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    study.toggleMastery(note)
+    #expect(study.words.first?.mastered == false)
+    study.remove(note)
+    #expect(study.hasWord("can"))
+}
+
+@MainActor
+@Test func reviewMasksWholeWordsButKeepsContractionsAndHyphenatedForms() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let study = StudyLibrary(file: dir.appendingPathComponent("study.json"))
+    let source = StudySource(serverID: "S", itemID: "movie", title: "Movie")
+    let cue = SubtitleCue(range: TimeRange(startMs: 1, endMs: 1000), text: "Can I? I can't, but ‘can’ is a can-do word.")
+    study.saveWord("can", source: source, cue: cue, translation: nil)
+    #expect(study.words.first?.reviewPrompt == "____ I? I can't, but ‘____’ is a can-do word.")
+}

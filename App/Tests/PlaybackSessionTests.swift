@@ -11,6 +11,7 @@ import Testing
 private final class TestServer: Sendable {
     let listener: NWListener
     let reports = Mutex<[String]>([])
+    let stoppedPosition = Mutex<Int64?>(nil)
     let offline = Mutex(false)
     let holdProgress = Mutex(false)
     let held = Mutex<[NWConnection]>([])
@@ -37,12 +38,29 @@ private final class TestServer: Sendable {
         listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in
             connection.start(queue: .global())
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
-                guard let self, let data else { connection.cancel(); return }
-                self.respond(connection, request: String(decoding: data, as: UTF8.self))
-            }
+            self?.receive(connection, buffer: Data())
         }
         listener.start(queue: .global())
+    }
+
+    /// 请求头与上报正文可能分两次到达，收齐后再检查停止位置。
+    private func receive(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self, let data else { connection.cancel(); return }
+            let bytes = buffer + data
+            if let split = bytes.range(of: Data("\r\n\r\n".utf8)) {
+                let header = String(decoding: bytes[..<split.lowerBound], as: UTF8.self)
+                let length = header.components(separatedBy: "\r\n")
+                    .first { $0.lowercased().hasPrefix("content-length:") }
+                    .flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+                if bytes.count - split.upperBound >= length {
+                    self.respond(connection, request: String(decoding: bytes, as: UTF8.self))
+                    return
+                }
+            }
+            guard !done, error == nil, bytes.count < 65536 else { connection.cancel(); return }
+            self.receive(connection, buffer: bytes)
+        }
     }
 
     private func respond(_ connection: NWConnection, request: String) {
@@ -64,6 +82,10 @@ private final class TestServer: Sendable {
             reply("200 OK", Data(#"{"Id":"slow","Type":"Movie","RunTimeTicks":60000000}"#.utf8))
         } else if path.contains("/Sessions/Playing") {
             let action = String(path.split(separator: "/").last ?? "")
+            if action == "Stopped", let body = request.components(separatedBy: "\r\n\r\n").last,
+               let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] {
+                stoppedPosition.withLock { $0 = fields["PositionTicks"] as? Int64 }
+            }
             let retry = reports.withLock { log in
                 defer { log.append(action) }
                 return action == "Progress" && !log.contains(action)
@@ -81,6 +103,8 @@ private final class TestServer: Sendable {
             reply("200 OK", Data("1\n00:00:00,000 --> 00:00:01,000\nRun.\n\n2\n00:00:01,000 --> 00:00:05,500\nKeep going.".utf8))
         } else if path.hasSuffix("/PlaybackInfo") {
             reply("200 OK", Data(#"{"PlaySessionId":"play","MediaSources":[{"Id":"source","Container":"mkv","SupportsDirectPlay":true}]}"#.utf8))
+        } else if path.hasSuffix("/Items/next") {
+            reply("200 OK", Data(#"{"Id":"next","Type":"Movie","RunTimeTicks":60000000}"#.utf8))
         } else if path.contains("/Items/") {
             clipRequests.withLock { $0 += 1 }
             reply("200 OK", Data(#"{"Id":"movie","Type":"Movie","RunTimeTicks":60000000,"MediaSources":[{"Id":"source","Container":"mkv","RunTimeTicks":60000000}]}"#.utf8))
@@ -262,6 +286,96 @@ struct PlaybackSessionTests {
             #expect(session.engine.state == .paused)
             #expect(server.reports.withLock { $0 } == reports)
         }
+    }
+
+    @Test func immediateCloseAfterSkipSavesRequestedPosition() async throws {
+        try await withMovie { session, server in
+            try await wait { session.engine.currentTime > 0.3 && session.engine.state == .playing }
+            session.seek(by: 2)
+            let expected = Ticks.from(seconds: session.engine.resumePosition)
+            session.close()
+            await PlaybackSession.pendingReport?.value
+            #expect(server.stoppedPosition.withLock { $0 } == expected)
+        }
+    }
+
+    @Test func learningFromCurrentMovieEndsWatchReportBeforeJump() async throws {
+        try await withMovie { session, server in
+            try await wait { session.engine.currentTime > 0.3 && server.reports.withLock { $0 == ["Playing"] } }
+            let before = Ticks.from(seconds: session.engine.resumePosition)
+            await session.start(.study(serverID: "test", itemID: "movie", position: 3))
+            await PlaybackSession.pendingReport?.value
+            #expect(server.stoppedPosition.withLock { $0 } == before)
+            #expect(server.reports.withLock { $0 } == ["Playing", "Stopped"])
+            try await wait { session.engine.currentTime >= 3.25 && session.engine.state == .playing && !session.engine.isWaitingForMedia }
+            session.togglePlay()
+            try await wait { session.engine.state == .paused }
+            session.close()
+            await PlaybackSession.pendingReport?.value
+            #expect(server.reports.withLock { $0 } == ["Playing", "Stopped"])
+        }
+    }
+
+    @Test func learningAndSwitchingEpisodesDoNotReportUntilWatchingAgain() async throws {
+        try await withMovie { session, server in
+            session.close()
+            await PlaybackSession.pendingReport?.value
+            server.reports.withLock { $0.removeAll() }
+            await session.start(.study(serverID: "test", itemID: "movie", position: 1.5))
+            try await wait { session.engine.state == .playing && session.engine.absoluteTime > 1.7 }
+            await session.play(itemID: "next", resume: false)
+            #expect(session.item?.id == "next")
+            try await wait { session.engine.state == .playing && session.engine.absoluteTime > 0.3 }
+            await PlaybackSession.pendingReport?.value
+            #expect(server.reports.withLock { $0.isEmpty })
+            await session.start(.emby(serverID: "test", itemID: "movie", resume: true))
+            try await wait { session.engine.state == .playing && session.engine.absoluteTime > 0.3 }
+            session.close()
+            await PlaybackSession.pendingReport?.value
+            #expect(server.reports.withLock { $0 } == ["Playing", "Stopped"])
+        }
+    }
+
+    @Test func switchingSubtitleClearsStaleLineBeforeKeyboardNavigation() async throws {
+        try await withMovie { session, server in
+            server.subtitles.withLock { $0 = true }
+            session.setLearningPanelVisible(true)
+            await session.play(itemID: "movie", resume: false)
+            try await wait { session.currentLine == 1 }
+            session.selectPrimarySubtitle(session.subtitleOptions[1])
+            #expect(session.primaryCues.isEmpty)
+            try #require(session.currentLine == nil)
+            #expect(session.activeLine == nil)
+            session.previousSentence()
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func manualScrubOverridesLoopAndPause(loop: Bool) async throws {
+        try await withMovie { session, server in
+            server.subtitles.withLock { $0 = true }
+            session.setLearningPanelVisible(true)
+            await session.play(itemID: "movie", resume: false)
+            try await wait { session.currentLine == 0 && session.engine.currentTime > 0.2 }
+            session.loopMode = loop ? .three : .off
+            session.pauseAfterSentence = !loop
+            await session.scrub(to: 3, dragged: true)
+            try await Task.sleep(for: .milliseconds(540))
+            #expect(session.engine.absoluteTime >= 3)
+            #expect(session.engine.state == .playing)
+            #expect(session.currentLine == 1)
+            #expect(session.loopPass == 1)
+        }
+    }
+
+    @Test func openEndedBitmapCuesUseNextLineOrBoundedFallback() {
+        let start = MediaTime(ms: 641_641)
+        let unknown = TimeRange(start: start, end: MediaTime(ms: 4_295_608_936))
+        #expect(unknown.learningRange().end.ms == 645_641)
+        #expect(unknown.learningRange(next: MediaTime(ms: 642_921)).end.ms == 642_921)
+        #expect(unknown.learningRange(next: start).end.ms == 645_641)
+        let valid = TimeRange(start: start, end: MediaTime(ms: 649_000))
+        #expect(valid.learningRange() == valid)
     }
 
     @Test func learningKeysStayInPanelAndHiddenModeSurvivesReload() async throws {
