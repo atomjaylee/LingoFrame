@@ -242,7 +242,12 @@ final class AppModel {
             await PlaybackSession.prefetchSubtitles(client: client, itemID: itemID, source: entry.stream.mediaSource)
         }
         preparedPlayback?.openingTask = Task.detached(priority: .userInitiated) {
-            await NativePlayerEngine.prewarmOpening(url: entry.stream.url, httpHeaders: client.playbackHTTPHeaders)
+            // 续播用不到大段片头，只取索引和开头。
+            if (entry.startAt ?? 0) > 0, !entry.stream.isDisc {
+                await NativePlayerEngine.prewarmResume(url: entry.stream.url, httpHeaders: client.playbackHTTPHeaders)
+            } else {
+                await NativePlayerEngine.prewarmOpening(url: entry.stream.url, httpHeaders: client.playbackHTTPHeaders)
+            }
         }
     }
 

@@ -413,7 +413,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         return min(max(bytes, minimum), maximumPrewarmBytes)
     }
 
-    /// 首页续播只读一小段片头，原盘留到点击后再扫描。
+    /// 续播只读一小段片头，原盘留到点击后再扫描。
     public nonisolated static func prewarmResume(url: URL, httpHeaders: [String: String]) async {
         guard !url.isFileURL, !DiscRangeReader.handles(url) else { return }
         _ = await AetherEngine.prewarm(url: url, httpHeaders: httpHeaders, byteBudget: 1024 * 1024)
