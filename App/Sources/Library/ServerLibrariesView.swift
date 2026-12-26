@@ -86,13 +86,18 @@ struct ServerLibrariesView: View {
     }
 
     private func offline(_ server: ServerConnection) -> some View {
-        VStack(spacing: 18) {
+        let other = model.servers.first { $0.id != serverID && $0.state == .online }
+        return VStack(spacing: 18) {
             HStack { ServerIcon(server: server, size: 54); Image(systemName: "wifi.slash").font(.title) }
-            Text(server.name + " 暂时离线").font(.system(size: 26, weight: .bold))
-            Text("已保留观看记录。可以重试，或切换到仍在线的服务器。").foregroundStyle(Pixon.muted)
+            Text(server.name + (server.loginExpired ? " 登录已过期" : " 暂时离线")).font(.system(size: 26, weight: .bold))
+            Text(server.loginExpired ? "请用原服务器地址和账号重新登录，观看记录已保留。" :
+                 other == nil ? "已保留观看记录。请检查网络或在管理服务器中核对连接。" : "已保留观看记录。可以重试，或切换到在线的服务器。")
+                .foregroundStyle(Pixon.muted)
             HStack(spacing: 12) {
-                Button("重新连接") { refresh(server) }.buttonStyle(PixonButton(.selected, height: 40, radius: 20))
-                if let other = model.servers.first(where: { $0.id != serverID && $0.state == .online }) {
+                Button(server.loginExpired ? "重新添加" : "重新连接") {
+                    if server.loginExpired { browse.showAdd = true } else { refresh(server) }
+                }.buttonStyle(PixonButton(.selected, height: 40, radius: 20))
+                if let other {
                     Button("切到 \(other.name)") { browse.select(.server(other.id)) }.buttonStyle(PixonButton(height: 40, radius: 20))
                 } else {
                     Button("管理服务器") { browse.select(.servers) }.buttonStyle(PixonButton(height: 40, radius: 20))
@@ -153,8 +158,8 @@ struct ServerLibrariesView: View {
                     Button(expanded ? "收起" : "全部 \(libraries.count) 个库") { expanded.toggle(); firstLibrary = nil }
                         .buttonStyle(PixonButton(.quiet, height: 28, padding: 4, size: 13))
                     if !expanded {
-                        IconAction("chevron.left", "上一组媒体库", diameter: 27, size: 13) { shiftRooms(-count, libraries) }
-                        IconAction("chevron.right", "下一组媒体库", diameter: 27, size: 13) { shiftRooms(count, libraries) }
+                        IconAction("chevron.left", "上一组媒体库", diameter: 32, size: 13) { shiftRooms(-count, libraries) }
+                        IconAction("chevron.right", "下一组媒体库", diameter: 32, size: 13) { shiftRooms(count, libraries) }
                     }
                 }
             }.frame(height: 30)
@@ -355,6 +360,13 @@ private struct ServerTimeline: View {
     @Environment(\.libraryLayout) private var layout
     @Environment(LibraryBrowser.self) private var browse
 
+    private var incomplete: Bool {
+        server.libraries.contains {
+            server.lane(for: $0.id) == lane && (selectedLibrary == nil || selectedLibrary == $0.id)
+                && server.inventory.unavailable.contains($0.id)
+        }
+    }
+
     var body: some View {
         let libraries = server.libraries.filter { server.lane(for: $0.id) == lane }
         ScrollView {
@@ -373,6 +385,13 @@ private struct ServerTimeline: View {
                         }
                     }.scrollIndicators(.never).padding(.bottom, 20)
                 }
+                if incomplete {
+                    HStack(spacing: 10) {
+                        Text("部分媒体库未能刷新，以下更新可能不完整。").foregroundStyle(Pixon.muted)
+                        if server.isRefreshing { ProgressView().controlSize(.small) }
+                        else { Button("重试") { Task { await server.refresh() } }.buttonStyle(PixonButton(height: 32)) }
+                    }.padding(.bottom, 14)
+                }
                 if lane == .movies { movieList } else { episodeList }
             }.padding(.horizontal, layout.pad).padding(.top, 27).padding(.bottom, 52)
         }.scrollIndicators(.never)
@@ -380,6 +399,7 @@ private struct ServerTimeline: View {
 
     private func filter(_ title: String, id: String?) -> some View {
         Button(title) { selectedLibrary = id }.buttonStyle(PixonButton(selectedLibrary == id ? .selected : .filled, height: 31, radius: 16))
+            .accessibilityAddTraits(selectedLibrary == id ? .isSelected : [])
     }
 
     @ViewBuilder private var movieList: some View {
@@ -414,8 +434,10 @@ private struct ServerTimeline: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if server.isRefreshing { ProgressView().frame(maxWidth: .infinity).padding(56) }
-        else { ContentUnavailableView("暂无更新", systemImage: "clock").frame(minHeight: 290) }
+        if !incomplete {
+            if server.isRefreshing { ProgressView().frame(maxWidth: .infinity).padding(56) }
+            else { ContentUnavailableView("暂无更新", systemImage: "clock").frame(minHeight: 290) }
+        }
     }
 
     private func dayLabel(_ day: Date) -> String {
@@ -456,9 +478,12 @@ private struct EpisodeUpdateRow: View {
             Spacer(minLength: 3)
             if let resume {
                 Button { resume.play(in: model, openWindow: openWindow) } label: {
-                    let number = resume.item.indexNumber.map { "第 \($0) 集" } ?? ""
-                    Label((resume.item.watchPosition == nil ? "接着看" : "续播") + number + (resume.item.watchPosition.map { " · " + $0 } ?? ""), systemImage: "play")
-                }.foregroundStyle(Pixon.accent).fixedSize()
+                    let number = resume.item.episodeCode ?? resume.item.indexNumber.map { "第 \($0) 集" }
+                    Text(["续播", number, resume.item.watchPosition].compactMap { $0 }.joined(separator: "  "))
+                        .monospacedDigit()
+                }
+                .buttonStyle(PixonButton(.selected, height: 35, padding: layout.compact ? 11 : 15, size: 13, radius: 18))
+                .fixedSize().help("从上次观看的位置继续")
             } else { Text(item.isPlayed ? "已看完" : "尚未观看").foregroundStyle(Pixon.muted) }
             if resume?.id == source.id {
                 Button("查看全部剧集") { browse.detail(source) }.buttonStyle(PixonButton(height: 35, radius: 18))

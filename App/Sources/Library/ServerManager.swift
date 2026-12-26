@@ -1,6 +1,17 @@
 import DesignSystem
 import SwiftUI
 
+extension ServerConnection {
+    var statusLabel: String {
+        if loginExpired { return "登录已过期" }
+        switch state {
+        case .online: return "在线"
+        case .offline: return "离线"
+        case .idle: return "连接中"
+        }
+    }
+}
+
 struct ServerManager: View {
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
@@ -38,7 +49,16 @@ struct ServerManager: View {
                             presenting: pendingRemoval) { server in
             Button("删除服务器", role: .destructive) { model.removeServer(server.id) }
             Button("取消", role: .cancel) {}
-        } message: { _ in Text("只从 Pixon 移除这台服务器，不会删除服务器上的影片。") }
+        } message: { server in
+            Text((identity(server).map { $0 + "\n" } ?? "") + "只从 Pixon 移除这台服务器，不会删除服务器上的影片。")
+        }
+    }
+
+    private func identity(_ server: ServerConnection) -> String? {
+        guard model.servers.contains(where: { $0.id != server.id && $0.name == server.name }) else { return nil }
+        let account = server.account
+        let host = (account.serverURL.host() ?? "") + (account.serverURL.port.map { ":\($0)" } ?? "")
+        return [account.userName, host].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func serverRow(_ server: ServerConnection, first: Bool, last: Bool) -> some View {
@@ -47,18 +67,26 @@ struct ServerManager: View {
             Button { browse.select(.server(server.id)) } label: {
                 HStack(spacing: 12) {
                     ServerIcon(server: server, size: 34)
-                    Text(server.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(server.name).font(.system(size: 16, weight: .semibold))
+                        if let identity = identity(server) {
+                            Text(identity).font(.caption).foregroundStyle(Pixon.muted).truncationMode(.middle).help(identity)
+                        }
+                    }.lineLimit(1)
                 }
             }.buttonStyle(ClickablePlainButtonStyle()).help("进入 \(server.name)")
                 .frame(minWidth: 125, maxWidth: 190, alignment: .leading)
             HStack(spacing: 7) {
                 Circle().fill(server.state == .online ? Pixon.online : Pixon.muted).frame(width: 7, height: 7)
-                Text(server.state == .offline ? "离线" : server.state == .online ? "在线" : "连接中")
-            }.frame(width: 67, alignment: .leading)
+                Text(server.statusLabel).lineLimit(1)
+            }.frame(width: 88, alignment: .leading)
             Text("\(server.libraries.count) 个媒体库").foregroundStyle(Pixon.muted)
             Spacer(minLength: 2)
             if server.isRefreshing { ProgressView().controlSize(.small) }
-            else if server.state == .offline {
+            else if server.loginExpired {
+                Button("重新添加") { browse.showAdd = true }
+                    .buttonStyle(PixonButton(height: 32, padding: 10, size: 13)).help("用原来的服务器地址和账号重新登录")
+            } else if server.state == .offline {
                 Button("重新连接") { Task { await server.refresh() } }
                     .buttonStyle(PixonButton(height: 32, padding: 10, size: 13)).help(server.errorMessage ?? "重试")
             }
@@ -79,7 +107,7 @@ struct ServerManager: View {
                 }
                 Divider()
                 Button("删除服务器", role: .destructive) { pendingRemoval = server }
-            } label: { Image(systemName: "ellipsis") }
+            } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32).contentShape(Rectangle()) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(server.name + "管理选项")
         }.font(.system(size: 13)).padding(.horizontal, 20).frame(height: layout.width < 1200 ? 80 : 96)
     }

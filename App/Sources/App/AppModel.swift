@@ -21,6 +21,7 @@ final class ServerConnection: Identifiable {
     var catalog: [EmbyItem] { inventory.catalog }
     private(set) var isRefreshing = false
     private(set) var errorMessage: String?
+    private(set) var loginExpired = false
     private(set) var lastRefreshed: Date?
 
     nonisolated var id: String { Self.id(for: account) }
@@ -43,6 +44,7 @@ final class ServerConnection: Identifiable {
     func refresh() async -> Bool {
         guard !isRefreshing else { return true }
         isRefreshing = true
+        loginExpired = false
         defer { isRefreshing = false }
         if state != .online { state = .idle }
         do {
@@ -63,7 +65,8 @@ final class ServerConnection: Identifiable {
             return true
         } catch EmbyError.unauthorized {
             state = .offline
-            errorMessage = "登录已过期，请删除后重新添加"
+            loginExpired = true
+            errorMessage = "登录已过期，请重新添加此账号"
             return false
         } catch {
             state = .offline
