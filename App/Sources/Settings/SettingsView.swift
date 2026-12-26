@@ -54,6 +54,7 @@ struct SettingsView: View {
                         else if tab == "字幕与学习" { learning }
                         else { appearance }
                     }
+                    .id(tab)
                     .padding(.horizontal, 22)
                     .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Pixon.line))
@@ -66,7 +67,7 @@ struct SettingsView: View {
                     }.font(.system(size: 12)).foregroundStyle(Pixon.muted)
                 }
                 .frame(maxWidth: 870).padding(.horizontal, 30).frame(maxWidth: .infinity).padding(.top, embedded ? 10 : 22).padding(.bottom, 44)
-            }.scrollIndicators(.never).id(tab)
+            }.scrollIndicators(.never)
         }
         .font(.system(size: 13))
         .frame(width: embedded ? nil : 760, height: embedded ? nil : 525)
@@ -89,14 +90,17 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var playback: some View {
-        row("info.circle", "视频信息", "控制栏出现时，在右上角显示视频类型和画质。") {
+        let description = switch videoInfo {
+        case .hidden: "只保留片名，隐藏右上角的视频信息。"
+        case .text: "在右上角用文字显示类型、画质和编码。"
+        case .logo: "右上角显示类型和画质。杜比视界和 HDR10+ 使用小 Logo。"
+        }
+        row("info.circle", "视频信息", description) {
             PixonSegments(values: PlayerVideoInfo.Display.allCases, selection: $videoInfo) { $0.title }
                 .accessibilityLabel("播放窗口视频信息")
         }
         Divider()
-        row("play.rectangle.on.rectangle", "自动播放下一集", "片尾倒计时期间可取消本次接播。") {
-            Label("已开启", systemImage: "checkmark.circle").foregroundStyle(Pixon.accent)
-        }
+        row("play.rectangle.on.rectangle", "片尾接播", "有下一集时会自动播放，可在片尾倒计时内取消本次接播。") { EmptyView() }
         Divider()
         row("opticaldisc", "蓝光原盘", "没有可用的蓝光菜单时，直接播放正片。") {
             PixonSegments(values: [BluRayStart.feature, .menu], selection: $bluRayStart) { $0 == .feature ? "正片" : "蓝光菜单" }
@@ -120,7 +124,14 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var learning: some View {
-        row("captions.bubble", "主副字幕", "按片源选择字幕轨道，普通播放保留原有字幕偏好。") {
+        row("character.book.closed", "学习字幕", "保存为逐句学习的默认显示方式。") {
+            PixonSegments(values: SubtitleMode.allCases, selection: $subtitleMode) { $0.short }
+                .onChange(of: subtitleMode) { _, mode in model.activeSession?.subtitleMode = mode }
+        }
+        Divider()
+        Text("当前影片").font(.system(size: 13, weight: .semibold)).foregroundStyle(Pixon.muted)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 18).accessibilityAddTraits(.isHeader)
+        row("captions.bubble", "主副字幕", "在播放时选择当前片源的字幕轨道。") {
             if let session = model.activeSession {
                 Menu("选择字幕") { SubtitleTrackMenus(session: session) }.frame(width: 140)
             } else {
@@ -128,12 +139,7 @@ struct SettingsView: View {
             }
         }
         Divider()
-        row("character.book.closed", "学习字幕", "仅在逐句学习时使用。") {
-            PixonSegments(values: SubtitleMode.allCases, selection: $subtitleMode) { $0.short }
-                .onChange(of: subtitleMode) { _, mode in model.activeSession?.subtitleMode = mode }
-        }
-        Divider()
-        row("timer", "句末暂停", "暂停后可跟读或回想，当前影片中生效。") {
+        row("timer", "句末暂停", "每句结束后暂停，方便跟读。单句循环时不可调。") {
             if let session = model.activeSession {
                 Toggle("句末暂停", isOn: Binding(get: { session.pauseAfterSentence },
                                                set: { session.pauseAfterSentence = $0 }))

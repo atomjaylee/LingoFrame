@@ -208,6 +208,7 @@ struct PlayerWindow: View {
 /// 播放窗口只承载视频；字幕与学习内容在独立窗口中显示，不改变主窗口尺寸。
 private struct PlayerScreen: View {
     let session: PlaybackSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
     @State private var window: NSWindow?
     @State private var keyMonitor = KeyMonitor()
@@ -286,6 +287,9 @@ private struct PlayerScreen: View {
             if !active { poke() }
         }
         .onChange(of: showsEpisodes) { _, _ in poke() }
+        .onChange(of: isScrubbing) { _, dragging in
+            if !dragging && !mouseInside { scheduleHide(after: 0.12) }
+        }
         .onChange(of: session.item?.kind == .episode) { _, isEpisode in
             if !isEpisode { showsEpisodes = false }
         }
@@ -372,7 +376,7 @@ private struct PlayerScreen: View {
                         .onHover { overControls = $0 }
                     Spacer()
                 }
-                .overlay { PlayerTitle(session: session).allowsHitTesting(false) }
+                .overlay { PlayerTitle(session: session) }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .opacity(controlsVisible ? 1 : 0)
@@ -433,13 +437,13 @@ private struct PlayerScreen: View {
                         .background(.ultraThinMaterial)
                         .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(0.12)).frame(width: 1) }
                         .shadow(color: .black.opacity(0.3), radius: 20, x: -8)
-                        .transition(.move(edge: .trailing))
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .trailing)
             .clipped()
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.92), value: showsEpisodes)
+        .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.34, dampingFraction: 0.92), value: showsEpisodes)
         .allowsHitTesting(showsEpisodes && session.item?.kind == .episode)
     }
 
@@ -488,11 +492,12 @@ private struct PlayerTitle: View {
                     }
                 }
                 .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                .accessibilityLabel(session.windowTitle)
+                .help(session.windowTitle)
                 .padding(.horizontal, inset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityLabel(session.windowTitle)
                 if display != .hidden {
-                    videoInfo.frame(width: width, alignment: .trailing)
+                    videoInfo.frame(width: width, alignment: .trailing).allowsHitTesting(false)
                 }
             }
             .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
@@ -812,7 +817,8 @@ private struct NextEpisodePrompt: View {
             Button(action: advance) {
                 HStack(spacing: 7) {
                     Image(systemName: "play.fill").font(.system(size: 11))
-                    Text("下一集").font(.system(size: 14, weight: .semibold))
+                    Text(["下一集", next.episodeCode].compactMap { $0 }.joined(separator: " "))
+                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if !cancelled {
                         Text("\(seconds) 秒")
                             .font(.system(size: 12, weight: .medium)).monospacedDigit()
@@ -827,9 +833,12 @@ private struct NextEpisodePrompt: View {
             .help(["立即播放", next.episodeCode, next.name].compactMap { $0 }.joined(separator: " "))
             if !cancelled {
                 Rectangle().fill(.white.opacity(0.24)).frame(width: 1, height: 14)
-                Button { cancelled = true } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                        .frame(width: 34, height: 36).contentShape(Rectangle())
+                Button {
+                    cancelled = true
+                    session.flash("已取消本次连播")
+                } label: {
+                    Text("取消").font(.system(size: 12, weight: .medium))
+                        .frame(width: 48, height: 36).contentShape(Rectangle())
                 }
                 .accessibilityLabel("取消自动连播")
                 .help("取消自动连播")
@@ -944,16 +953,28 @@ private struct ControlBar: View {
             }
             GeometryReader { geometry in
                 let compact = geometry.size.width < (isEpisode && session.hasDiscMenu ? 1010 : 860)
+                let leadingDiscControls = isEpisode && session.hasDiscMenu && geometry.size.width < 810
                 ZStack {
                     HStack(spacing: 6) {
-                        PlayerControlButton(image: Image(systemName: engine.isMuted || engine.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill"),
+                        PlayerControlButton(image: Image(systemName: engine.isMuted ? "speaker.slash.fill" : engine.volume == 0 ? "speaker.fill" : "speaker.wave.2.fill"),
                                             size: 16, label: engine.isMuted ? "取消静音" : "静音") {
                             session.toggleMute()
                         }
                         ThinSlider(value: Binding(get: { engine.isMuted ? 0 : Double(engine.volume) },
                                                   set: { session.setVolume(Float($0)) }))
                             .frame(width: compact ? 70 : 120)
+                            .accessibilityElement()
                             .accessibilityLabel("音量")
+                            .accessibilityValue(engine.isMuted ? "已静音" : "\(Int((engine.volume * 100).rounded()))%")
+                            .accessibilityAdjustableAction { direction in
+                                let volume = engine.isMuted ? 0 : engine.volume
+                                switch direction {
+                                case .increment: session.setVolume(volume + 0.05)
+                                case .decrement: session.setVolume(volume - 0.05)
+                                @unknown default: break
+                                }
+                            }
+                        if leadingDiscControls { discControls }
                         Spacer()
                     }
                     HStack(spacing: compact ? 4 : 14) {
@@ -979,20 +1000,15 @@ private struct ControlBar: View {
                     }
                     HStack(spacing: compact ? 2 : 8) {
                         Spacer()
-                        if session.hasDiscMenu, engine.discTitles.count > 1 || engine.discChapters.count > 1 {
-                            discTitleMenu
-                        }
-                        if session.hasDiscMenu {
-                            icon("opticaldisc", size: 18, label: "原盘菜单") { session.openDiscMenu() }
-                                .disabled(!engine.state.isActive)
-                        }
+                        if !leadingDiscControls { discControls }
                         speedMenu(compact: compact)
                         if !compact { separator }
                         if !engine.audioOptions.isEmpty { audioTrackMenu }
                         if !engine.subtitleOptions.isEmpty { subtitleTrackMenu }
                         if !compact { separator }
-                        icon("viewfinder", size: 17,
-                             label: window?.styleMask.contains(.fullScreen) == true ? "退出全屏（回车）" : "全屏（回车）") {
+                        let fullScreen = window?.styleMask.contains(.fullScreen) == true
+                        icon(fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", size: 16,
+                             label: fullScreen ? "退出全屏（回车）" : "全屏（回车）") {
                             window?.toggleFullScreen(nil)
                         }
                         if session.hasEnglishSubtitle {
@@ -1051,6 +1067,14 @@ private struct ControlBar: View {
                 if abs(rate - engine.rate) < 0.001 { Label(String(format: "%g×", rate), systemImage: "checkmark") }
                 else { Text(String(format: "%g×", rate)) }
             }
+        }
+    }
+
+    @ViewBuilder private var discControls: some View {
+        if session.hasDiscMenu {
+            if engine.discTitles.count > 1 || engine.discChapters.count > 1 { discTitleMenu }
+            icon("opticaldisc", size: 18, label: "原盘菜单") { session.openDiscMenu() }
+                .disabled(!engine.state.isActive)
         }
     }
 
@@ -1326,6 +1350,13 @@ private struct Scrubber: View {
         .disabled(engine.duration <= 0)
         .accessibilityElement()
         .accessibilityLabel("播放进度")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: session.seek(by: 10)
+            case .decrement: session.seek(by: -10)
+            @unknown default: break
+            }
+        }
         .accessibilityValue("\(TimeFormat.clock(engine.currentTime)) / \(TimeFormat.clock(engine.duration))，\(cachedRangeDescription)")
     }
 

@@ -136,7 +136,8 @@ struct EpisodesPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("选集").font(.system(size: 16, weight: .semibold))
+                Text(session?.item?.parentIndexNumber.map { "选集 · 第 \($0) 季" } ?? "选集")
+                    .font(.system(size: 16, weight: .semibold))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 Button {
