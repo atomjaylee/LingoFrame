@@ -203,7 +203,7 @@ private struct EditionDetail: View {
                 if let item = preheatItem {
                     resourceRow(item, on: match.serverID)
                     if showSources, let sources = sourceInfo?.mediaSources, !sources.isEmpty {
-                        sourcesSection(sources)
+                        MediaVersionInfo(sources: sources, serverName: server?.name ?? "Emby", sourceID: $sourceID)
                     }
                 }
                 related(match)
@@ -231,7 +231,7 @@ private struct EditionDetail: View {
             }
             Spacer()
             if firstSource != nil {
-                Button { showSources.toggle() } label: { Label("媒体信息", systemImage: "info.circle") }
+                Button { showSources.toggle() } label: { Label(showSources ? "收起信息" : "媒体信息", systemImage: "info.circle") }
                     .buttonStyle(PixonButton(.quiet, padding: 7, size: 13))
             }
             if item.resumePositionSeconds != nil || item.isPlayed {
@@ -248,24 +248,6 @@ private struct EditionDetail: View {
         }
         .padding(.vertical, 15)
         .overlay(alignment: .bottom) { Rectangle().fill(Pixon.line).frame(height: 1) }
-    }
-
-    private func sourcesSection(_ sources: [MediaSourceInfo]) -> some View {
-        let selected = sources.first { $0.id == sourceID } ?? sources.first
-        return VStack(alignment: .leading, spacing: 16) {
-            if sources.count > 1 {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 14) {
-                        ForEach(sources) { source in
-                            Button { sourceID = source.id } label: {
-                                SourceCard(source: source, serverName: server?.name ?? "Emby", isSelected: source.id == selected?.id)
-                            }.buttonStyle(ClickablePlainButtonStyle())
-                        }
-                    }
-                }
-            }
-            if let selected { StreamCards(source: selected) }
-        }
     }
 
     @ViewBuilder private func related(_ chosen: LibraryMatch) -> some View {
@@ -585,79 +567,133 @@ struct EpisodeTile: View {
     }
 }
 
-/// 一个播放版本：动态范围、体积、码率、来自哪台服务器，选中的描边加亮并打勾。
-struct SourceCard: View {
-    let source: MediaSourceInfo
+/// 只切换正在查看的媒体参数，实际播放继续使用原有的片源选择规则。
+struct MediaVersionInfo: View {
+    let sources: [MediaSourceInfo]
     let serverName: String
-    let isSelected: Bool
+    @Binding var sourceID: String?
+    @Environment(\.libraryLayout) private var layout
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(StreamText.rangeTitle(source)).font(.system(size: 16, weight: .bold)).lineLimit(1)
-            HStack(spacing: 10) {
-                if let size = source.size { Label(StreamText.gigabytes(size), systemImage: "internaldrive.fill") }
-                if let bitrate = source.bitrate { Label(StreamText.megabits(bitrate), systemImage: "waveform") }
+        if let selected = sources.first(where: { $0.id == sourceID }) ?? sources.first {
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(spacing: 12) {
+                    Text("媒体信息").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    if sources.count == 1 { RangeMark(source: selected) }
+                    Spacer()
+                    Text("\(serverName)  ·  \(sources.count) 个版本").foregroundStyle(Pixon.muted).font(.system(size: 14))
+                }
+                if sources.count > 1 {
+                    let columns = min(sources.count, layout.content < 710 ? 2 : 3)
+                    ScrollView(.horizontal) {
+                        HStack(spacing: layout.gap) {
+                            ForEach(sources) { source in
+                                Button { sourceID = source.id } label: {
+                                    SourceCard(source: source, isSelected: source.id == selected.id)
+                                        .frame(width: layout.itemWidth(columns))
+                                }
+                                .buttonStyle(ClickablePlainButtonStyle())
+                                .accessibilityAddTraits(source.id == selected.id ? .isSelected : [])
+                                .help("查看此版本的音视频信息")
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .scrollTargetBehavior(.viewAligned)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                }
+                StreamCards(source: selected)
             }
-            .labelStyle(CompactLabelStyle())
-            .lineLimit(1)
-            .fixedSize()
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.primary.opacity(0.75))
-            HStack(spacing: 6) {
-                EmbyMark(size: 14)
-                Text(serverName).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 0)
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, RexChrome.confirm.color).font(.system(size: 14))
+        }
+    }
+}
+
+/// 每个版本仅显示一个动态范围标识，详细规格留在下方的参数表。
+private struct RangeMark: View {
+    let source: MediaSourceInfo
+
+    var body: some View {
+        if source.videoStream != nil {
+            let range = MediaSummary(source: source).dynamicRange
+            Group {
+                switch range {
+                case .dolbyVision:
+                    Image("DolbyVision").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 81, height: 12)
+                case .hdr10Plus:
+                    Image("HDR10Plus").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 63, height: 14)
+                default:
+                    Text(range.title).font(.system(size: 13, weight: .semibold))
                 }
             }
-            .padding(.top, 6)
+            .foregroundStyle(Pixon.text)
+            .accessibilityLabel(range.title)
+            .help(range.title)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .frame(minWidth: 190, alignment: .leading)
-        .fixedSize()
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(Color.primary.opacity(isSelected ? 0.75 : 0.16), lineWidth: 1.5))
-        .contentShape(RoundedRectangle(cornerRadius: 14))
-        .help("点一下查看这个版本的音视频信息")
     }
 }
 
-private struct CompactLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 4) { configuration.icon; configuration.title }
-    }
-}
-
-/// 视频、音频、字幕三张信息卡。字幕卡会说明能不能逐句取词。
-struct StreamCards: View {
+private struct SourceCard: View {
     let source: MediaSourceInfo
+    let isSelected: Bool
+    @Environment(\.libraryLayout) private var layout
+
+    var body: some View {
+        let summary = MediaSummary(source: source)
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let size = source.size.map(StreamText.gigabytes)
+        let rate = (source.bitrate ?? source.videoStream?.bitRate).map(StreamText.megabits)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text(summary.resolution ?? summary.videoCodec ?? "未知画质")
+                    .font(.system(size: layout.compact ? 22 : 25, weight: .semibold)).tracking(-0.5)
+                    .foregroundStyle(isSelected ? Pixon.accent : Pixon.text)
+                Spacer()
+                RangeMark(source: source)
+            }.frame(height: 34)
+            Text(StreamText.audioTitle(source, summary: summary))
+                .font(.system(size: 15, weight: .medium)).foregroundStyle(Pixon.text.opacity(0.86))
+            Text([size, rate].compactMap { $0 }.joined(separator: "    |    "))
+                .font(.system(size: 13)).monospacedDigit().foregroundStyle(Pixon.muted)
+        }
+        .lineLimit(1).minimumScaleFactor(0.86)
+        .padding(.horizontal, layout.compact ? 14 : 20).padding(.vertical, 18)
+        .background(isSelected ? Pixon.tint : Pixon.panel, in: shape)
+        .overlay(shape.strokeBorder(isSelected ? Pixon.accent.opacity(0.8) : Pixon.line))
+        .contentShape(shape)
+    }
+}
+
+/// 保留原始流信息，视频、音频、字幕三列按相同的基线对齐。
+private struct StreamCards: View {
+    let source: MediaSourceInfo
+    @Environment(\.libraryLayout) private var layout
 
     var body: some View {
         let summary = MediaSummary(source: source)
         let video = source.videoStream
-        let audio = source.audioStreams.first { $0.index == source.defaultAudioStreamIndex } ?? source.audioStreams.first
+        let audio = StreamText.audioStream(source)
         let subtitle = source.subtitleStreams.first { StreamText.isEnglish($0.language) && $0.isTextSubtitleStream == true }
             ?? source.subtitleStreams.first { StreamText.isEnglish($0.language) } ?? source.subtitleStreams.first
-        HStack(alignment: .top, spacing: 10) {
-            RexInfoCard("视频", systemImage: "film", rows: [
-                ("标题", video?.displayTitle ?? "未知"),
-                ("分辨率", video.flatMap { v in v.width.flatMap { w in v.height.map { "\(w)x\($0)" } } } ?? "未知"),
-                ("色彩范围", summary.dynamicRange.title),
+        HStack(alignment: .top, spacing: layout.gap) {
+            column("视频", [
+                ("标题", video?.displayTitle ?? summary.videoCodec ?? "未知"),
+                ("分辨率", video.flatMap { v in v.width.flatMap { w in v.height.map { "\(w) × \($0)" } } } ?? "未知"),
+                ("色彩范围", video == nil ? "未知" : summary.dynamicRange.title),
                 ("文件大小", source.size.map(StreamText.gigabytes) ?? "未知"),
-                ("码率", (video?.bitRate ?? source.bitrate).map(StreamText.megabits) ?? "未知"),
+                ("码率", (source.bitrate ?? video?.bitRate).map(StreamText.megabits) ?? "未知"),
             ])
-            RexInfoCard("音频", systemImage: "music.note", rows: audio.map { a in [
-                ("标题", a.displayTitle ?? a.title ?? "未知"),
+            column("音频", audio.map { a in [
+                ("标题", a.displayTitle ?? a.title ?? a.codec?.uppercased() ?? "未知"),
                 ("语言", StreamText.language(a.language)),
                 ("编码", a.codec?.uppercased() ?? "未知"),
                 ("声道数", a.channels.map(String.init) ?? "未知"),
-                ("全景声", summary.isAtmos ? "杜比全景声" : "否"),
+                ("沉浸式音频", summary.isAtmos ? "Dolby Atmos" : summary.isDTSX ? "DTS:X" : "无"),
             ] } ?? [("音频", "无")])
-            RexInfoCard("字幕", systemImage: "captions.bubble", rows: subtitle.map { t in [
-                ("标题", t.displayTitle ?? t.title ?? "未知"),
+            column("字幕", subtitle.map { t in [
+                ("标题", t.displayTitle ?? t.title ?? t.codec?.uppercased() ?? "未知"),
                 ("语言", StreamText.language(t.language)),
                 ("编码", t.codec?.uppercased() ?? "未知"),
                 ("来源", t.isExternal == true ? "外挂" : "内封"),
@@ -665,18 +701,37 @@ struct StreamCards: View {
             ] } ?? [("字幕", "没有字幕")])
         }
     }
+
+    private func column(_ title: String, _ rows: [(String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            ForEach(rows, id: \.0) { key, value in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(key).frame(width: layout.compact ? 72 : 86, alignment: .leading).foregroundStyle(Pixon.muted)
+                    Text(value).lineLimit(1).truncationMode(.middle).help(value).textSelection(.enabled)
+                }
+            }
+        }
+        .font(.system(size: layout.compact ? 13 : 14))
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
 }
 
 enum StreamText {
-    static func rangeTitle(_ source: MediaSourceInfo) -> String {
-        let s = MediaSummary(source: source)
-        switch s.dynamicRange {
-        case .dolbyVision: return "Dolby Vision"
-        case .hdr10: return "HDR10"
-        case .hdr10Plus: return "HDR10+"
-        case .hlg: return "HLG"
-        case .sdr: return [s.resolution, "SDR"].compactMap { $0 }.joined(separator: " ")
-        }
+    static func audioStream(_ source: MediaSourceInfo) -> MediaStream? {
+        source.audioStreams.first { $0.index == source.defaultAudioStreamIndex }
+            ?? source.audioStreams.first { $0.isDefault == true } ?? source.audioStreams.first
+    }
+
+    static func audioTitle(_ source: MediaSourceInfo, summary: MediaSummary) -> String {
+        guard let audio = audioStream(source) else { return "无音轨" }
+        let name: String
+        if summary.isAtmos { name = "Dolby Atmos" }
+        else if summary.isDTSX { name = "DTS:X" }
+        else if audio.codec?.lowercased() == "eac3" { name = "Dolby Digital Plus" }
+        else { return summary.audio ?? "未知音轨" }
+        let channels = audio.channels.map { [8: "7.1", 6: "5.1", 2: "2.0", 1: "1.0"][$0] ?? "\($0) 声道" }
+        return [name, channels].compactMap { $0 }.joined(separator: "  ")
     }
 
     static func gigabytes(_ bytes: Int64) -> String {

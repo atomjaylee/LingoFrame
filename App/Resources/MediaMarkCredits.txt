@@ -1,0 +1,15 @@
+Pixon 媒体格式标识
+
+Dolby Vision
+来源  Wikimedia Commons, Dolby Vision (logo).svg
+https://commons.wikimedia.org/wiki/File:Dolby_Vision_(logo).svg
+
+HDR10+
+作者  Samsung Group
+来源  Wikimedia Commons, HDR10+ Logo.svg
+https://commons.wikimedia.org/wiki/File:HDR10%2B_Logo.svg
+许可  Creative Commons Attribution-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-sa/4.0/
+标识在界面中以单色显示，单色标识沿用相同许可。
+
+标识用于呈现片源信息。商标归各自所有者。
