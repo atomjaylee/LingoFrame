@@ -20,6 +20,7 @@ let package = Package(
                         "Sources/Player/PlayerCommands.swift", "Sources/Player/PlayerLearning.swift",
                         "Sources/Player/PlayerPanels.swift", "Sources/Player/PlayerWindow.swift",
                     ], sources: ["Sources/Player/PlaybackSession.swift", "Sources/Player/ReviewClip.swift",
-                                 "Sources/Home/LearningCatalog.swift", "Sources/Home/MediaIndex.swift", "Tests"]),
+                                 "Sources/Player/PlayerVideoInfo.swift", "Sources/Home/LearningCatalog.swift",
+                                 "Sources/Home/MediaIndex.swift", "Tests"]),
     ]
 )

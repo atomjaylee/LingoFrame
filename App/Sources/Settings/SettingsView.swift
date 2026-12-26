@@ -25,6 +25,7 @@ struct SettingsView: View {
 
     var embedded = false
     @State private var tab = "播放"
+    @AppStorage(PlayerVideoInfo.Display.key) private var videoInfo = PlayerVideoInfo.Display.logo
     @AppStorage("learning.subtitleMode") private var subtitleMode = SubtitleMode.bilingual
 
     var body: some View {
@@ -45,7 +46,7 @@ struct SettingsView: View {
                                 .accessibilityAddTraits(tab == name ? .isSelected : [])
                         }
                         Spacer()
-                        if tab == "播放" { Text("下次播放生效").foregroundStyle(Pixon.muted) }
+                        if tab == "播放" { Text("音频与缓存下次播放生效").foregroundStyle(Pixon.muted) }
                     }
                     .overlay(alignment: .bottom) { Divider() }
                     VStack(spacing: 0) {
@@ -56,8 +57,10 @@ struct SettingsView: View {
                     .padding(.horizontal, 22)
                     .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Pixon.line))
-                    HStack {
-                        Text("Pixon")
+                    HStack(spacing: 7) {
+                        Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
+                            .frame(width: 23, height: 23).accessibilityHidden(true)
+                        Text("Pixon").fontWeight(.medium)
                         Spacer()
                         Text("版本 \(AppModel.appVersion)")
                     }.font(.system(size: 12)).foregroundStyle(Pixon.muted)
@@ -86,6 +89,11 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var playback: some View {
+        row("info.circle", "视频信息", "控制栏出现时，在右上角显示视频类型和画质。") {
+            PixonSegments(values: PlayerVideoInfo.Display.allCases, selection: $videoInfo) { $0.title }
+                .accessibilityLabel("播放窗口视频信息")
+        }
+        Divider()
         row("play.rectangle.on.rectangle", "自动播放下一集", "片尾倒计时期间可取消本次接播。") {
             Label("已开启", systemImage: "checkmark.circle").foregroundStyle(Pixon.accent)
         }

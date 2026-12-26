@@ -610,21 +610,24 @@ struct MediaVersionInfo: View {
 }
 
 /// 每个版本仅显示一个动态范围标识，详细规格留在下方的参数表。
-private struct RangeMark: View {
-    let source: MediaSourceInfo
+struct RangeMark: View {
+    let range: MediaSummary.DynamicRange?
+
+    init(source: MediaSourceInfo) {
+        range = source.videoStream == nil ? nil : MediaSummary(source: source).dynamicRange
+    }
+
+    init(range: MediaSummary.DynamicRange) {
+        self.range = range
+    }
 
     var body: some View {
-        if source.videoStream != nil {
-            let range = MediaSummary(source: source).dynamicRange
+        if let range {
             Group {
-                switch range {
-                case .dolbyVision:
-                    Image("DolbyVision").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 81, height: 12)
-                case .hdr10Plus:
-                    Image("HDR10Plus").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 63, height: 14)
-                default:
+                if let logo = range.logo {
+                    Image(logo.asset).renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: logo.size.width, height: logo.size.height)
+                } else {
                     Text(range.title).font(.system(size: 13, weight: .semibold))
                 }
             }

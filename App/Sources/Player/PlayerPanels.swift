@@ -62,7 +62,7 @@ private struct TranscriptFloatingPanel: View {
             panel.standardWindowButton(button)?.isHidden = true
         }
         panel.isOpaque = true
-        panel.backgroundColor = ColorToken("#18191c").nsColor
+        panel.backgroundColor = NSColor(white: 0.075, alpha: 1)
         panel.hasShadow = true
         panel.isMovableByWindowBackground = false
         panel.contentMinSize = NSSize(width: 320, height: 660)
@@ -136,7 +136,7 @@ struct EpisodesPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text((session?.title ?? "") + "  ·  选集").font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                Text("选集").font(.system(size: 16, weight: .semibold))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 Button {
@@ -194,7 +194,7 @@ struct EpisodesPanel: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(isCurrent ? Pixon.tint : .clear,
+            .background(isCurrent ? theme.colors.surfaceSelected.color : .clear,
                         in: RoundedRectangle(cornerRadius: theme.metrics.radiusMd, style: .continuous))
             .contentShape(Rectangle())
         }
