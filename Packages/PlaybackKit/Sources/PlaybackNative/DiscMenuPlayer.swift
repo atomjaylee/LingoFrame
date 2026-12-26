@@ -2,7 +2,6 @@ import AetherEngine
 import Combine
 import CoreGraphics
 import Foundation
-import Metal
 import Observation
 
 /// 菜单和花絮使用独立播放器。原播放器保留正片、字幕和进度上报会话。
@@ -308,12 +307,6 @@ public final class DiscMenuPlayer {
         }
     }
 
-    // RX 560 能打开 4K HEVC 硬解，但实播 24 帧菜单只能送出约 12 帧。
-    // 只对已验证有足够 CPU 余量的配置改用多线程解码。
-    nonisolated static func prefersHardwareDecode(uhdHEVC: Bool, gpu: String?, processors: Int) -> Bool {
-        !(uhdHEVC && gpu == "AMD Radeon RX 560" && processors >= 12)
-    }
-
     private func startVideo(_ stream: MenuStream, duration: Double) {
         playback?.cancel()
         guard let player = try? NativePlayerEngine() else { finish("无法播放原盘菜单"); return }
@@ -327,9 +320,7 @@ public final class DiscMenuPlayer {
                 var options = LoadOptions(audioBridgeMode: audioBridgeMode,
                                            declaredDurationSeconds: duration > 0 ? duration : nil,
                                            autoplay: true, preferredDecodePath: .software)
-                options.softwarePathHardwareDecode = Self.prefersHardwareDecode(
-                    uhdHEVC: stream.uhdHEVC, gpu: stream.uhdHEVC ? MTLCreateSystemDefaultDevice()?.name : nil,
-                    processors: ProcessInfo.processInfo.activeProcessorCount)
+                options.softwarePathHardwareDecode = NativePlayerEngine.prefersDiscHardwareDecode(hdVideo: stream.hdVideo)
                 // 菜单流常声明没有数据的轨道，默认会为它们读满 50 MB 才开始播放。
                 options.probesize = 4 << 20
                 options.maxAnalyzeDuration = 2_000_000

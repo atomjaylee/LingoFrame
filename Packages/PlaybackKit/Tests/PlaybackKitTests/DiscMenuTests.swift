@@ -3,13 +3,13 @@ import Foundation
 import Testing
 @testable import PlaybackNative
 
-@Test func onlyUHDMenusOnAffectedGraphicsUseMulticoreDecode() {
+@Test func hdDiscVideosUseMulticoreDecodeOnlyOnAffectedGraphics() {
     let gpu = "AMD Radeon RX 560"
-    #expect(!DiscMenuPlayer.prefersHardwareDecode(uhdHEVC: true, gpu: gpu, processors: 12))
-    #expect(DiscMenuPlayer.prefersHardwareDecode(uhdHEVC: false, gpu: gpu, processors: 12))
-    #expect(DiscMenuPlayer.prefersHardwareDecode(uhdHEVC: true, gpu: gpu, processors: 4))
-    #expect(DiscMenuPlayer.prefersHardwareDecode(uhdHEVC: true, gpu: "Apple M2", processors: 12))
-    #expect(DiscMenuPlayer.prefersHardwareDecode(uhdHEVC: true, gpu: nil, processors: 12))
+    #expect(!NativePlayerEngine.prefersDiscHardwareDecode(hdVideo: true, gpu: gpu, processors: 12))
+    #expect(NativePlayerEngine.prefersDiscHardwareDecode(hdVideo: false, gpu: gpu, processors: 12))
+    #expect(NativePlayerEngine.prefersDiscHardwareDecode(hdVideo: true, gpu: gpu, processors: 4))
+    #expect(NativePlayerEngine.prefersDiscHardwareDecode(hdVideo: true, gpu: "Apple M2", processors: 12))
+    #expect(NativePlayerEngine.prefersDiscHardwareDecode(hdVideo: true, gpu: nil, processors: 12))
 }
 
 @Test @MainActor func menuPlayerCanInheritMutedVolume() throws {

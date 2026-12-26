@@ -5,6 +5,7 @@ import Combine
 import CoreGraphics
 import Foundation
 import LearningCore
+import Metal
 import Observation
 import os
 import PlaybackCore
@@ -259,6 +260,12 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         startupContext = context
     }
 
+    // RX 560 上 1080p H.264 和 4K HEVC 均可能只有每秒十余帧，多核解码能跟上原盘帧率。
+    nonisolated static func prefersDiscHardwareDecode(hdVideo: Bool, gpu: String? = MTLCreateSystemDefaultDevice()?.name,
+                                                      processors: Int = ProcessInfo.processInfo.activeProcessorCount) -> Bool {
+        !(hdVideo && gpu == "AMD Radeon RX 560" && processors >= 12)
+    }
+
     public func load(_ source: PlaybackSource) async throws {
         try await load(source, preferDirectVideo: false)
     }
@@ -314,8 +321,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             return ExternalSubtitleTrack(url: url, name: file.name, language: file.language,
                                          isForced: file.isForced, httpHeaders: file.request.allHTTPHeaderFields)
         }
-        // 直放省去重新切段和 AVPlayer 的防卡顿等待。解码仍交给 VideoToolbox，不支持时由引擎回退。
-        options.softwarePathHardwareDecode = direct || route == .accelerated
+        // 只调整原盘直接读取时的解码方式，保留原生路线和杜比视界的选择。
+        options.softwarePathHardwareDecode = direct || (route == .accelerated &&
+            Self.prefersDiscHardwareDecode(hdVideo: discReader?.source.allowsMulticoreDecode == true))
         // 播放内核在加载时确定缓存容量，切换设置不重启当前影片。
         let cacheLimit = PlaybackCacheLimit.current()
         discReader?.source.setCacheLimit(cacheLimit)
@@ -731,7 +739,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         next.autoplay = wasPlaying
         if incomplete {
             next.preferredDecodePath = nativeOnly ? .automatic : .software
-            next.softwarePathHardwareDecode = !nativeOnly
+            next.softwarePathHardwareDecode = !nativeOnly && Self.prefersDiscHardwareDecode(hdVideo: source.allowsMulticoreDecode)
             if nativeOnly { next.probesize = nil }
         }
         for restoring in [false, true] {

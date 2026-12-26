@@ -479,10 +479,12 @@ open_disc:;
                 // 4K 正片也常配高清菜单，只报告当前播放列表自身的视频格式。
                 const BLURAY_CLIP_INFO *clip=title && title->clip_count ? title->clips : NULL;
                 const BLURAY_STREAM_INFO *video=clip && clip->video_stream_count ? clip->video_streams : NULL;
-                unsigned uhd_hevc=video && video->coding_type==BLURAY_STREAM_TYPE_VIDEO_HEVC &&
-                    video->format==BLURAY_VIDEO_FORMAT_2160P;
+                unsigned hd_video=video &&
+                    (video->coding_type==BLURAY_STREAM_TYPE_VIDEO_HEVC || video->coding_type==BLURAY_STREAM_TYPE_VIDEO_H264) &&
+                    (video->format==BLURAY_VIDEO_FORMAT_720P || video->format==BLURAY_VIDEO_FORMAT_1080P ||
+                     video->format==BLURAY_VIDEO_FORMAT_1080I || video->format==BLURAY_VIDEO_FORMAT_2160P);
                 if (title) bd_free_title_info(title);
-                send_packet(TITLE,title_index(bd,playlist),uhd_hevc,0,NULL,0);
+                send_packet(TITLE,title_index(bd,playlist),hd_video,0,NULL,0);
                 send_packet(TRACKS,audio,sub,show_sub,NULL,0);
                 send_packet(PLAYLIST,++serial,ms,bd_tell_time(bd)/90,NULL,0);
             }

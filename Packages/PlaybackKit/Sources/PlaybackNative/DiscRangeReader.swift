@@ -101,6 +101,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private(set) var probeBytes: Int64?
     private(set) var audioID: Int?
     private(set) var needsAudioAnchor = false
+    private(set) var allowsMulticoreDecode = false
     private var preparedTarget: DiscAudioTarget?
     private var scrubIndex: DiscScrubIndex?
 
@@ -222,6 +223,7 @@ final class RemoteDiscSource: @unchecked Sendable {
         let index = selected == .accelerated ? DiscScrubIndex(clipInfo) : nil
         lock.lock()
         route = selected
+        allowsMulticoreDecode = supported && !info.isDolbyVision
         isSD = (1...720).contains(info.videoWidth) && (1...576).contains(info.videoHeight)
         scrubIndex = index
         lock.unlock()
