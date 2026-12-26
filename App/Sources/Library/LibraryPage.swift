@@ -64,7 +64,7 @@ struct LibraryPage: View {
                 }
                 Spacer(minLength: 2)
                 if calculating || model.servers.contains(where: \.isRefreshing) { ProgressView().controlSize(.small) }
-                Text("\(rows.count) 部作品").foregroundStyle(Pixon.muted).font(.system(size: 13)).monospacedDigit()
+                if !calculating { Text("\(rows.count) 部作品").foregroundStyle(Pixon.muted).font(.system(size: 13)).monospacedDigit() }
             }.padding(.horizontal, layout.pad).padding(.bottom, 22)
             if rows.isEmpty { empty }
             else {
@@ -99,7 +99,7 @@ struct LibraryPage: View {
     }
 
     private func reset() {
-        query = LibraryQuery(kind: query.kind, sort: query.sort)
+        query.clearFilters()
     }
 
     @ViewBuilder private var empty: some View {
@@ -116,9 +116,13 @@ struct LibraryPage: View {
             } actions: { Button("管理服务器") { browse.select(.servers) }.buttonStyle(PixonButton()) }
         } else {
             ContentUnavailableView {
-                Label("没有符合条件的作品", systemImage: "slider.horizontal.3")
+                Label(query.filterCount > 0 ? "没有符合条件的作品" : "暂无作品", systemImage: "slider.horizontal.3")
             } actions: {
-                Button("清空筛选") { query = LibraryQuery() }.buttonStyle(PixonButton())
+                if query.filterCount > 0 {
+                    Button("清空筛选", action: reset).buttonStyle(PixonButton())
+                } else if query.kind != .all {
+                    Button("显示全部作品") { query.kind = .all }.buttonStyle(PixonButton())
+                }
             }
         }
     }
@@ -161,8 +165,10 @@ struct LibraryPage: View {
         HStack(spacing: 2) {
             IconAction("square.grid.2x2", "海报视图", style: listView ? .quiet : .plain) { listView = false }
                 .background(listView ? .clear : Pixon.hover, in: RoundedRectangle(cornerRadius: 7))
+                .accessibilityAddTraits(listView ? [] : .isSelected)
             IconAction("list.bullet", "列表视图", style: listView ? .plain : .quiet) { listView = true }
                 .background(listView ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .accessibilityAddTraits(listView ? .isSelected : [])
         }.padding(3).background(Pixon.control, in: RoundedRectangle(cornerRadius: 10))
     }
 
@@ -199,8 +205,8 @@ struct LibraryPage: View {
             HStack {
                 Button("清空筛选", action: reset).buttonStyle(PixonButton(.quiet, padding: 0))
                 Spacer()
-                Button("查看 \(rows.count) 部作品") { showFilters = false }
-                    .buttonStyle(PixonButton(.selected))
+                Button(calculating ? "正在筛选…" : "查看 \(rows.count) 部作品") { showFilters = false }
+                    .buttonStyle(PixonButton(.selected)).disabled(calculating)
             }
         }.frame(width: 372).padding(22)
     }
@@ -266,7 +272,8 @@ struct PersonalPage: View {
     @Environment(\.libraryLayout) private var layout
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
-    @State private var loading = false
+    @State private var loading = true
+    @State private var retry = 0
 
     var body: some View {
         let recent = browse.resume.filter { $0.item.resumePositionSeconds != nil }
@@ -274,10 +281,36 @@ struct PersonalPage: View {
         let entries = history ? browse.index.unique(ordered) : browse.later(in: model)
         VStack(spacing: 0) {
             PageHeading(title: history ? "观看记录" : "稍后看") {
-                if loading { ProgressView().controlSize(.small) }
-                Text("\(entries.count) 部").foregroundStyle(Pixon.muted)
+                if history && loading {
+                    ProgressView().controlSize(.small)
+                } else if !history && entries.count < browse.saved.count {
+                    Text("可查看 \(entries.count) 部 · \(browse.saved.count - entries.count) 部来源不可用").foregroundStyle(Pixon.muted)
+                } else {
+                    Text("\(entries.count) 部").foregroundStyle(Pixon.muted)
+                        .help(history ? "每部作品只显示最近一次观看" : "已加入稍后看的作品")
+                }
             }
-            if entries.isEmpty {
+            if history && !loading && browse.historyUnavailable > 0 {
+                HStack {
+                    Text("\(browse.historyUnavailable) 个来源的观看记录暂时不可用").foregroundStyle(Pixon.muted)
+                    Spacer()
+                    if model.servers.contains(where: { $0.state == .offline }) {
+                        Button("管理服务器") { browse.select(.servers) }.buttonStyle(PixonButton())
+                    } else {
+                        Button("重试") { retry += 1 }.buttonStyle(PixonButton())
+                    }
+                }.padding(.horizontal, layout.pad).padding(.bottom, 14)
+            }
+            if entries.isEmpty, history && loading {
+                ProgressView("正在读取观看记录").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if entries.isEmpty, history && browse.historyUnavailable > 0 {
+                ContentUnavailableView("未能读取观看记录", systemImage: "wifi.slash")
+            } else if entries.isEmpty, !history && !browse.saved.isEmpty {
+                ContentUnavailableView {
+                    Label("收藏的来源暂时不可用", systemImage: "bookmark")
+                } description: { Text("片单已保留，重新连接原服务器后即可查看。") }
+                actions: { Button("管理服务器") { browse.select(.servers) }.buttonStyle(PixonButton()) }
+            } else if entries.isEmpty {
                 ContentUnavailableView {
                     Label(history ? "暂无观看记录" : "还没有稍后看的影片", systemImage: history ? "clock" : "bookmark")
                 } description: {
@@ -298,11 +331,11 @@ struct PersonalPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Pixon.base)
-        .task(id: model.browseRevision) {
+        .task(id: model.browseRevision + [String(retry)]) {
             guard history else { return }
             loading = true
             await browse.loadHistory(in: model)
-            loading = false
+            if !Task.isCancelled { loading = false }
         }
     }
 

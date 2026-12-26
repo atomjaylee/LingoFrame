@@ -48,6 +48,23 @@ struct MainShell: View {
         }
         .ignoresSafeArea()
         .background(WindowAccessor { window = $0 })
+        .overlay(alignment: .bottom) {
+            if let last = browse.removedTitles.last {
+                let message = "已从稍后看移除《" + last.title.item.displayName + "》"
+                HStack(spacing: 16) {
+                    Text(message).lineLimit(1).truncationMode(.middle)
+                    Button("撤销") { browse.undoRemoval() }
+                        .buttonStyle(ClickablePlainButtonStyle()).foregroundStyle(Pixon.accent)
+                }
+                .padding(.horizontal, 18).frame(height: 43).background(.regularMaterial, in: Capsule())
+                .frame(maxWidth: 510).padding(.bottom, 20)
+                .task(id: last.title.key) {
+                    AccessibilityNotification.Announcement(message + "，可撤销").post()
+                    do { try await Task.sleep(for: .seconds(7)) } catch { return }
+                    browse.dismissRemovals()
+                }
+            }
+        }
         .disabled(browse.showAdd)
         .accessibilityHidden(browse.showAdd)
         .overlay {
@@ -79,7 +96,7 @@ struct MainShell: View {
     @ViewBuilder private var content: some View {
         switch browse.section {
         case .home: HomeView()
-        case .library: LibraryPage().id(browse.libraryReset)
+        case .library: LibraryPage()
         case .later: PersonalPage(history: false)
         case .history: PersonalPage(history: true)
         case .server(let id): ServerLibrariesView(serverID: id).id(id)
@@ -308,14 +325,13 @@ private struct Sidebar: View {
         let servers = browse.sorted(model.servers).filter { !browse.hidden.contains($0.storageID) }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                if !collapsed { WindowTrafficLights(window: window); Spacer() }
-                IconAction("sidebar.left", collapsed ? "展开侧边栏" : "收起侧边栏", diameter: 30, size: 15) {
-                    collapsed.toggle()
-                }
+                WindowTrafficLights(window: window)
+                if !collapsed { Spacer(); sidebarToggle }
             }
             .frame(maxWidth: .infinity)
             .padding(.leading, collapsed ? 0 : 6)
             .frame(height: condensed ? 44 : 53)
+            if collapsed { sidebarToggle.frame(maxWidth: .infinity).padding(.bottom, 4) }
             Button { browse.select(.home) } label: {
                 HStack(spacing: 8) {
                     Image(nsImage: NSApp.applicationIconImage)
@@ -365,8 +381,10 @@ private struct Sidebar: View {
                             Button("在侧栏隐藏") { browse.toggleVisibility(server) }
                             Button("管理服务器") { browse.select(.servers) }
                         }
-                        .accessibilityLabel(server.name + (server.state == .offline ? "，离线" : ""))
-                        .help(server.name)
+                        .accessibilityLabel(server.name)
+                        .accessibilityValue(server.statusLabel)
+                        .accessibilityAddTraits(browse.scope == server.id ? .isSelected : [])
+                        .help(server.name + " · " + server.statusLabel)
                     }
                     if servers.isEmpty && !model.servers.isEmpty { row("显示服务器", "eye.slash", .servers) }
                     group("我的")
@@ -387,8 +405,17 @@ private struct Sidebar: View {
         .frame(maxHeight: .infinity)
     }
 
+    private var sidebarToggle: some View {
+        IconAction("sidebar.left", collapsed ? "展开侧边栏" : "收起侧边栏", diameter: 30, size: 15) {
+            collapsed.toggle()
+        }
+    }
+
     @ViewBuilder private func group(_ title: String, canAdd: Bool = false) -> some View {
-        if collapsed {
+        if collapsed && canAdd {
+            IconAction("plus", "添加 Emby 服务器", diameter: 30, size: 14) { browse.showAdd = true }
+                .frame(maxWidth: .infinity)
+        } else if collapsed {
             Rectangle().fill(Pixon.line).frame(height: 1).padding(8)
         } else {
             HStack {
@@ -416,11 +443,23 @@ private struct Sidebar: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    @ViewBuilder private func connectionMark(_ server: ServerConnection) -> some View {
+        switch server.state {
+        case .online: Circle().fill(Pixon.online).frame(width: 7, height: 7)
+        case .idle: Circle().strokeBorder(Pixon.muted, lineWidth: 1.5).frame(width: 8, height: 8)
+        case .offline: Image(systemName: "minus.circle.fill").font(.system(size: 10)).foregroundStyle(Pixon.muted)
+        }
+    }
+
     private func rowContent(_ title: String, icon: String = "", selected: Bool, count: Int = 0,
                             server: ServerConnection? = nil) -> some View {
         HStack(spacing: 12) {
-            if let server { ServerIcon(server: server) }
-            else { Image(systemName: icon).font(.system(size: 16)).frame(width: 20) }
+            if let server {
+                ServerIcon(server: server)
+                    .overlay(alignment: .bottomTrailing) {
+                        if collapsed { connectionMark(server).padding(2).background(Pixon.sidebar, in: Circle()).offset(x: 4, y: 4) }
+                    }
+            } else { Image(systemName: icon).font(.system(size: 16)).frame(width: 20) }
             if !collapsed {
                 Text(title).font(.system(size: 15, weight: selected ? .semibold : .regular)).lineLimit(1)
                 Spacer(minLength: 0)
@@ -429,7 +468,7 @@ private struct Sidebar: View {
                     if server.state == .offline {
                         Text("离线").font(.caption).foregroundStyle(Pixon.muted)
                     } else {
-                        Circle().fill(server.state == .online ? Pixon.online : Pixon.muted).frame(width: 6, height: 6)
+                        connectionMark(server)
                     }
                 }
             }
@@ -483,7 +522,7 @@ private struct WelcomeView: View {
                 Text("接着看电影，逐句听原声。").font(.system(size: 23)).foregroundStyle(.white.opacity(0.86))
                 HStack(spacing: 14) {
                     Button("连接 Emby") { browse.showAdd = true }.buttonStyle(PixonButton(.primary, height: 46, padding: 23, size: 15, radius: 23))
-                    Button("浏览示例片库  →") {
+                    Button("按难度选片  →") {
                         browse.showExamples = true
                         browse.select(.study(.discover))
                     }.buttonStyle(PixonButton(.glass, height: 46, padding: 23, size: 15, radius: 23))

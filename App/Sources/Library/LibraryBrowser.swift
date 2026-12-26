@@ -38,8 +38,9 @@ final class LibraryBrowser {
     var serverLane: UpdateLane?
     var showContinue = false
     var searchFocus = 0
-    var libraryReset = 0
     var history: [LibraryMatch] = []
+    private(set) var historyUnavailable = 0
+    private(set) var removedTitles: [(title: SavedTitle, position: Int)] = []
     var resume: [LibraryMatch] = []
     var loadingResume = true
     private(set) var index = MediaIndex()
@@ -64,7 +65,6 @@ final class LibraryBrowser {
     }
 
     func select(_ destination: ShellSection) {
-        if destination == .library, section == .library { libraryReset += 1 }
         path.removeAll()
         searchScope = nil
         serverLane = nil
@@ -126,10 +126,23 @@ final class LibraryBrowser {
     func toggleSaved(_ match: LibraryMatch) {
         let title = index.parent(of: match)
         if let i = saved.firstIndex(where: { $0.key == title.key }) {
-            saved.remove(at: i)
+            removedTitles.append((saved.remove(at: i), i))
         } else {
+            removedTitles.removeAll { $0.title.key == title.key }
             saved.insert(SavedTitle(title), at: 0)
         }
+        saveTitles()
+    }
+
+    func undoRemoval() {
+        guard let last = removedTitles.popLast() else { return }
+        saved.insert(last.title, at: min(last.position, saved.count))
+        saveTitles()
+    }
+
+    func dismissRemovals() { removedTitles.removeAll() }
+
+    private func saveTitles() {
         defaults.set(try? JSONEncoder().encode(saved), forKey: "library.saved")
     }
 
@@ -188,19 +201,24 @@ final class LibraryBrowser {
 
     func loadHistory(in model: AppModel) async {
         let servers = model.servers.filter { $0.state != .offline }
-        let watched = await withTaskGroup(of: [LibraryMatch].self) { group in
+        var unavailable = model.servers.count - servers.count
+        let watched = await withTaskGroup(of: [LibraryMatch]?.self) { group in
             for server in servers {
                 let client = server.client, id = server.id
                 group.addTask {
-                    let items = (try? await client.watchHistory()) ?? []
+                    guard let items = try? await client.watchHistory() else { return nil }
                     return items.map { LibraryMatch(serverID: id, item: $0) }
                 }
             }
             var recent: [LibraryMatch] = []
-            for await page in group { recent += page }
+            for await page in group {
+                if let page { recent += page }
+                else { unavailable += 1 }
+            }
             return recent
         }
         guard !Task.isCancelled else { return }
+        historyUnavailable = unavailable
         history = watched.sorted { ($0.item.userData?.lastPlayedDate ?? "") > ($1.item.userData?.lastPlayedDate ?? "") }
     }
 

@@ -83,6 +83,16 @@ private func sample(_ id: String, _ name: String, _ type: String, tmdb: String? 
     #expect(query.results(in: index, online: ["A","B"], resume: []).isEmpty)
 }
 
+@Test func clearingFiltersKeepsCurrentKindAndSort() {
+    var query = LibraryQuery(serverID: "B", genre: "纪录", kind: .movie, progress: .watching, sort: .name)
+    #expect(query.filterCount == 3)
+    query.clearFilters()
+    #expect(query.filterCount == 0)
+    #expect(query == LibraryQuery(kind: .movie, sort: .name))
+    query.clearFilters()
+    #expect(query == LibraryQuery(kind: .movie, sort: .name))
+}
+
 @Test func libraryDatesHandleBothEmbyAndJellyfinPrecision() throws {
     let date = try #require(EmbyItem.timestamp("2026-12-25T22:19:16Z"))
     let short = try #require(EmbyItem.timestamp("2026-12-25T22:19:16.324Z"))

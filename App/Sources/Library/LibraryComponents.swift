@@ -228,12 +228,13 @@ struct WatchBar: View {
     var body: some View {
         if let progress = item.progress, progress > 0 && !item.isPlayed {
             GeometryReader { geo in
-                Capsule().fill(.white.opacity(0.4))
+                Capsule().fill(.black.opacity(0.48))
                     .overlay(alignment: .leading) {
                         Capsule().fill(Pixon.progress).frame(width: geo.size.width * min(1, progress))
                     }
-                    .shadow(color: .black.opacity(0.4), radius: 2)
-            }.frame(height: 3).padding(.horizontal, 11).padding(.bottom, 10)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.45), radius: 1.5)
+            }.frame(height: 4).padding(.horizontal, 11).padding(.bottom, 10)
         }
     }
 }
@@ -328,7 +329,9 @@ struct MediaPoster: View {
                         }
                     }
                 Text(item.cardTitle).font(.system(size: 15, weight: .semibold)).lineLimit(1).padding(.top, 10)
-                Text(subtitle ?? item.posterSubtitle)
+                Text(pinned && model.servers.count > 1
+                     ? [server?.name, item.productionYear.map(String.init)].compactMap { $0 }.joined(separator: " · ")
+                     : subtitle ?? item.posterSubtitle)
                     .font(.system(size: 13)).foregroundStyle(Pixon.muted).lineLimit(1).padding(.top, 4)
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }

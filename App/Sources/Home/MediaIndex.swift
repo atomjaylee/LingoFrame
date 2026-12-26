@@ -235,6 +235,12 @@ struct LibraryQuery: Sendable, Hashable {
     var sort: Sort = .created
     var filterCount: Int { (serverID == nil ? 0 : 1) + (genre == nil ? 0 : 1) + (progress == .any ? 0 : 1) }
 
+    mutating func clearFilters() {
+        serverID = nil
+        genre = nil
+        progress = .any
+    }
+
     func results(in index: MediaIndex, online: Set<String>, resume: [LibraryMatch]) -> [LibraryMatch] {
         let points = Dictionary(resume.enumerated().map { ($0.element.parentID, $0.offset) },
                                 uniquingKeysWith: min)
