@@ -17,8 +17,9 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private let libraryStore: LibraryStore
     private(set) var state: StatusDot.State = .idle
     private(set) var libraries: [EmbyItem] = []
-    private(set) var catalog: [EmbyItem] = []
-    private(set) var catalogByTMDB: [TMDBRef: EmbyItem] = [:]
+    private(set) var inventory = ServerInventory()
+    var catalog: [EmbyItem] { inventory.catalog }
+    private(set) var isRefreshing = false
     private(set) var errorMessage: String?
     private(set) var lastRefreshed: Date?
 
@@ -40,7 +41,10 @@ final class ServerConnection: Identifiable {
     /// 检查令牌、读取媒体库和片目。令牌失效时返回 false，由调用方决定是否移除账号。
     @discardableResult
     func refresh() async -> Bool {
-        state = .idle
+        guard !isRefreshing else { return true }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        if state != .online { state = .idle }
         do {
             try await client.validate()
             let views = try await client.views().filter { ["movies", "tvshows", "mixed", nil].contains($0.collectionType) }
@@ -49,20 +53,12 @@ final class ServerConnection: Identifiable {
                 libraries = views
                 libraryStore.saveLibraries(views, serverID: id)
             }
-            var all: [EmbyItem] = []
-            for lib in views { all += (try? await client.catalog(in: lib.id)) ?? [] }
-            var index: [TMDBRef: EmbyItem] = [:]
-            index.reserveCapacity(all.count)
-            for item in all {
-                if let id = item.tmdbID {
-                    let ref = TMDBRef(type: item.kind == .series ? .tv : .movie, id: id)
-                    if index[ref] == nil { index[ref] = item }
-                }
-            }
-            catalog = all
-            catalogByTMDB = index
+            // 片目在后台读取。先让已连通的服务器可以搜索和进入单库。
             state = .online
             errorMessage = nil
+            let loaded = await ServerInventory.read(serverID: id, client: client, libraries: views, previous: inventory)
+            guard !Task.isCancelled else { return true }
+            inventory = loaded
             lastRefreshed = .now
             return true
         } catch EmbyError.unauthorized {
@@ -75,12 +71,6 @@ final class ServerConnection: Identifiable {
             return true
         }
     }
-}
-
-/// 资源库里的一部作品（哪台服务器、哪个条目）。
-struct LibraryMatch: Hashable {
-    var serverID: String
-    var item: EmbyItem
 }
 
 @MainActor
@@ -291,12 +281,13 @@ final class AppModel {
         }
     }
 
-    func addServer(_ account: EmbyAccount) async {
+    func addServer(_ account: EmbyAccount) {
         let connection = ServerConnection(account: account, identity: identity, libraryStore: libraryStore)
         servers.removeAll { $0.id == connection.id }
         servers.append(connection)
         persistAccounts()
-        await connection.refresh()
+        // 登录成功即显示侧栏入口，大库刷新无需阻塞表单。
+        Task { await connection.refresh() }
     }
 
     func removeServer(_ id: String) {
@@ -313,7 +304,7 @@ final class AppModel {
     /// 资源库里有没有这部作品（按 TMDB 编号对号）。
     func match(_ ref: TMDBRef) -> LibraryMatch? {
         for server in servers {
-            if let item = server.catalogByTMDB[ref] {
+            if let item = server.inventory.item(matching: ref) {
                 return LibraryMatch(serverID: server.id, item: item)
             }
         }

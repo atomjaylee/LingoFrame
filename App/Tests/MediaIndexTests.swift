@@ -1,0 +1,118 @@
+import Foundation
+import MediaServerKit
+import Testing
+
+private func sample(_ id: String, _ name: String, _ type: String, tmdb: String? = nil,
+                    created: String? = nil, series: String? = nil, number: Int? = nil) -> EmbyItem {
+    var item = EmbyItem(id: id, name: name, type: type)
+    if let tmdb { item.providerIds = ["Tmdb": tmdb] }
+    item.dateCreated = created
+    item.seriesId = series
+    item.indexNumber = number
+    return item
+}
+
+@Test func mediaIndexCombinesOnlyKnownWorksAndKeepsServerVersions() throws {
+    let a = sample("a", "星际穿越", "Movie", tmdb: "157336", created: "2024-05-01")
+    var b = sample("b", "Interstellar", "Movie", tmdb: "157336", created: "2026-05-01")
+    b.userData = try JSONDecoder().decode(UserItemData.self, from: Data(#"{"lastPlayedDate":"2026-05-20","playbackPositionTicks":49450000000}"#.utf8))
+    let show = sample("c", "星际穿越", "Series", tmdb: "157336")
+    let unknown = sample("4", "星际穿越", "Movie")
+    let index = MediaIndex(sources: [("A", [a, show, unknown, a]), ("B", [b, unknown])])
+    #expect(index.titles.count == 4)
+    #expect(index.match(serverID: "B", itemID: "b")?.item == b)
+    #expect(index.match(serverID: "A", itemID: "b") == nil)
+    #expect(index.titles.first?.item.id == "b")
+    let match = LibraryMatch(serverID: "A", item: a)
+    #expect(index.editions(of: match).map(\.serverID) == ["A", "B"])
+    #expect(index.editions(of: match)[1].item.resumePositionSeconds == 4945)
+    #expect(index.editions(of: match)[0].item.resumePositionSeconds == nil)
+    #expect(index.titles.filter { $0.item.tmdbID == nil }.count == 2)
+}
+
+@Test func episodeUpdatesRetainTheirServerAndSeparateResumeFromLatest() {
+    let series = sample("1", "剧名", "Series", tmdb: "9")
+    let older = sample("e3", "第三集", "Episode", created: "2026-10-02", series: "1", number: 3)
+    let newer = sample("e5", "第五集", "Episode", created: "2026-12-23", series: "1", number: 5)
+    let other = sample("other", "新剧", "Episode", created: "2026-11-05", series: "2", number: 1)
+    let updates = EpisodeUpdate.group(serverID: "A", libraries: [("drama", [older, newer]), ("tv", [other])])
+    #expect(updates.map(\.episode.item.id) == ["e5", "other"])
+    #expect(updates.first?.libraryID == "drama")
+    let index = MediaIndex(sources: [("A", [series]), ("B", [series])])
+    let watch = LibraryMatch(serverID: "A", item: older)
+    #expect(index.parent(of: watch).item == series)
+    #expect(index.parent(of: watch).serverID == "A")
+    #expect(updates[0].isNewer(than: watch))
+    #expect(!updates[0].isNewer(than: LibraryMatch(serverID: "B", item: older)))
+    #expect(!updates[0].isNewer(than: updates[0].episode))
+}
+
+@Test func savedTitleOmitsAddressesAndMediaData() throws {
+    var item = sample("m1", "示例", "Movie", tmdb: "5")
+    item.overview = "not needed"
+    let saved = SavedTitle(LibraryMatch(serverID: "user@https://example.test", item: item))
+    let data = try JSONEncoder().encode(saved)
+    let raw = String(decoding: data, as: UTF8.self)
+    #expect(!raw.contains("example.test"))
+    #expect(!raw.contains("overview"))
+    let restored = try JSONDecoder().decode(SavedTitle.self, from: data)
+    #expect(restored.item.displayName == "示例")
+    #expect(restored.key == saved.key)
+}
+
+@Test func moviesAndChildrensShowsKeepSeparateLanes() {
+    #expect(UpdateLane.classify("动画电影", collection: "movies") == .movies)
+    #expect(UpdateLane.classify("儿童", collection: "tvshows") == .children)
+    #expect(UpdateLane.classify("动漫", collection: "tvshows") == .anime)
+    #expect(UpdateLane.classify("欧美剧", collection: "tvshows") == .shows)
+}
+
+@Test func filteringChoosesTheCorrectEditionBeforeCheckingProgress() throws {
+    let a = sample("movie", "电影", "Movie", tmdb: "42")
+    var b = sample("movie", "电影", "Movie", tmdb: "42")
+    b.genres = ["科幻"]
+    b.userData = try JSONDecoder().decode(UserItemData.self, from: Data(#"{"playbackPositionTicks":49450000000}"#.utf8))
+    let index = MediaIndex(sources: [("A", [a]), ("B", [b])])
+    var query = LibraryQuery(serverID: "B", genre: "科幻", progress: .watching)
+    let result = query.results(in: index, online: ["A","B"], resume: [])
+    #expect(result.count == 1)
+    #expect(result.first?.serverID == "B")
+    #expect(result.first?.item.resumePositionSeconds == 4945)
+    #expect(query.results(in: index, online: ["A"], resume: []).isEmpty)
+    query.serverID = "A"
+    #expect(query.results(in: index, online: ["A","B"], resume: []).isEmpty)
+}
+
+@Test func libraryDatesHandleBothEmbyAndJellyfinPrecision() throws {
+    let date = try #require(EmbyItem.timestamp("2026-12-25T22:19:16Z"))
+    let short = try #require(EmbyItem.timestamp("2026-12-25T22:19:16.324Z"))
+    let precise = try #require(EmbyItem.timestamp("2026-12-25T22:19:16.3240000Z"))
+    #expect(abs(precise.timeIntervalSince(date) - 0.324) < 0.001)
+    #expect(abs(precise.timeIntervalSince(short)) < 0.001)
+    #expect(EmbyItem.timestamp(nil) == nil)
+    #expect(EmbyItem.timestamp("unknown") == nil)
+}
+
+@Test func newestLiveResumeWinsAcrossTwoVersionsUntilAServerIsSelected() throws {
+    let a = sample("same-id", "影片", "Movie", tmdb: "703")
+    let b = sample("same-id", "影片", "Movie", tmdb: "703")
+    let recent = [LibraryMatch(serverID: "B", item: b), LibraryMatch(serverID: "A", item: a)]
+    let catalog = MediaIndex(sources: [("A", [a]), ("B", [b])])
+    let all: Set<String> = ["A", "B"]
+    var filter = LibraryQuery(progress: .watching)
+    #expect(filter.results(in: catalog, online: all, resume: recent).first?.serverID == "B")
+    filter.serverID = "A"
+    #expect(filter.results(in: catalog, online: all, resume: recent).first?.serverID == "A")
+    filter.serverID = nil
+    #expect(filter.results(in: catalog, online: ["A"], resume: recent).first?.serverID == "A")
+}
+
+@Test func backfilledEpisodesDoNotReplaceTheLatestAvailableEpisode() throws {
+    let newest = sample("ep16", "16", "Episode", created: "2026-12-20", series: "x", number: 16)
+    let backfill = sample("ep1", "1", "Episode", created: "2026-12-21", series: "x", number: 1)
+    let updates = EpisodeUpdate.group(serverID: "main", libraries: [("lib", [backfill, newest])])
+    let entry = try #require(updates.first)
+    #expect(updates.count == 1)
+    #expect(entry.created == "2026-12-21")
+    #expect(entry.episode.item.indexNumber == 16)
+}

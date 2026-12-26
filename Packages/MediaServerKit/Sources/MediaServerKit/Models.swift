@@ -117,6 +117,8 @@ public struct EmbyItem: Identifiable, Hashable, Codable, Sendable {
     public var parentIndexNumber: Int?
     public var productionYear: Int?
     public var premiereDate: String?
+    public var dateCreated: String?
+    public var originalTitle: String?
     public var overview: String?
     public var runTimeTicks: Int64?
     public var officialRating: String?

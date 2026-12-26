@@ -209,14 +209,52 @@ public struct EmbyClient: Sendable {
         return page
     }
 
-    /// 一个媒体库里全部电影和剧集的精简信息（只要编号和外部编号），用来把资源库和 TMDB 推荐对上号。
+    /// 全部媒体库按作品合并。只请求海报所需的标签，不在拉取片目时下载图片或播放信息。
     public func catalog(in parentID: String) async throws -> [EmbyItem] {
+        var catalog: [EmbyItem] = []
+        var seen = Set<String>()
+        var start = 0
+        repeat {
+            try Task.checkCancellation()
+            let page: ItemsPage = try await transport.get("\(user)/Items", [
+                "ParentId": parentID, "Recursive": "true", "IncludeItemTypes": "Movie,Series",
+                "Fields": "ProviderIds,ProductionYear,UserDataLastPlayedDate,DateCreated,OriginalTitle,RunTimeTicks,Genres",
+                "ImageTypeLimit": "1", "EnableImageTypes": "Primary,Backdrop,Thumb", "EnableUserData": "true",
+                "SortBy": "DateCreated,SortName", "SortOrder": "Descending", "EnableTotalRecordCount": "true",
+                "StartIndex": "\(start)", "Limit": "2000",
+            ])
+            let fresh = page.items.filter { seen.insert($0.id).inserted }
+            if fresh.isEmpty { break }
+            catalog += fresh
+            start += page.items.count
+            // 兼容服务端限制单页数量、忽略分页参数或不返回总数的情况。
+            if let count = page.totalRecordCount, count > 0 {
+                if start >= count { break }
+            } else if page.items.count < 2000 { break }
+        } while true
+        return applyingDiscProgress(to: catalog)
+    }
+
+    /// 剧集按单集入库时间取新，不能用剧集创建时间代替。
+    public func newEpisodes(in libraryID: String, limit: Int = 100) async throws -> [EmbyItem] {
         let page: ItemsPage = try await transport.get("\(user)/Items", [
-            "ParentId": parentID, "Recursive": "true", "IncludeItemTypes": "Movie,Series",
-            "Fields": "ProviderIds,ProductionYear,UserDataLastPlayedDate", "EnableImages": "false", "EnableUserData": "true",
-            "Limit": "20000",
+            "ParentId": libraryID, "Recursive": "true", "IncludeItemTypes": "Episode",
+            "SortBy": "DateCreated", "SortOrder": "Descending", "Limit": "\(limit)",
+            "Fields": "DateCreated,UserDataLastPlayedDate,RunTimeTicks", "ImageTypeLimit": "1",
+            "EnableUserData": "true", "EnableImageTypes": "Primary,Backdrop,Thumb",
         ])
-        return applyingDiscProgress(to: page.items)
+        return page.items
+    }
+
+    /// 观看记录包含已看完的作品；不改变继续观看与下一集的请求和顺序。
+    public func watchHistory(limit: Int = 120) async throws -> [EmbyItem] {
+        let page: ItemsPage = try await transport.get("\(user)/Items", [
+            "Recursive": "true", "IncludeItemTypes": "Movie,Episode",
+            "SortBy": "DatePlayed", "SortOrder": "Descending", "Limit": "\(limit)",
+            "Fields": Self.listFields, "EnableUserData": "true", "ImageTypeLimit": "1",
+            "EnableImageTypes": "Primary,Backdrop,Thumb",
+        ])
+        return applyingDiscProgress(to: page.items).filter { $0.userData?.lastPlayedDate != nil }
     }
 
     public func search(_ term: String, limit: Int = 40) async throws -> [EmbyItem] {

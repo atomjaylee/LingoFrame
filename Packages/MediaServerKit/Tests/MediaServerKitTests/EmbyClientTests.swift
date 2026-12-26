@@ -477,3 +477,51 @@ private typealias Response = StubProtocol.Response
     #expect(clip.playSessionID == nil)
     #expect(!query.contains { $0.name == "PlaySessionId" || $0.name == "StartTimeTicks" })
 }
+
+@Test func browseCatalogPaginatesIncludingArtworkAndReleaseMetadata() async throws {
+    let host = "browse-pages.test"
+    let session = StubProtocol.session(host: host) { request, _ in
+        let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let query = Dictionary(uniqueKeysWithValues: params.map { ($0.name, $0.value ?? "") })
+        #expect(query["ParentId"] == "library")
+        #expect(query["Fields"]?.contains("DateCreated") == true)
+        #expect(query["EnableImages"] != "false")
+        #expect(query["IncludeItemTypes"] == "Movie,Series")
+        if query["StartIndex"] == "0" {
+            return .json(#"{"Items":[{"Id":"m","Type":"Movie","DateCreated":"2026-10-19T23:47:00Z","ImageTags":{"Primary":"p"}}],"TotalRecordCount":2}"#)
+        }
+        #expect(query["StartIndex"] == "1")
+        return .json(#"{"Items":[{"Id":"s","Type":"Series","OriginalTitle":"Example"}],"TotalRecordCount":2}"#)
+    }
+    let catalog = try await EmbyClient(account: account(host: host), identity: identity, session: session).catalog(in: "library")
+    #expect(catalog.map(\.id) == ["m", "s"])
+    #expect(catalog.first?.dateCreated == "2026-10-19T23:47:00Z")
+    #expect(catalog.first?.imageTag(.primary) == "p")
+    #expect(catalog.last?.originalTitle == "Example")
+}
+
+@Test func episodeUpdatesUseIngestionRatherThanReleaseDateAndHistoryOnlyReads() async throws {
+    let host = "browse-episodes.test"
+    let session = StubProtocol.session(host: host) { request, _ in
+        let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let query = Dictionary(uniqueKeysWithValues: params.map { ($0.name, $0.value ?? "") })
+        #expect(request.httpMethod == "GET")
+        #expect(query["SortOrder"] == "Descending")
+        if query["SortBy"] == "DateCreated" {
+            #expect(query["ParentId"] == "tv")
+            #expect(query["IncludeItemTypes"] == "Episode")
+            #expect(query["Fields"]?.contains("DateCreated") == true)
+        } else {
+            #expect(query["SortBy"] == "DatePlayed")
+            #expect(query["IncludeItemTypes"] == "Movie,Episode")
+            #expect(query["Fields"]?.contains("UserDataLastPlayedDate") == true)
+        }
+        return .json(#"{"Items":[{"Id":"e5","Type":"Episode","SeriesId":"show","IndexNumber":5,"DateCreated":"2026-11-10","UserData":{"Played":true,"LastPlayedDate":"2026-11-23"}}]}"#)
+    }
+    let client = EmbyClient(account: account(host: host), identity: identity, session: session)
+    let episodes = try await client.newEpisodes(in: "tv")
+    let history = try await client.watchHistory()
+    #expect(episodes.first?.seriesId == "show")
+    #expect(episodes.first?.indexNumber == 5)
+    #expect(history.first?.isPlayed == true)
+}
