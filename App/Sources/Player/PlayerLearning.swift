@@ -82,7 +82,7 @@ private struct SubtitleWord: View {
 
     var body: some View {
         Text(word)
-            .underline(saved, color: .orange.opacity(0.75))
+            .underline(saved, color: Pixon.gold.opacity(0.75))
             .foregroundStyle(isSelected ? .black : color)
             .padding(.horizontal, 1)
             .background {
@@ -220,7 +220,7 @@ struct LookupCard: View {
         }
         .padding(16)
         .frame(width: 360)
-        .background(Color(red: 0.27, green: 0.31, blue: 0.34).opacity(0.94), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(ColorToken("#27282c").color, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 1))
         .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
         .onTapGesture {}
@@ -244,7 +244,7 @@ struct DictionaryMeaning: View {
                 HStack {
                     Text("系统词典").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                     if base != word.lowercased() {
-                        Text("原形 " + base).font(.subheadline.bold()).foregroundStyle(.orange)
+                        Text("原形 " + base).font(.subheadline.bold()).foregroundStyle(Pixon.accent)
                     }
                     Spacer()
                     if let entry, entry.summary != entry.full || entry.full.count > 36 {
@@ -309,6 +309,7 @@ struct LearningPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            displayModes
             if session.subtitleMode == .bilingual, let note = session.translationNote {
                 Text(note)
                     .font(.system(size: 11))
@@ -331,7 +332,7 @@ struct LearningPanel: View {
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .background(Color(white: 0.075).opacity(0.97))
+        .background(Pixon.videoPanel)
         .background(.ultraThinMaterial)
         .modifier(SubtitleTranslation(session: session))
         .onAppear { session.setLearningPanelVisible(true) }
@@ -358,7 +359,7 @@ struct LearningPanel: View {
     private var header: some View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
-                Text("字幕").font(.system(size: 15, weight: .semibold))
+                Text("逐句学习").font(.system(size: 20, weight: .semibold))
                 if let currentLine {
                     Text("第 \(currentLine + 1) 句 / 共 \(session.primaryCues.count) 句")
                         .font(.system(size: 12, weight: .medium))
@@ -383,8 +384,40 @@ struct LearningPanel: View {
             .accessibilityLabel("关闭面板")
         }
         .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .padding(.top, 20)
+        .padding(.bottom, 10)
+    }
+
+    private var displayModes: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(SubtitleMode.allCases) { mode in
+                    Button { session.subtitleMode = mode } label: {
+                        Text(mode.short).font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(session.subtitleMode == mode ? .white : Pixon.videoMuted)
+                            .frame(minWidth: 39).padding(.horizontal, 6).frame(height: 28)
+                            .background(.white.opacity(session.subtitleMode == mode ? 0.13 : 0),
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(ClickablePlainButtonStyle()).accessibilityAddTraits(session.subtitleMode == mode ? .isSelected : [])
+                }
+            }
+            .padding(3).background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 9))
+            .help("切换学习字幕（H） · 开关翻译（T）")
+            Spacer(minLength: 1)
+            Button { session.pauseAfterSentence.toggle() } label: {
+                Image(systemName: "timer")
+                    .font(.system(size: 16))
+                    .foregroundStyle(session.pauseAfterSentence && !session.loopEnabled ? Pixon.gold : .white)
+                    .frame(width: 30, height: 30).contentShape(Circle())
+            }
+            .buttonStyle(ClickablePlainButtonStyle())
+            .disabled(session.primaryCues.isEmpty || session.subtitleMode == .off || session.loopEnabled)
+            .help(session.loopEnabled ? "循环时自动接续" : "每句后暂停")
+            .accessibilityLabel("句末暂停")
+        }
+        .padding(.horizontal, 16).padding(.bottom, 14)
+        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.09)).frame(height: 1) }
     }
 
     private var subtitleMenu: some View {
@@ -449,98 +482,53 @@ private struct StudyControls: View {
 
     var body: some View {
         let hasLines = !session.primaryCues.isEmpty
-        VStack(alignment: .leading, spacing: 9) {
-            GeometryReader { geometry in
-                // 三个按钮按 1 : 1.3 : 1 分配，重播本句最宽。
-                let unit = (geometry.size.width - 12) / 3.3
+        HStack(spacing: 6) {
+            Menu {
+                Picker("单句循环", selection: $session.loopMode) {
+                    ForEach(LoopMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                }
+                .pickerStyle(.inline)
+            } label: {
                 HStack(spacing: 6) {
-                    step("backward.end.fill", "上一句", prominent: false) { session.previousSentence() }
-                        .frame(width: unit)
-                    step("arrow.counterclockwise", "重播本句", prominent: true) { session.replaySentence() }
-                        .frame(width: unit * 1.3)
-                    step("forward.end.fill", "下一句", prominent: false) { session.nextSentence() }
-                        .frame(width: unit)
-                }
+                    Image(systemName: "repeat.1")
+                    Text(session.loopEnabled ? "循环 " + session.loopMode.rawValue : "单句循环")
+                }.foregroundStyle(session.loopEnabled ? Pixon.gold : .white)
             }
-            .frame(height: 38)
-            .disabled(!hasLines)
-            HStack(spacing: 6) {
-                Menu {
-                    Picker("单句循环", selection: $session.loopMode) {
-                        ForEach(LoopMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+            .disabled(!hasLines || session.subtitleMode == .off)
+            .help("单句循环（L）")
+            Spacer(minLength: 2)
+            Menu {
+                ForEach(PlaybackSession.rateSteps, id: \.self) { rate in
+                    Button { session.setRate(rate) } label: {
+                        let title = String(format: "%g×", rate)
+                        if abs(session.engine.rate - rate) < 0.001 { Label(title, systemImage: "checkmark") }
+                        else { Text(title) }
                     }
-                    .pickerStyle(.inline)
-                } label: {
-                    setting("repeat", session.loopEnabled ? session.loopMode.rawValue : "循环", active: session.loopEnabled)
                 }
-                .disabled(!hasLines || session.subtitleMode == .off)
-                .help("单句循环（L）")
-
-                Button { session.pauseAfterSentence.toggle() } label: {
-                    setting("pause.fill", "句末停", active: session.pauseAfterSentence && !session.loopEnabled)
-                }
-                .disabled(!hasLines || session.subtitleMode == .off || session.loopEnabled)
-                .help(session.loopEnabled ? "循环时自动接续" : "每句后暂停")
-
-                Menu {
-                    Picker("字幕显示", selection: $session.subtitleMode) {
-                        ForEach(SubtitleMode.allCases) { mode in Text(mode.short).tag(mode) }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    setting("captions.bubble", session.subtitleMode.short)
-                }
-                .help("切换学习字幕（H） · 开关翻译（T）")
-
-                Menu {
-                    ForEach(PlaybackSession.rateSteps, id: \.self) { rate in
-                        Button { session.setRate(rate) } label: {
-                            let title = String(format: "%g×", rate)
-                            if abs(session.engine.rate - rate) < 0.001 { Label(title, systemImage: "checkmark") }
-                            else { Text(title) }
-                        }
-                    }
-                } label: {
-                    setting("speedometer", String(format: "%g×", session.engine.rate))
-                }
-                .help("播放速度（[ / ]）")
-            }
-            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+            } label: {
+                Text(String(format: "%g×", session.engine.rate)).monospacedDigit()
+                    .frame(minWidth: 35, minHeight: 32)
+            }.help("播放速度（[ / ]）")
+            HStack(spacing: 4) {
+                step("backward.end", "上一句") { session.previousSentence() }
+                step("arrow.counterclockwise", "重播本句") { session.replaySentence() }
+                step("forward.end", "下一句") { session.nextSentence() }
+            }.disabled(!hasLines)
         }
-        .font(.system(size: 12, weight: .medium))
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-        .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+        .font(.system(size: 13, weight: .medium))
+        .padding(.horizontal, 15).frame(height: 64)
+        .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.09)).frame(height: 1) }
     }
 
-    private func step(_ icon: String, _ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+    private func step(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 12, weight: .semibold))
-                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .foregroundStyle(.white)
-            .background(.white.opacity(prominent ? 0.18 : 0.08),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
+            Image(systemName: icon).font(.system(size: 16))
+                .frame(width: 32, height: 36).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).clickablePointer()
+        .buttonStyle(ClickablePlainButtonStyle())
+        .accessibilityLabel(title)
         .help(title == "重播本句" ? "重播本句（R）" : title)
-    }
-
-    private func setting(_ icon: String, _ title: String, active: Bool = false) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-            Text(title).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
-        }
-        .frame(maxWidth: .infinity, minHeight: 28)
-        .foregroundStyle(active ? Color.orange : .white.opacity(0.8))
-        .background((active ? Color.orange : .white).opacity(active ? 0.15 : 0.06),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .contentShape(Rectangle())
-        .clickablePointer()
     }
 }
 
@@ -657,14 +645,14 @@ private struct TranscriptList: View {
         let translation = session.subtitleMode == .bilingual ? session.translation(for: cue) : nil
         let concealed = session.subtitleMode == .blurPrimary && revealed != cue && lookup?.line != i
         let isPast = currentLine.map { i < $0 } ?? false
-        let amber = Color(red: 1, green: 0.68, blue: 0.03)
-        let color = Color.white.opacity(isPast ? 0.5 : 1)
+        let amber = Pixon.gold
+        let color = isCurrent ? Pixon.gold : Color.white.opacity(isPast ? 0.58 : 1)
         // 单词是流式排版，没有可靠的首行基线，时间改用顶对齐再微调。
-        return HStack(alignment: .top, spacing: 6) {
+        return HStack(alignment: .top, spacing: 10) {
             Text(TimeFormat.clock(cue.range.start.seconds))
                 .font(.system(size: 11, weight: .medium)).monospacedDigit()
                 .foregroundStyle(isCurrent ? amber : .white.opacity(0.4))
-                .frame(width: 40, alignment: .leading)
+                .frame(width: cue.range.start.seconds >= 3600 ? 56 : 40, alignment: .leading)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 FlowLayout(spacing: 2, lineSpacing: 3, alignment: .leading) {
@@ -709,10 +697,13 @@ private struct TranscriptList: View {
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            if isCurrent { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.white.opacity(0.12)) }
+            if isCurrent {
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Pixon.gold.opacity(0.10))
+                    .overlay(alignment: .leading) { Capsule().fill(Pixon.gold).frame(width: 2).padding(.vertical, 3) }
+            }
         }
         .contentShape(Rectangle())
         .onHover { inside in
@@ -746,7 +737,7 @@ struct EpisodeArtwork: View {
                 if isCurrent || episode.isPlayed {
                     Image(systemName: isCurrent ? "speaker.wave.2.fill" : "checkmark.circle.fill")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(isCurrent ? Color(red: 1, green: 0.68, blue: 0.03) : .white)
+                        .foregroundStyle(isCurrent ? Pixon.gold : .white)
                         .padding(3)
                         .background(.black.opacity(0.65), in: Circle())
                         .padding(3)
