@@ -35,10 +35,10 @@ private struct EmbyConnectForm: View {
     @State private var probed: (url: URL, info: ServerInfo)?
     @State private var probedAddress: String?
     @State private var isBusy = false
-    @State private var message: (text: String, isError: Bool)?
+    @State private var message: (text: String, isError: Bool, address: String)?
     @FocusState private var focus: Field?
 
-    private enum Field { case pasted, host, port, path, username, password }
+    private enum Field { case pasted, source, host, port, path, username, password }
 
     private var address: String {
         var a = (https ? "https://" : "http://") + host.trimmingCharacters(in: .whitespaces)
@@ -88,32 +88,33 @@ private struct EmbyConnectForm: View {
                 }
                 .frame(height: 65)
                 .fieldChrome()
-            }.foregroundStyle(Pixon.muted)
+                .overlay { if focus == .pasted { RoundedRectangle(cornerRadius: 7).strokeBorder(Pixon.accent) } }
+            }.foregroundStyle(Pixon.muted).disabled(isBusy)
             VStack(spacing: 0) {
-                field("来源名称") {
-                    TextField(probed?.info.serverName ?? "使用服务器名称", text: $sourceName)
+                field("来源名称", active: focus == .source) {
+                    TextField(probed?.info.serverName ?? "使用服务器名称", text: $sourceName).focused($focus, equals: .source)
                 }
                 Divider()
-                field("服务器地址") {
+                field("服务器地址", active: focus == .host || focus == .port) {
                     TextField("域名、IP 或完整网址", text: $host).focused($focus, equals: .host)
                         .onChange(of: host) { splitIfURL() }
                     Text(":").foregroundStyle(Pixon.muted)
                     TextField("端口", text: $port).focused($focus, equals: .port).frame(width: 50)
                 }
                 Divider()
-                field("连接方式") {
+                field("连接方式", active: focus == .path) {
                     Toggle("HTTPS", isOn: $https).toggleStyle(.switch).tint(Pixon.accent).controlSize(.small)
                     Spacer()
                     Text("/").foregroundStyle(Pixon.muted)
                     TextField("路径（可选）", text: $path).focused($focus, equals: .path).frame(width: 124)
                 }
                 Divider()
-                field("账号") {
+                field("账号", active: focus == .username) {
                     TextField("用户名", text: $username).textContentType(.username)
                         .focused($focus, equals: .username).onSubmit { focus = .password }
                 }
                 Divider()
-                field("密码") {
+                field("密码", active: focus == .password) {
                     Group {
                         if showsPassword { TextField("密码（可以为空）", text: $password) }
                         else { SecureField("密码（可以为空）", text: $password) }
@@ -149,7 +150,7 @@ private struct EmbyConnectForm: View {
         }
         .padding(23)
         .onAppear { focus = host.isEmpty ? .host : (username.isEmpty ? .username : .password) }
-        .onChange(of: address) { message = nil }
+        .onChange(of: address) { if message?.address != address { message = nil } }
         .onDisappear { operation?.cancel() }
     }
 
@@ -160,12 +161,18 @@ private struct EmbyConnectForm: View {
         close()
     }
 
-    private func field<Content: View>(_ name: String, @ViewBuilder content: () -> Content) -> some View {
+    private func field<Content: View>(_ name: String, active: Bool, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 8) {
             Text(name).foregroundStyle(Pixon.muted).frame(width: 91, alignment: .leading)
             content()
         }
         .textFieldStyle(.plain).font(.system(size: 14)).frame(height: 48)
+            .overlay {
+                if active {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(Pixon.accent)
+                        .padding(.horizontal, -10).padding(.vertical, 3).allowsHitTesting(false)
+                }
+            }
     }
 
     // MARK: 识别
@@ -173,6 +180,7 @@ private struct EmbyConnectForm: View {
     /// 从一段文字里找出地址、用户名和密码，比如：
     /// 「地址：https://emby.example.com:8920 用户名：atom 密码：123」。
     private func recognize() {
+        guard !isBusy else { return }
         let text = pasted
         func first(_ pattern: String) -> String? {
             guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
@@ -184,11 +192,19 @@ private struct EmbyConnectForm: View {
             host = url
         } else if let hostPort = first(#"\b((?:\d{1,3}\.){3}\d{1,3}(?::\d{2,5})?|[a-z0-9.-]+\.[a-z]{2,}(?::\d{2,5})?)\b"#) {
             host = hostPort
+            if !hostPort.contains(":") { port = ""; path = "" }
+        } else {
+            probed = nil
+            message = ("未找到服务器地址，请粘贴完整网址。", true, address)
+            return
         }
         splitIfURL()
         if let user = first(#"(?:用户名|账号|用户|user(?:name)?)\s*[:：=]\s*([^\s，,；;]+)"#) { username = user }
         if let pw = first(#"(?:密码|pass(?:word)?|pwd)\s*[:：=]\s*([^\s，,；;]+)"#) { password = pw }
-        message = host.isEmpty ? ("没有找到服务器地址", true) : ("已识别，可以测试连通性", false)
+        pasted = ""
+        smart = false
+        focus = .host
+        message = ("已填入线路，请核对后检查连接。", false, address)
     }
 
     /// 地址框里粘贴了完整链接时，拆成协议、主机、端口和路径。
@@ -197,9 +213,9 @@ private struct EmbyConnectForm: View {
         let candidate = raw.contains("://") ? raw : (raw.contains(":") || raw.contains("/") ? "http://" + raw : nil)
         guard let candidate, let url = URLComponents(string: candidate), let h = url.host, !h.isEmpty else { return }
         if raw.contains("://") { https = url.scheme == "https" }
-        if let p = url.port { port = String(p) }
+        port = url.port.map(String.init) ?? ""
         let p = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if !p.isEmpty { path = p }
+        path = p
         if host != h { host = h }
     }
 
@@ -207,12 +223,15 @@ private struct EmbyConnectForm: View {
 
     private func test() {
         guard !host.isEmpty, !isBusy else { return }
+        let checked = address
         run {
-            let result = try await model.connector.probe(address)
+            let result = try await model.connector.probe(checked)
+            guard !Task.isCancelled, checked == address else { return }
             probed = result
-            probedAddress = address
+            probedAddress = checked
+            focus = username.isEmpty ? .username : .password
             let name = result.info.serverName ?? "Emby"
-            message = ("连接成功 · \(name)" + (result.info.version.map { " v\($0)" } ?? ""), false)
+            message = ("连接成功 · \(name)" + (result.info.version.map { " v\($0)" } ?? ""), false, checked)
         }
     }
 
@@ -242,7 +261,7 @@ private struct EmbyConnectForm: View {
         message = nil
         operation = Task {
             defer { isBusy = false }
-            do { try await work() } catch { message = (error.localizedDescription, true) }
+            do { try await work() } catch { message = (error.localizedDescription, true, address) }
         }
     }
 }
