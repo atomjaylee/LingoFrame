@@ -1,239 +1,300 @@
 import DesignSystem
+import MediaServerKit
 import SwiftUI
 import TMDBKit
 
-/// 压在大图底部的信息区，首页和详情页共用，照抄 Rex：
-/// 左边片名 Logo、「日期 · 地区 · 时长」、评分行，右边一个胶囊主按钮；
-/// 一条细分隔线下面是两行简介，右边一排图标按钮。任何主题下都是深底白字。
-struct HeroInfoPanel<Primary: View, Actions: View>: View {
-    let title: TMDBTitle?
-    var fallbackTitle = ""
-    var chineseName: String?
-    let meta: [String]
-    var rating: Double?
-    var level: String?
-    var note: String?
-    var overview: String?
-    @ViewBuilder var primary: Primary
-    @ViewBuilder var actions: Actions
+/// 三处首图共用文字基线、片源标识与按钮，使用真实片库的海报、剧照和字幕信息。
+struct HeroInfoPanel<Actions: View, Pager: View>: View {
+    enum Style { case home, server, detail }
+    let style: Style
+    let name: String
+    var original: String?
+    var summary: String?
+    var description: String?
+    var url: URL?
+    var nextURL: URL?
+    var server: ServerConnection?
+    var quality: MediaSummary?
+    @ViewBuilder var actions: () -> Actions
+    @ViewBuilder var pager: () -> Pager
+    @Environment(\.libraryLayout) private var layout
 
-    @Environment(AppModel.self) private var model
+    private var height: CGFloat {
+        switch style {
+        case .home: layout.homeHeight
+        case .server: layout.serverHeight
+        case .detail: layout.detailHeight
+        }
+    }
+    private var bottom: CGFloat {
+        height * (style == .detail ? 0.10 : style == .server ? (layout.height <= 820 ? 0.09 : 0.11) : 0.14)
+    }
+    private var titleSize: CGFloat {
+        let normal: CGFloat = switch style {
+        case .home: min(80, max(46, layout.width * 0.0455))
+        case .server: layout.height <= 680 ? 36 : min(62, max(39, layout.width * 0.0385))
+        case .detail: min(62, max(38, layout.width * 0.0355))
+        }
+        return name.count > 8 ? normal * 0.82 : normal
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom, spacing: 32) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let title {
-                        TitleLogo(title: title, tmdb: model.tmdb, height: 90, maxWidth: 320)
-                    } else {
-                        Text(fallbackTitle).font(.system(size: 44, weight: .bold)).lineLimit(2)
-                    }
-                    if let chineseName {
-                        Text(chineseName)
-                            .font(.system(size: 20, weight: .semibold))
-                            .lineLimit(1)
-                            .padding(.top, 8)
-                    }
-                    metaLine.padding(.top, 12)
-                    ratings.padding(.top, 5)
+        let small = style == .server || layout.height <= 720
+        let isDetail = style == .detail
+        ZStack(alignment: .bottomLeading) {
+            HeroBackdrop(url: url, nextURL: nextURL, detail: isDetail, server: style == .server)
+            VStack(alignment: .leading, spacing: 0) {
+                if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
+                    Text(original.uppercased()).font(.system(size: small ? 12 : 13, weight: .semibold))
+                        .tracking(small ? 4.5 : 5.2).foregroundStyle(.white.opacity(0.91))
+                        .lineLimit(1).padding(.leading, 2).padding(.bottom, small ? 8 : 11)
                 }
-                Spacer(minLength: 0)
-                primary
+                Text(name)
+                    .font(.system(size: titleSize, weight: .bold))
+                    .tracking(1).lineLimit(1).minimumScaleFactor(0.52)
+                    .shadow(color: .black.opacity(0.18), radius: 12)
+                    .accessibilityAddTraits(.isHeader)
+                if summary?.isEmpty == false || quality?.resolution != nil || server != nil {
+                    HStack(spacing: 9) {
+                        if let summary, !summary.isEmpty { Text(summary).lineLimit(1) }
+                        if let quality { QualityBadges(summary: quality) }
+                        if let server {
+                            Rectangle().fill(.white.opacity(0.35)).frame(width: 1, height: 15)
+                            SourceLink(server: server).fixedSize()
+                        }
+                    }
+                    .font(.system(size: small ? 13 : 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.89))
+                    .padding(.top, small ? 11 : 17)
+                }
+                if let description, !description.isEmpty {
+                    Text(description)
+                        .font(.system(size: 15)).foregroundStyle(.white.opacity(0.86))
+                        .lineSpacing(6).lineLimit(small ? 2 : 3)
+                        .frame(maxWidth: min(layout.width * 0.40, 480), alignment: .leading)
+                        .padding(.top, small ? 12 : 16)
+                }
+                HStack(spacing: small ? 10 : 12) { actions() }
+                    .padding(.top, small ? 19 : 27)
             }
-            Rectangle().fill(.white.opacity(0.14)).frame(height: 1)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-            HStack(alignment: .center, spacing: 32) {
-                Text(overview ?? "")
-                    .font(.system(size: 14, weight: .medium))
-                    .lineSpacing(3)
-                    .foregroundStyle(.white.opacity(0.9))
-                    .lineLimit(2)
-                    .frame(maxWidth: 790, alignment: .leading)
-                    .textSelection(.enabled)
-                Spacer(minLength: 0)
-                HStack(spacing: 28) { actions }
-                    .buttonStyle(RexHeroIconButtonStyle())
-                    .frame(width: 300)
-            }
+            .frame(maxWidth: layout.content * (isDetail ? 0.86 : 0.72), alignment: .leading)
+            .padding(.leading, layout.pad)
+            .padding(.bottom, bottom)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            pager().padding(.trailing, layout.pad).padding(.bottom, bottom)
         }
         .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(Pixon.black).clipped()
         .environment(\.colorScheme, .dark)
     }
+}
 
-    private var metaLine: some View {
-        meta.enumerated().reduce(Text("")) { text, pair in
-            pair.offset == 0 ? Text(pair.element)
-                : text + Text("  ·  ").foregroundStyle(.white.opacity(0.45)) + Text(pair.element)
-        }
-        .font(.system(size: 14, weight: .semibold))
+struct QualityBadges: View {
+    let summary: MediaSummary
+    var body: some View {
+        HStack(spacing: 5) {
+            if let label = summary.resolution { badge(label) }
+            if summary.dynamicRange != .sdr { badge(summary.dynamicRange.title) }
+        }.fixedSize()
     }
-
-    @ViewBuilder private var ratings: some View {
-        HStack(spacing: 12) {
-            if let rating {
-                HStack(spacing: 4) {
-                    RatingBadge(.tmdb, text: "TMDB")
-                    Text(String(format: "%.1f", rating))
-                }
-            }
-            if let level {
-                HStack(spacing: 4) {
-                    RatingBadge(.level, text: level)
-                    Text("难度")
-                }
-            }
-            if let note {
-                Text(note).fontWeight(.medium).foregroundStyle(.white.opacity(0.72)).lineLimit(1).layoutPriority(-1)
-            }
-        }
-        .font(.system(size: 13, weight: .semibold))
+    private func badge(_ text: String) -> some View {
+        Text(text).font(.system(size: 10.5, weight: .semibold))
+            .padding(.horizontal, 4).frame(height: 17)
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.6)))
     }
 }
 
-/// 胶囊主按钮里的图标 + 文字。
-struct PillLabel: View {
-    let title: String
-    var systemImage: String?
-
-    init(_ title: String, systemImage: String? = "play.fill") {
-        self.title = title
-        self.systemImage = systemImage
+struct HeroPlayButton: View {
+    let source: LibraryMatch
+    var height: CGFloat = 44
+    var body: some View {
+        let item = source.item
+        let watched = item.watchPosition
+        let label = item.isPlayed ? "重新播放" : watched != nil ? "继续播放" : "播放"
+        let position = [item.sequenceText, watched].compactMap { $0 }.joined(separator: " · ")
+        Button { source.play(in: model, openWindow: openWindow) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "play").font(.system(size: 14, weight: .semibold))
+                Text(label)
+                if !position.isEmpty {
+                    Rectangle().fill(.black.opacity(0.2)).frame(width: 1, height: 17)
+                    Text(position).font(.system(size: height < 42 ? 13 : 14, weight: .medium)).monospacedDigit()
+                }
+            }.minimumScaleFactor(0.8)
+        }
+        .buttonStyle(PixonButton(.primary, height: height, padding: 21, size: height < 42 ? 14 : 15, radius: height / 2))
+        .accessibilityLabel([label, position].filter { !$0.isEmpty }.joined(separator: "，"))
     }
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+}
+
+/// 只取媒体信息来展示画质和原名。切图不触发视频准备或播放。
+struct FeaturedBanner: View {
+    let choices: [LibraryMatch]
+    let server: Bool
+    @Binding var chosen: String?
+    @State private var info: EmbyItem?
+    @State private var details: TMDBTitle?
+    @Environment(AppModel.self) private var model
+    @Environment(LibraryBrowser.self) private var browse
+    @Environment(\.libraryLayout) private var layout
 
     var body: some View {
-        HStack(spacing: 10) {
-            if let systemImage { Image(systemName: systemImage).font(.system(size: 15)) }
-            Text(title).lineLimit(1)
+        if !choices.isEmpty {
+            let i = choices.firstIndex { $0.id == chosen } ?? 0
+            let source = choices[i]
+            let title = browse.index.parent(of: source)
+            let item = info.flatMap { $0.id == source.item.id ? $0 : nil } ?? source.item
+            let meta = title.item.kind == .series ? title.item : item
+            let tmdb = details?.ref == title.item.tmdbRef ? details : nil
+            let url = title.image(in: model, width: 2560)
+            let next = choices[(i + 1) % choices.count]
+            let height: CGFloat = server ? (layout.compact ? 36 : 39) : 44
+            let quality = MediaSummary(source: item.mediaSources?.first)
+            HeroInfoPanel(style: server ? .server : .home, name: title.item.cardTitle,
+                          original: meta.originalTitle ?? tmdb?.originalTitle,
+                          summary: meta.metadata, url: model.tmdb?.imageURL(tmdb?.backdropPath, size: .original) ?? url,
+                          nextURL: choices.count > 1 ? browse.index.parent(of: next).image(in: model, width: 2560) : nil,
+                          server: server ? nil : model.server(source.serverID), quality: quality) {
+                if source.item.isPlayable { HeroPlayButton(source: source, height: height) }
+                Button { browse.detail(source, scoped: server) } label: {
+                    Label("影片详情", systemImage: "info.circle")
+                }
+                .buttonStyle(PixonButton(.glass, height: height, padding: 20, size: height == 39 ? 14 : 15, radius: height / 2))
+                SaveButton(match: title, size: height)
+            } pager: {
+                if choices.count > 1 {
+                    if server { dots(i) }
+                    else { thumbnails(i) }
+                }
+            }
+            .task(id: source.id + ":" + (title.item.tmdbID.map(String.init) ?? "")) {
+                info = nil
+                details = nil
+                guard let client = model.server(source.serverID)?.client else { return }
+                let data = try? await client.item(source.item.id)
+                guard !Task.isCancelled else { return }
+                info = data
+                if let tmdb = model.tmdb, let ref = title.item.tmdbRef {
+                    let detail = try? await tmdb.details(ref)
+                    guard !Task.isCancelled else { return }
+                    details = detail
+                }
+            }
+            .onChange(of: choices.first?.id) { chosen = nil }
         }
     }
-}
 
-enum HeroMeta {
-    /// 「2005-03-24」「美国」「9 季」「每集约 22 分钟」。
-    static func parts(_ t: TMDBTitle?, isSeries: Bool, fallbackYear: Int? = nil, fallbackRuntime: String? = nil,
-                      seasonCount: Int? = nil) -> [String] {
-        var parts: [String] = []
-        if let date = t?.releaseDate { parts.append(date) } else if let y = t?.year ?? fallbackYear { parts.append(String(y)) }
-        let regions = (t?.countries ?? []).prefix(2).map { Locale(identifier: "zh_CN").localizedString(forRegionCode: $0) ?? $0 }
-        if !regions.isEmpty { parts.append(regions.joined(separator: " / ")) }
-        if isSeries, let n = t?.seasonCount ?? seasonCount { parts.append("\(n) 季") }
-        if let m = t?.runtimeMinutes { parts.append(isSeries ? "每集约 \(m) 分钟" : "\(m) 分钟") }
-        else if let r = fallbackRuntime, !isSeries { parts.append(r) }
-        if parts.isEmpty, let genre = t?.genres.first { parts.append(genre) }
-        return parts
+    private func select(_ i: Int) {
+        guard !choices.isEmpty else { return }
+        chosen = choices[(i + choices.count) % choices.count].id
+    }
+    private func dots(_ current: Int) -> some View {
+        HStack(spacing: 9) {
+            IconAction("chevron.left", "上一部新片", diameter: 30, style: .glass, size: 13) { select(current - 1) }
+            HStack(spacing: 0) {
+                ForEach(choices.indices, id: \.self) { i in
+                    Button { select(i) } label: {
+                        Capsule().fill(.white.opacity(i == current ? 1 : 0.46))
+                            .frame(width: i == current ? 19 : 6, height: 6)
+                            .padding(.horizontal, 4).padding(.vertical, 12).contentShape(Rectangle())
+                    }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel(choices[i].item.cardTitle)
+                }
+            }
+            IconAction("chevron.right", "下一部新片", diameter: 30, style: .glass, size: 13) { select(current + 1) }
+        }.frame(height: 39)
+    }
+    private func thumbnails(_ current: Int) -> some View {
+        HStack(spacing: 9) {
+            ForEach(choices.indices, id: \.self) { i in
+                let entry = browse.index.parent(of: choices[i])
+                Button { select(i) } label: {
+                    MediaArtwork(url: entry.image(in: model, width: 300), ratio: 1.72, radius: 5, pixels: 200)
+                        .frame(width: layout.compact ? 46 : 62)
+                        .padding(3)
+                        .opacity(i == current ? 1 : 0.65)
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(i == current ? .white : .clear, lineWidth: 1.5))
+                }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel("切换至" + entry.item.cardTitle)
+            }
+        }.frame(height: 44)
     }
 }
 
-/// 大图：铺满给定区域，左侧和底部压暗，保证上面的白字看得清。
-/// 图片比区域高时不居中裁切，而是让人脸或画面主体落在上半部分看得见的地方。
-struct HeroBackdrop: View {
+private struct HeroBackdrop: View {
     let url: URL?
-    var nextURL: URL?
-    /// 底部渐隐到的颜色；nil 表示压成黑色。
-    var fadeTo: Color?
-    var onTintChange: ((ArtworkColor?) -> Void)?
+    let nextURL: URL?
+    let detail: Bool
+    let server: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var artwork: DecodedImage?
     @State private var artworkURL: URL?
-    @State private var focus = BackdropFocus.fallback
-
-    /// 焦点在区域里的目标位置：水平居中，竖直放在上部，避开底部的片名和简介。
+    @State private var focus: CGPoint?
     private static let target = CGPoint(x: 0.5, y: 0.32)
 
     var body: some View {
-        // 图片放在 overlay 里，按比例填满时不会把外面的布局撑宽。
-        Color.clear
-            .overlay {
-                GeometryReader { geometry in
-                    ZStack(alignment: .topLeading) {
-                        if let artwork {
-                            let image = focusedImage(artwork.cgImage, in: geometry.size)
-                                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-                                .clipped()
-                            image
-                                .overlay {
-                                    // 复用原图和裁切焦点，磨砂只作用于详情页背景。
-                                    if fadeTo != nil {
-                                        image.blur(radius: 24, opaque: true)
-                                            .mask(LinearGradient(stops: [
-                                                .init(color: .clear, location: 0.30),
-                                                .init(color: .black.opacity(0.3), location: 0.44),
-                                                .init(color: .black, location: 0.61)
-                                            ], startPoint: .top, endPoint: .bottom))
-                                    }
-                                }
-                                .id(artworkURL)
-                                .transition(.opacity)
-                        }
-                    }
-                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-                }
+        GeometryReader { geo in
+            let size = CGSize(width: geo.size.width * (server ? 0.78 : 0.82), height: geo.size.height)
+            if let artwork {
+                focusedImage(artwork.cgImage, in: size)
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+                    .clipped().offset(x: geo.size.width - size.width)
+                    .id(artworkURL).transition(.opacity)
             }
-            .clipped()
-            .overlay {
-                LinearGradient(stops: [.init(color: .black.opacity(0.45), location: 0), .init(color: .clear, location: 0.45)],
-                               startPoint: .leading, endPoint: .trailing)
+        }
+        .background(Pixon.black)
+        .overlay {
+            LinearGradient(stops: [
+                .init(color: Pixon.black, location: server ? 0.24 : 0.20),
+                .init(color: Pixon.black.opacity(detail ? 0.82 : 0.64), location: 0.35),
+                .init(color: .clear, location: detail ? 0.76 : 0.66)
+            ], startPoint: .leading, endPoint: .trailing)
+        }
+        .overlay {
+            LinearGradient(stops: [
+                .init(color: Pixon.black, location: 0),
+                .init(color: Pixon.black.opacity(0.41), location: 0.19),
+                .init(color: .clear, location: server ? 0.44 : 0.56)
+            ], startPoint: .bottom, endPoint: .top)
+        }
+        .accessibilityHidden(true)
+        .task(id: [url, nextURL]) {
+            guard let url else { artwork = nil; artworkURL = nil; return }
+            let loaded = try? await ImagePipeline.shared.backdrop(for: url, next: nextURL)
+            guard !Task.isCancelled else { return }
+            // 首帧直接按设计稿的焦点展示。人脸识别较慢时也不阻挡出图。
+            guard let loaded else { artwork = nil; artworkURL = nil; return }
+            withAnimation(reduceMotion || artwork == nil ? nil : .easeInOut(duration: 0.18)) {
+                artwork = loaded
+                artworkURL = url
+                focus = nil
             }
-            .overlay {
-                // 最后一层盖住左侧暗角，滚动放大后底边也与详情页底色完全一致。
-                if let fadeTo {
-                    LinearGradient(stops: [
-                        .init(color: .black.opacity(0.22), location: 0),
-                        .init(color: .clear, location: 0.18),
-                        .init(color: fadeTo.opacity(0.10), location: 0.32),
-                        .init(color: fadeTo.opacity(0.56), location: 0.54),
-                        .init(color: fadeTo.opacity(0.78), location: 0.73),
-                        .init(color: fadeTo, location: 0.97)
-                    ], startPoint: .top, endPoint: .bottom)
-                } else {
-                    LinearGradient(stops: [.init(color: .black.opacity(0.25), location: 0),
-                                           .init(color: .clear, location: 0.2),
-                                           .init(color: .clear, location: 0.38),
-                                           .init(color: .black.opacity(0.5), location: 0.66),
-                                           .init(color: .black.opacity(0.8), location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                }
-            }
-            .accessibilityHidden(true)
-            .task(id: [url, nextURL]) {
-                guard let url else {
-                    artwork = nil
-                    artworkURL = nil
-                    onTintChange?(nil)
-                    return
-                }
-                let loaded = try? await ImagePipeline.shared.backdrop(for: url, next: nextURL)
-                guard !Task.isCancelled else { return }
-                // 焦点和图片一起换上，避免先居中显示再跳到焦点。
-                let point = if let loaded { await BackdropFocus.shared.point(for: loaded.cgImage, url: url) }
-                    else { BackdropFocus.fallback }
-                let tint: ArtworkColor? = if let loaded, onTintChange != nil {
-                    await ImagePipeline.shared.dominantColor(in: loaded)
-                } else { nil }
-                guard !Task.isCancelled else { return }
-                // 原图加载完成后再交叉淡化，切换时保留上一张，避免中途闪空白。
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.65)) {
-                    artwork = loaded
-                    artworkURL = url
-                    focus = point
-                    onTintChange?(tint)
-                }
-            }
+            let point = await BackdropFocus.shared.point(for: loaded.cgImage, url: url)
+            guard !Task.isCancelled, artworkURL == url else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { focus = point }
+        }
     }
 
     /// 等比放大到铺满，再平移让焦点尽量落在目标位置；平移不会露出图片以外的空白。
     private func focusedImage(_ image: CGImage, in size: CGSize) -> some View {
-        let imageWidth = Double(image.width), imageHeight = Double(image.height)
+        let imageWidth = CGFloat(image.width), imageHeight = CGFloat(image.height)
         let scale = max(size.width / imageWidth, size.height / imageHeight)
         let width = imageWidth * scale, height = imageHeight * scale
-        func offset(_ target: Double, _ focus: Double, length: Double, container: Double) -> Double {
+        func offset(_ target: CGFloat, _ focus: CGFloat, length: CGFloat, container: CGFloat) -> CGFloat {
             min(max(container * target - focus * length, container - length), 0)
         }
+        let x = offset(Self.target.x, focus?.x ?? 0.5, length: width, container: size.width)
+        let base: CGFloat = server ? 0.37 : detail ? 0.29 : 0.17
+        let preferred = (size.height - height) * base
+        let detected = offset(Self.target.y, focus?.y ?? base, length: height, container: size.height)
+        // 不让高对比背景或片中字幕把人物推入顶部导航。
+        let y = focus == nil ? preferred : min(preferred + 14, max(preferred - (server ? 3 : 14), detected))
         return Image(decorative: image, scale: 1)
             .resizable()
             .frame(width: width, height: height)
-            .offset(x: offset(Self.target.x, focus.x, length: width, container: size.width),
-                    y: offset(Self.target.y, focus.y, length: height, container: size.height))
+            .offset(x: x, y: y)
     }
 }

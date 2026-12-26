@@ -4,22 +4,11 @@ import LearningCore
 import MediaServerKit
 import PlaybackKit
 import SwiftUI
+import TMDBKit
 
-enum StudySection: String, CaseIterable {
-    case courses = "在学", words = "生词本", sentences = "收藏的句子", calendar = "学习日历"
-
+enum StudySection: String {
+    case courses = "在学", words = "生词", sentences = "台词", calendar = "学习日历", discover = "按难度选片"
     var isNotebook: Bool { self == .words || self == .sentences }
-    var groupTitle: String { isNotebook ? "笔记本" : "学习中心" }
-    var tabs: [StudySection] { isNotebook ? [.words, .sentences] : [.courses, .calendar] }
-
-    var icon: String {
-        switch self {
-        case .courses: "play.rectangle"
-        case .words: "book.closed"
-        case .sentences: "text.quote"
-        case .calendar: "calendar"
-        }
-    }
 }
 
 extension EmbyItem {
@@ -35,77 +24,6 @@ private extension AppModel {
     }
 }
 
-/// 只在已有学习记录时展示，继续学习使用独立的学习位置。
-struct HomeStudyStrip: View {
-    let showStudy: (StudySection) -> Void
-    @Environment(AppModel.self) private var model
-    @Environment(\.contentLeadingInset) private var inset
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var reviewing = false
-    @State private var today = Calendar.current.startOfDay(for: .now)
-
-    var body: some View {
-        let study = model.study
-        if !study.courses.isEmpty || !study.words.isEmpty || !study.sentences.isEmpty || !study.days.isEmpty {
-            let course = model.currentCourse
-            HStack(spacing: 0) {
-                action(course == nil ? "学习中心" : "继续学习", value: course?.source.title ?? "查看在学影片",
-                       icon: "play.circle.fill") {
-                    guard let course else { showStudy(.courses); return }
-                    model.showPlayer(.study(serverID: course.source.serverID, itemID: course.source.itemID,
-                                            position: course.position), using: openWindow)
-                }
-                Divider().frame(height: 32)
-                reviewAction
-                Divider().frame(height: 32)
-                action("今日学习", value: studyDuration(study.days[today]?.seconds ?? 0), icon: "calendar") {
-                    showStudy(.calendar)
-                }
-            }
-            .rexGlass()
-            .padding(.leading, inset)
-            .padding(.trailing, RexChrome.contentTrailing)
-            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-                today = Calendar.current.startOfDay(for: .now)
-            }
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                if phase == .active { today = Calendar.current.startOfDay(for: .now) }
-            }
-            .sheet(isPresented: $reviewing) { DailyReview(study: study, today: today) }
-        }
-    }
-
-    private var reviewAction: some View {
-        let plan = model.study.reviewPlan(on: today)
-        let available = model.study.reviewError == nil && !plan.due.isEmpty
-        let status = plan.completed > 0 ? "已完成 \(plan.completed) 个词" : "查看生词本"
-        return action("每日复习", value: available ? "\(plan.due.count) 个词待复习" : status,
-                      icon: "rectangle.stack.fill", highlighted: available) {
-            if available { reviewing = true } else { showStudy(.words) }
-        }
-    }
-
-    private func action(_ title: String, value: String, icon: String, highlighted: Bool = false, perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 19)).frame(width: 24)
-                    .foregroundStyle(highlighted ? Color.orange : Color.primary)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.75))
-                    Text(value).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 18)
-            .frame(maxWidth: .infinity, minHeight: 70)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(ClickablePlainButtonStyle())
-    }
-}
-
 /// 页面之间切换时保留各自的搜索条件、日期及本次窗口已获取的剧照。
 @MainActor @Observable
 final class StudyPageState {
@@ -114,6 +32,8 @@ final class StudyPageState {
     }
 
     var forms: [UUID: String] = [:]
+    var wordSelection: UUID?
+    var lineSelection: UUID?
     var wordQuery = ""
     var sentenceQuery = ""
     var filter = WordFilter.all
@@ -127,62 +47,44 @@ struct StudyPage: View {
     let searchLibrary: () -> Void
     let show: (StudySection) -> Void
     @Environment(AppModel.self) private var model
-    @Environment(\.contentLeadingInset) private var inset
-    @Environment(\.theme) private var theme
+    @Environment(LibraryBrowser.self) private var browse
+    @Environment(\.libraryLayout) private var layout
     @Environment(\.openWindow) private var openWindow
     @State private var removed: [StudyNote] = []
     @State private var missingServer = false
-    @State private var reviewing = false
     @State private var today = Calendar.current.startOfDay(for: .now)
-    @Environment(\.scenePhase) private var scenePhase
     @State private var speaker: AVSpeechSynthesizer?
+    @State private var clip: StudyNote?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var study: StudyLibrary { model.study }
     private var notes: [StudyNote] { page == .words ? study.words : study.sentences }
     private var query: Binding<String> { page == .words ? $state.wordQuery : $state.sentenceQuery }
+    private var selection: Binding<UUID?> { page == .words ? $state.wordSelection : $state.lineSelection }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            header
-            if let message = study.errorMessage { Label(message, systemImage: "exclamationmark.triangle") }
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeading(title: "学习空间") { EmptyView() }
+            header.padding(.horizontal, layout.pad).padding(.bottom, 26)
+            if let message = study.errorMessage {
+                Label(message, systemImage: "exclamationmark.triangle").padding(.horizontal, layout.pad)
+            }
             ScrollView {
-                VStack(alignment: .leading, spacing: theme.metrics.space(6)) {
+                VStack(alignment: .leading, spacing: 24) {
                     switch page {
                     case .courses: courses
                     case .words, .sentences: notebook
                     case .calendar: StudyCalendar(study: study, selection: $state.date, play: play)
+                    case .discover: DiscoverPage()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 72)
-            }
-            .scrollIndicators(.hidden)
-            .id(page)
+                .padding(.horizontal, layout.pad).padding(.bottom, 48)
+            }.scrollIndicators(.never).id(page)
         }
+        .background(Pixon.base)
         .buttonStyle(ClickablePlainButtonStyle())
-        .overlay(alignment: .bottom) {
-            if let last = removed.last {
-                HStack(spacing: 18) {
-                    Text(last.word.map { "已移除 \($0)" } ?? "已取消收藏").lineLimit(1)
-                    Button("撤销") {
-                        study.restore(last)
-                        if study.errorMessage == nil { _ = removed.popLast() }
-                    }.fontWeight(.bold)
-                }
-                .padding(.horizontal, 20).frame(height: 44)
-                .background(.regularMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
-                .padding(.bottom, 20)
-                .task(id: last.id) {
-                    do { try await Task.sleep(for: .seconds(7)) } catch { return }
-                    removed.removeAll()
-                }
-            }
-        }
-        .frame(maxWidth: 1200)
-        .padding(.leading, inset)
-        .padding(.trailing, RexChrome.contentTrailing)
-        .padding(.top, theme.metrics.space(10))
+        .overlay(alignment: .bottom) { undo }
         .task(id: page == .words ? study.words.map(\.id) : []) {
             guard page == .words else { return }
             let forms = await WordForms.identify(study.words, known: state.forms)
@@ -194,59 +96,51 @@ struct StudyPage: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { today = Calendar.current.startOfDay(for: .now) }
         }
-        .sheet(isPresented: $reviewing) {
-            DailyReview(study: study, today: today)
-        }
+        .sheet(item: $clip) { NotePlayback(note: $0) }
         .onDisappear { speaker?.stopSpeaking(at: .immediate) }
         .onChange(of: page) { speaker?.stopSpeaking(at: .immediate) }
-        .alert("找不到原资源库", isPresented: $missingServer) {
+        .alert("找不到原服务器", isPresented: $missingServer) {
             Button("知道了") {}
-        } message: { Text("请先重新连接收藏时使用的资源库和账号。") }
+        } message: { Text("请先重新连接收藏时使用的服务器和账号。") }
     }
 
-    private func tabTitle(_ tab: StudySection) -> String {
-        let count = switch tab {
-        case .courses: study.courses.count
-        case .words: study.words.count
-        case .sentences: study.sentences.count
-        case .calendar: 0
+    @ViewBuilder private var undo: some View {
+        if let note = removed.last {
+            HStack(spacing: 16) {
+                Text(note.word.map { "已移除 \($0)" } ?? "已取消收藏")
+                Button("撤销") {
+                    study.restore(note)
+                    if study.errorMessage == nil { _ = removed.popLast() }
+                }.foregroundStyle(Pixon.accent)
+            }
+            .padding(.horizontal, 18).frame(height: 43).background(.regularMaterial, in: Capsule())
+            .padding(.bottom, 20)
+            .task(id: note.id) {
+                do { try await Task.sleep(for: .seconds(7)) } catch { return }
+                removed.removeAll()
+            }
         }
-        return count > 0 ? "\(tab.rawValue)  \(count)" : tab.rawValue
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Text(page.groupTitle).themedFont(.title1).accessibilityAddTraits(.isHeader)
-            Picker(page.groupTitle, selection: Binding(get: { page }, set: { show($0) })) {
-                ForEach(page.tabs, id: \.self) { tab in
-                    Text(tabTitle(tab)).tag(tab)
+        let due = study.reviewPlan(on: today).due.count
+        return HStack(spacing: 28) {
+            ForEach([StudySection.courses, .words, .calendar, .discover], id: \.self) { tab in
+                let active = page == tab || (tab == .words && page == .sentences)
+                Button { show(tab) } label: {
+                    Text(tab == .words ? "笔记" : tab.rawValue)
+                        .font(.system(size: 15, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Pixon.text : Pixon.muted)
+                        .frame(height: 42)
+                        .overlay(alignment: .bottom) { Capsule().fill(active ? Pixon.accent : .clear).frame(height: 2) }
                 }
             }
-            .pickerStyle(.segmented).labelsHidden().controlSize(.large)
-            .frame(minWidth: 190, idealWidth: 222, maxWidth: 260)
             Spacer()
-            if page == .calendar {
-                Button("今天") { state.date = Calendar.current.startOfDay(for: .now) }
-                    .buttonStyle(RexChipStyle(isSelected: true))
-            } else if page == .courses || notes.isEmpty {
-                if !study.courses.isEmpty {
-                    Button(action: searchLibrary) { Label("查找影片", systemImage: "magnifyingglass") }
-                        .buttonStyle(RexChipStyle(isSelected: true))
-                }
-            } else {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(page == .words ? "搜索单词、例句或片名" : "搜索原句、译文或片名", text: query)
-                        .textFieldStyle(.plain)
-                    if !query.wrappedValue.isEmpty {
-                        Button { query.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .accessibilityLabel("清空搜索")
-                    }
-                }
-                .padding(.horizontal, 14).frame(width: 256, height: 36).rexGlass(cornerRadius: 18)
+            if page != .courses && due > 0 {
+                Button("开始复习  \(due)") { browse.push(.review) }.buttonStyle(PixonButton(.selected))
             }
         }
-        .frame(height: 38)
+        .overlay(alignment: .bottom) { Rectangle().fill(Pixon.line).frame(height: 1) }
     }
 
     private func play(_ source: StudySource, _ position: Double?) {
@@ -266,147 +160,232 @@ struct StudyPage: View {
     }
 
     @ViewBuilder private var courses: some View {
-        if !study.words.isEmpty { reviewBanner }
         if let featured {
             cover(featured, large: true)
-            if study.courses.count > 1 {
-                Text("其他在学影片").themedFont(.title2)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 228), spacing: 16)], spacing: 16) {
-                    ForEach(study.courses.filter { $0.id != featured.id }) { cover($0, large: false) }
+        } else {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("选一部影片开始学习").font(.system(size: 26, weight: .bold))
+                Text("在影片详情的更多操作中加入在学，或在播放时打开逐句学习。").foregroundStyle(Pixon.muted)
+                HStack(spacing: 12) {
+                    Button("按难度选片") { show(.discover) }.buttonStyle(PixonButton(.selected))
+                    Button("搜索片库", action: searchLibrary).buttonStyle(PixonButton())
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
+                .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 14))
+        }
+        let plan = study.reviewPlan(on: today)
+        HStack(spacing: 15) {
+            Image(systemName: "square.stack.3d.up").font(.title2).foregroundStyle(Pixon.accent)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("今日复习").font(.system(size: 17, weight: .semibold))
+                Text(study.reviewError ?? (plan.due.isEmpty ? (plan.completed > 0 ? "今天已复习 \(plan.completed) 个词" : "今天暂无待复习的生词") :
+                    "用电影原声复习 \(plan.due.count) 个单词")).foregroundStyle(Pixon.muted)
+            }
+            Spacer()
+            if !plan.due.isEmpty {
+                Button { browse.push(.review) } label: { Label("开始复习", systemImage: "arrow.right") }
+                    .buttonStyle(PixonButton())
+            }
+        }
+        .padding(.bottom, 23).padding(.horizontal, 2).overlay(alignment: .bottom) { Divider() }
+        if !study.sentences.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionTitle("最近收藏") { show(.sentences) }
+                ForEach(study.sentences.prefix(3)) { note in
+                    NoteLine(note: note, replay: { clip = note }, remove: { remove(note) })
                 }
             }
-        } else {
-            hint("选择一部影片开始学习", "在详情页点击书本图标，或在播放时打开「字幕与学习」。")
+        }
+        if study.courses.count > 1 {
+            SectionTitle("其他在学影片")
+            LazyVGrid(columns: layout.columns(layout.landscapeCount), spacing: 16) {
+                ForEach(study.courses.filter { $0.id != featured?.id }) { cover($0, large: false) }
+            }
         }
     }
 
-    private func hint(_ title: String, _ description: String) -> some View {
-        VStack(spacing: 13) {
-            Image(systemName: page.icon).font(.system(size: 32, weight: .medium))
-                .frame(width: 72, height: 72).rexGlass(cornerRadius: 22)
-            Text(title).font(.title2.bold())
-            Text(description).font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("选择影片", action: searchLibrary).buttonStyle(RexPrimaryButtonStyle(height: 40)).padding(.top, 8)
-        }
-        .frame(maxWidth: .infinity, minHeight: 380)
+    private func remove(_ note: StudyNote) {
+        study.remove(note)
+        if study.errorMessage == nil { removed.append(note) }
     }
 
     @ViewBuilder private var notebook: some View {
-        if notes.isEmpty {
-            let words = page == .words
-            let title = words ? "收下第一个生词" : "收藏第一句台词"
-            let tip = words ? "在学习字幕中按住 ⌥ 点击单词，原句和出处会一起保存。" : "在学习字幕中按 F 收藏当前句，也可以点每行右侧的书签。"
-            if let featured {
-                cover(featured, large: true)
-                HStack(spacing: 16) {
-                    Image(systemName: words ? "plus.book.closed" : "bookmark").font(.title2)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(title).font(.headline)
-                        Text(tip).foregroundStyle(.secondary)
-                    }
-                }.padding(.horizontal, 4)
-            } else {
-                hint(title, tip)
-            }
-        } else {
+        HStack(spacing: 14) {
+            PixonSegments(values: [StudySection.words, .sentences],
+                          selection: Binding(get: { page }, set: { show($0) }),
+                          name: { $0 == .words ? "生词  \(study.words.count)" : "台词  \(study.sentences.count)" })
             if page == .words {
-                reviewBanner
-                HStack(spacing: 4) {
-                    ForEach(StudyPageState.WordFilter.allCases, id: \.self) { option in
-                        Button(option.rawValue) { state.filter = option }
-                            .buttonStyle(RexChipStyle(isSelected: option == state.filter, height: 32))
-                    }
-                }
+                Picker("学习状态", selection: $state.filter) {
+                    ForEach(StudyPageState.WordFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().frame(width: 100)
             }
-            let term = query.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let results = notes.filter { note in
+            Spacer()
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass")
+                TextField("搜索笔记", text: query).textFieldStyle(.plain)
+                if !query.wrappedValue.isEmpty {
+                    IconAction("xmark.circle.fill", "清空", diameter: 22) { query.wrappedValue = "" }
+                }
+            }.foregroundStyle(Pixon.muted).padding(.horizontal, 12).frame(width: 206, height: 33)
+                .background(Pixon.control, in: RoundedRectangle(cornerRadius: 9))
+        }
+        let term = query.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let results = notes.filter { note in
                 (page != .words || state.filter == .all || note.mastered == (state.filter == .mastered)) &&
                 (term.isEmpty || [note.word, state.forms[note.id], note.cue.text, note.translation, note.source.title]
                     .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(term) })
             }
-            if results.isEmpty {
-                VStack(spacing: 14) {
-                    Text("没有匹配的记录").font(.headline)
-                    Button("显示全部") {
-                        query.wrappedValue = ""
-                        state.filter = .all
-                    }.buttonStyle(RexChipStyle(isSelected: true))
-                }.frame(maxWidth: .infinity, minHeight: 200)
-            }
-            LazyVStack(spacing: 0) {
-                if page == .words {
-                    ForEach(WordForms.group(results, by: state.forms)) { group in
-                        if group.notes.count > 1 {
-                            DisclosureGroup {
-                                ForEach(group.notes) { note in noteRow(note) }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Text(group.id).font(.title3.bold())
-                                    Text(group.notes.compactMap(\.word).filter { $0.lowercased() != group.id }.joined(separator: "  ·  "))
-                                        .foregroundStyle(.secondary).lineLimit(1)
-                                    Spacer()
-                                    Text("\(group.notes.count) 个词形").foregroundStyle(.secondary)
-                                }
-                                .padding(.vertical, 18)
+        if let note = results.first(where: { $0.id == selection.wrappedValue }) ?? results.first {
+            HStack(alignment: .top, spacing: layout.compact ? 20 : 40) {
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        if page == .words {
+                            ForEach(WordForms.group(results, by: state.forms)) { group in
+                                if group.notes.count > 1 {
+                                    DisclosureGroup("\(group.id) · \(group.notes.count) 个词形") {
+                                        ForEach(group.notes) { row($0, active: note.id) }
+                                    }.padding(.vertical, 8)
+                                } else if let first = group.notes.first { row(first, active: note.id) }
                             }
-                            .padding(.horizontal, 14)
-                        } else if let note = group.notes.first {
-                            noteRow(note)
+                        } else {
+                            ForEach(results) { row($0, active: note.id) }
                         }
-                        Divider()
                     }
-                } else {
-                    ForEach(results) { note in
-                        noteRow(note)
-                        Divider()
-                    }
-                }
+                }.frame(width: max(315, layout.content * (layout.compact ? 0.49 : 0.52)), height: max(360, layout.height - 255))
+                noteDetail(note).id(note.id).frame(maxWidth: .infinity, alignment: .leading)
             }
+        } else if notes.isEmpty {
+            ContentUnavailableView(page == .words ? "收下第一个生词" : "收藏第一句台词",
+                                   systemImage: "bookmark",
+                                   description: Text(page == .words ? "在逐句学习中，按住 ⌥ 点击单词可保存生词和原句。" : "在逐句学习中，按 F 或点击书签收藏当前句。"))
+                .frame(height: 300)
+        } else {
+            ContentUnavailableView {
+                Label("没有匹配的记录", systemImage: "magnifyingglass")
+            } actions: {
+                Button("显示全部") { query.wrappedValue = ""; state.filter = .all }.buttonStyle(PixonButton())
+            }.frame(height: 300)
         }
     }
 
-    private func noteRow(_ note: StudyNote) -> some View {
-        StudyNoteRow(note: note, study: study, server: model.server(note.source.serverID)?.name,
-                     speaker: $speaker, play: { play(note.source, note.cue.range.start.seconds) },
-                     remove: {
-                         study.remove(note)
-                         if study.errorMessage == nil { removed.append(note) }
-                     })
+    private func row(_ note: StudyNote, active: UUID) -> some View {
+        let selected = active == note.id
+        return HStack(spacing: 11) {
+            IconAction("play", "回放原句", diameter: 31, style: .filled, size: 12) { clip = note }
+            Button { selection.wrappedValue = note.id } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(note.word ?? note.cue.text).font(.system(size: 15, weight: .semibold)).lineLimit(2)
+                        .foregroundStyle(selected ? Pixon.accent : Pixon.text)
+                    Text(note.word != nil ? note.cue.text : note.translation ?? note.source.title)
+                        .font(.system(size: 13)).lineLimit(1).foregroundStyle(Pixon.muted)
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            Button { play(note.source, note.cue.range.start.seconds) } label: {
+                HStack(spacing: 4) {
+                    Text(TimeFormat.clock(note.cue.range.start.seconds)).monospacedDigit()
+                    Image(systemName: "arrow.up.right").font(.caption)
+                }.foregroundStyle(Pixon.muted).font(.system(size: 12))
+            }.help("回到这句")
+        }.padding(13).background(selected ? Pixon.tint : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+            .overlay(alignment: .bottom) { if !selected { Divider() } }
     }
 
-    private var reviewBanner: some View {
-        let plan = study.reviewPlan(on: today)
-        return HStack(spacing: 16) {
-            Image(systemName: "rectangle.stack.fill").font(.title2).foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("每日复习").font(.headline)
-                if let error = study.reviewError {
-                    Text(error).foregroundStyle(.secondary)
-                } else if plan.due.isEmpty {
-                    Text(plan.completed == 0 ? "今天没有到期的生词" : "今日已完成 \(plan.completed) 个词")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("今日待复习 \(plan.due.count) 个  ·  已完成 \(plan.completed) 个").foregroundStyle(.secondary)
+    private func noteDetail(_ note: StudyNote) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text([model.server(note.source.serverID)?.name, note.source.title, TimeFormat.clock(note.cue.range.start.seconds)]
+                        .compactMap { $0 }.joined(separator: "  ·  ")).font(.system(size: 13)).foregroundStyle(Pixon.muted)
+                    HStack(spacing: 8) {
+                        Text(note.word ?? "收藏台词").font(.system(size: 26, weight: .bold))
+                        if let word = note.word {
+                            IconAction("speaker.wave.2", "朗读 " + word) {
+                                if speaker == nil { speaker = AVSpeechSynthesizer() }
+                                speaker?.stopSpeaking(at: .immediate)
+                                let utterance = AVSpeechUtterance(string: word)
+                                utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+                                speaker?.speak(utterance)
+                            }
+                        }
+                    }
+                }
+                Spacer()
+                IconAction("bookmark.fill", "移出笔记") { remove(note) }
+            }
+            if let word = note.word {
+                DictionaryMeaning(word: word, sentence: note.cue.text)
+            }
+            Button { clip = note } label: { StudyArtwork(source: note.source) }.accessibilityLabel("回放原句")
+            Text(note.cue.text).font(.system(size: 19, weight: .medium)).textSelection(.enabled)
+            if let translation = note.translation { Text(translation).font(.system(size: 15)).foregroundStyle(Pixon.muted) }
+            HStack {
+                Button { play(note.source, note.cue.range.start.seconds) } label: { Label("回到这句", systemImage: "book") }
+                    .buttonStyle(PixonButton())
+                if note.word != nil {
+                    Button(note.mastered ? "已掌握" : "标为掌握") { study.toggleMastery(note) }
+                        .buttonStyle(PixonButton(note.mastered ? .selected : .quiet))
                 }
             }
-            Spacer()
-            if !plan.due.isEmpty {
-                Button(plan.completed > 0 ? "继续复习" : "开始复习") {
-                    speaker?.stopSpeaking(at: .immediate)
-                    reviewing = true
-                }.buttonStyle(RexPrimaryButtonStyle(height: 38))
-            }
-        }
-        .rexCard()
+        }.padding(.leading, layout.compact ? 20 : 38)
+            .overlay(alignment: .leading) { Rectangle().fill(Pixon.line).frame(width: 1) }
     }
 }
 
-private struct DailyReview: View {
-    let study: StudyLibrary
-    let today: Date
-    @Environment(\.dismiss) private var dismiss
+struct NoteLine: View {
+    let note: StudyNote
+    var replay: () -> Void
+    var remove: (() -> Void)?
     @Environment(AppModel.self) private var model
-    @State private var revealed: UUID?
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        HStack(spacing: 16) {
+            IconAction("play", "回放原句", style: .filled, size: 12, action: replay)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(note.cue.text).font(.system(size: 15, weight: .medium)).lineLimit(2)
+                if let translation = note.translation { Text(translation).foregroundStyle(Pixon.muted).lineLimit(1) }
+            }
+            Spacer()
+            let time = note.cue.range.start.seconds
+            Button {
+                model.showPlayer(.study(serverID: note.source.serverID, itemID: note.source.itemID, position: time), using: openWindow)
+            } label: {
+                HStack(spacing: 7) {
+                    Text(note.source.title).lineLimit(1)
+                    Text(TimeFormat.clock(time)).monospacedDigit()
+                    Image(systemName: "arrow.up.right").font(.caption)
+                }.foregroundStyle(Pixon.muted).font(.system(size: 13))
+            }
+            .buttonStyle(ClickablePlainButtonStyle()).disabled(model.server(note.source.serverID) == nil)
+            if let remove { IconAction("bookmark.fill", "移出笔记", action: remove) }
+        }.padding(.bottom, 15).overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+private struct StudyArtwork: View {
+    let source: StudySource
+    var ratio: CGFloat = 16 / 9
+    @Environment(AppModel.self) private var model
+    @State private var url: URL?
+    var body: some View {
+        MediaArtwork(url: url, ratio: ratio, radius: 11, pixels: 1120)
+            .overlay { Image(systemName: "play.circle").font(.system(size: 44)).foregroundStyle(.white).shadow(radius: 6) }
+            .task(id: source.id) {
+                url = nil
+                guard let client = model.server(source.serverID)?.client,
+                      let item = try? await client.item(source.itemID), !Task.isCancelled else { return }
+                url = client.imageURL(for: item, type: item.kind == .episode ? .primary : .backdrop, maxWidth: 1120)
+                    ?? client.imageURL(for: item, type: .thumb, maxWidth: 1120)
+                    ?? client.imageURL(for: item, type: .primary, maxWidth: 1120)
+            }
+    }
+}
+
+struct NotePlayback: View {
+    let note: StudyNote
+    var hideAnswer = false
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     @State private var clip = ReviewClip()
 
     private var mainBusy: Bool {
@@ -414,113 +393,237 @@ private struct DailyReview: View {
     }
 
     var body: some View {
-        let plan = study.reviewPlan(on: today)
-        VStack(spacing: 18) {
-            HStack(spacing: 10) {
-                Text("每日复习").font(.title3.bold())
-                Text("\(plan.completed) / \(plan.total)").monospacedDigit().foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                Text(note.source.title + "  ·  原句回放").font(.system(size: 19, weight: .semibold)).lineLimit(1)
                 Spacer()
-                if let note = plan.due.first { clipControls(note) }
-                Button { clip.stop(); dismiss() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(RexIconButtonStyle(diameter: 30)).accessibilityLabel("关闭复习")
-                    .keyboardShortcut(.cancelAction)
+                IconAction("xmark", "关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            ProgressView(value: Double(plan.completed), total: Double(max(plan.total, 1))).tint(.orange)
-            if let note = plan.due.first, let word = note.word {
-                let showing = revealed == note.id
-                if let player = clip.engine {
-                    PlayerSurface(engine: player)
-                        .id(ObjectIdentifier(player))
-                        .frame(height: 196)
-                        .overlay {
-                            if clip.state == .loading || player.isWaitingForMedia {
-                                ProgressView("正在加载片段…").controlSize(.small)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(.black).environment(\.colorScheme, .dark)
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .allowsHitTesting(false)
-                } else if let message = clip.message {
-                    Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
-                }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        let prompt = note.reviewPrompt
-                        if !showing {
-                            Text(prompt == nil ? "回想这个词的意思" : "原句中缺了哪个词？")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        Text(showing ? note.cue.text : (prompt ?? word))
-                            .font(.system(size: 23, weight: .semibold)).lineSpacing(4)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if showing, let translation = note.translation {
-                            Text(translation).font(.system(size: 15)).foregroundStyle(.secondary)
-                        }
-                        Label(note.source.title + "  ·  " + TimeFormat.clock(note.cue.range.start.seconds),
-                              systemImage: "film").font(.subheadline).foregroundStyle(.secondary)
-                        if showing {
-                            Divider()
-                            Text(word).font(.title.bold()).foregroundStyle(.orange)
-                            DictionaryMeaning(word: word, sentence: note.cue.text)
+            Text([model.server(note.source.serverID)?.name, TimeFormat.clock(note.cue.range.start.seconds)].compactMap { $0 }.joined(separator: " · "))
+                .foregroundStyle(Pixon.muted)
+            if let player = clip.engine {
+                PlayerSurface(engine: player)
+                    .id(ObjectIdentifier(player)).frame(width: 492, height: 277)
+                    .overlay {
+                        if clip.state == .loading || player.isWaitingForMedia {
+                            ProgressView("正在加载片段…").controlSize(.small)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(.black).environment(\.colorScheme, .dark)
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: showing || clip.engine != nil ? 0 : 226, alignment: .leading)
-                    .padding(.vertical, 8)
-                }
-                .id(note.id)
-                if let error = study.reviewError {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                }
-                if showing {
-                    HStack(spacing: 16) {
-                        Button("忘了") { clip.stop(); study.review(note, remembered: false) }
-                            .buttonStyle(RexChipStyle(isSelected: true, height: 42))
-                        Button("记得") { clip.stop(); study.review(note, remembered: true) }
-                            .buttonStyle(RexPrimaryButtonStyle(height: 42))
-                    }
-                } else {
-                    Button("查看答案") { revealed = note.id }.buttonStyle(RexPrimaryButtonStyle(height: 42))
+                    .clipShape(RoundedRectangle(cornerRadius: 11)).allowsHitTesting(false)
+                HStack {
+                    ProgressView(value: min(1, max(0, (player.absoluteTime - note.cue.range.start.seconds) /
+                        max(0.1, note.cue.range.end.seconds - note.cue.range.start.seconds)))).tint(Pixon.accent)
+                    IconAction(player.isMuted ? "speaker.slash" : "speaker.wave.2", "切换片段声音") { player.isMuted.toggle() }
+                    IconAction("stop.fill", "停止回放") { clip.stop() }
                 }
             } else {
-                Spacer()
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 48)).foregroundStyle(.green)
-                Text("今日复习完成").font(.title2.bold())
-                Text("今天复习了 \(plan.completed) 个词").foregroundStyle(.secondary)
-                Spacer()
-                Button("完成") { dismiss() }.buttonStyle(RexPrimaryButtonStyle(height: 42))
+                Button(action: replay) { StudyArtwork(source: note.source) }.buttonStyle(ClickablePlainButtonStyle())
+                    .accessibilityLabel("重新回放").disabled(mainBusy)
+                if mainBusy { Text("暂停正片后可播放片段").foregroundStyle(Pixon.muted) }
+                else if let message = clip.message { Text(message).foregroundStyle(Pixon.muted) }
+                else { Button("重新回放", action: replay).buttonStyle(PixonButton()) }
             }
+            Text(hideAnswer ? (note.reviewPrompt ?? "回想这个词的意思") : note.cue.text).lineLimit(3).font(.headline)
+            if !hideAnswer, let translation = note.translation { Text(translation).foregroundStyle(Pixon.muted).lineLimit(2) }
         }
-        .padding(26)
-        .frame(width: 520, height: 510)
-        .onChange(of: plan.due.first?.id) { clip.stop() }
-        .onChange(of: mainBusy) { _, busy in if busy { clip.stop() } }
+        .padding(24).frame(width: 540).background(Pixon.panel)
+        .onAppear(perform: replay)
         .onDisappear { clip.stop() }
+        .onChange(of: mainBusy) { _, busy in if busy { clip.stop() } }
     }
 
-    @ViewBuilder private func clipControls(_ note: StudyNote) -> some View {
-        if mainBusy {
-            Text("暂停正片后可播放片段").font(.subheadline).foregroundStyle(.secondary)
-        } else if let player = clip.engine {
-            if clip.state == .playing {
-                Button { player.isMuted.toggle() } label: {
-                    Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+    private func replay() {
+        guard !mainBusy else { return }
+        clip.play(note, client: model.server(note.source.serverID)?.client, main: model.playbackEngine)
+    }
+}
+
+/// 生词复习沿用原来的每日计划和写入规则。答错的词在本轮末尾再练一次，不重复写复习记录。
+struct DailyReview: View {
+    @Environment(AppModel.self) private var model
+    @Environment(LibraryBrowser.self) private var browse
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.libraryLayout) private var layout
+    @State private var retry: [StudyNote] = []
+    @State private var revealed = false
+    @State private var clip: StudyNote?
+    @State private var count = 0
+
+    var body: some View {
+        let plan = model.study.reviewPlan()
+        let note = plan.due.first ?? retry.first
+        VStack(spacing: 14) {
+            HStack {
+                IconAction("chevron.left", "返回") { browse.back() }
+                SectionTitle("原句复习", size: 27)
+                Spacer()
+            }.padding(.horizontal, layout.pad).frame(height: 84)
+            ScrollView {
+                if let note {
+                    VStack(spacing: 18) {
+                        HStack {
+                            Text("余 \(plan.due.count + retry.count) 词").foregroundStyle(Pixon.muted)
+                            ProgressView(value: Double(plan.completed), total: Double(max(1, plan.total)))
+                                .tint(Pixon.accent).frame(width: 126)
+                            Spacer()
+                            Text(note.source.title + "   ·   " + TimeFormat.clock(note.cue.range.start.seconds))
+                                .foregroundStyle(Pixon.muted).lineLimit(1)
+                        }
+                        Button { clip = note } label: { StudyArtwork(source: note.source, ratio: 2.44) }
+                            .buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel("回放原句")
+                        Text(revealed ? note.cue.text : (note.reviewPrompt ?? "回想这个词的意思"))
+                            .font(.system(size: 23, weight: .semibold)).multilineTextAlignment(.center)
+                        if let translation = note.translation { Text(translation).font(.system(size: 15)).foregroundStyle(Pixon.muted) }
+                        if let error = model.study.reviewError { Text(error).foregroundStyle(.red) }
+                        if revealed {
+                            if let word = note.word {
+                                Text(word).font(.title2.bold()).foregroundStyle(Pixon.accent)
+                                DictionaryMeaning(word: word, sentence: note.cue.text).id(note.id)
+                            }
+                            HStack(spacing: 14) {
+                                Button("忘了，再来一次") { answer(note, remembered: false, repeatOnly: plan.due.isEmpty) }
+                                    .buttonStyle(PixonButton(height: 40))
+                                Button("记得") { answer(note, remembered: true, repeatOnly: plan.due.isEmpty) }
+                                    .buttonStyle(PixonButton(.selected, height: 40))
+                            }
+                        } else {
+                            Button("查看答案") { revealed = true }.buttonStyle(PixonButton(.selected, height: 40))
+                        }
+                    }.frame(maxWidth: min(680, max(490, layout.height * 0.75)))
+                } else {
+                    VStack(spacing: 22) {
+                        let next = browse.resume.first(where: { model.server($0.serverID)?.state == .online })
+                        if let next {
+                            MediaArtwork(url: next.image(in: model, width: 1280), ratio: 3.2, pixels: 1280)
+                            Text(next.item.cardTitle).foregroundStyle(Pixon.muted)
+                        }
+                        Text("本轮复习完成").font(.system(size: 28, weight: .bold))
+                        Text("已复习 \(count) 个词" + (next?.item.watchPosition.map { "，正片仍停在 " + $0 } ?? ""))
+                            .foregroundStyle(Pixon.muted)
+                        HStack(spacing: 15) {
+                            Button("回到学习空间") { browse.back() }.buttonStyle(PixonButton(height: 41))
+                            if let next {
+                                Button("继续观看") { next.play(in: model, openWindow: openWindow) }
+                                    .buttonStyle(PixonButton(.selected, height: 41))
+                            }
+                        }
+                    }.frame(maxWidth: 690)
                 }
-                .buttonStyle(RexIconButtonStyle(diameter: 30))
-                .accessibilityLabel(player.isMuted ? "打开片段声音" : "片段静音")
-            }
-            Button { clip.stop() } label: {
-                Label(clip.state == .loading ? "取消加载" : "停止片段", systemImage: "stop.fill")
-            }
-            .buttonStyle(RexChipStyle(isSelected: true, height: 32))
+            }.frame(maxWidth: .infinity)
+        }
+        .background(Pixon.base)
+        .sheet(item: $clip) { NotePlayback(note: $0, hideAnswer: !revealed) }
+    }
+
+    private func answer(_ note: StudyNote, remembered: Bool, repeatOnly: Bool) {
+        if repeatOnly {
+            retry.removeFirst()
         } else {
-            Button {
-                clip.play(note, client: model.server(note.source.serverID)?.client, main: model.playbackEngine)
-            } label: {
-                Label(clip.state == .finished ? "重播片段" : "播放原片片段", systemImage: "play.fill")
+            guard model.study.review(note, remembered: remembered) else { return }
+            count += 1
+        }
+        if !remembered { retry.append(note) }
+        revealed = false
+    }
+}
+
+private struct DiscoverPage: View {
+    @Environment(AppModel.self) private var model
+    @Environment(LibraryBrowser.self) private var browse
+    @Environment(\.libraryLayout) private var layout
+    @State private var level = "全部"
+    @State private var missing: CatalogEntry?
+
+    var body: some View {
+        let titles = model.recommendations.titles
+        let refs = titles.mapValues(\.ref)
+        let sections = HomeShelves(refs: refs, inLibrary: { model.match($0) != nil })
+        VStack(alignment: .leading, spacing: 21) {
+            PixonSegments(values: ["全部","A2","B1","B2","C1"], selection: $level) { value in
+                ["A2": "A2 入门","B1": "B1 进阶","B2": "B2 高阶","C1": "C1 熟练"][value] ?? value
             }
-            .buttonStyle(RexChipStyle(isSelected: true, height: 32))
-            .help("只播放这句台词，不改变续播位置")
+            if titles.isEmpty {
+                HStack {
+                    SectionTitle("按难度推荐")
+                    Spacer()
+                    if model.recommendations.isLoading { ProgressView().controlSize(.small) }
+                    if model.servers.isEmpty {
+                        Button("连接 Emby") { browse.showAdd = true }.buttonStyle(PixonButton(.selected))
+                    } else {
+                        Button("影视资料设置") { browse.select(.settings) }.buttonStyle(PixonButton())
+                    }
+                }
+                // 未配置 TMDB 或离线时仍可浏览内置选片清单，不把它伪装成已经入库的影片。
+                LazyVStack(spacing: 0) {
+                    ForEach(LearningCatalog.allEntries.filter { level == "全部" || $0.level == level }) { entry in
+                        Button {
+                            if model.servers.isEmpty { missing = entry }
+                            else { browse.search(); browse.searchTerm = entry.title }
+                        } label: {
+                            HStack(spacing: 18) {
+                                Text(entry.level).foregroundStyle(Pixon.accent)
+                                    .frame(width: 42, height: 32).background(Pixon.tint, in: RoundedRectangle(cornerRadius: 8))
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(entry.title).font(.system(size: 16, weight: .semibold))
+                                    Text(entry.reason).foregroundStyle(Pixon.muted)
+                                }
+                                Spacer()
+                                Text(String(entry.year)).foregroundStyle(Pixon.muted)
+                                Image(systemName: model.servers.isEmpty ? "chevron.right" : "magnifyingglass")
+                            }.padding(.vertical, 16).contentShape(Rectangle())
+                        }.buttonStyle(ClickablePlainButtonStyle())
+                        Divider()
+                    }
+                }
+            }
+            group("片库已有", entries: sections.library, titles: titles)
+            group("更多推荐 · 暂未入库", entries: sections.discover, titles: titles)
+        }.sheet(item: $missing) { entry in
+            VStack(alignment: .leading, spacing: 17) {
+                let info = titles[entry.id]
+                HStack {
+                    SectionTitle(info?.title ?? entry.title)
+                    Spacer()
+                    IconAction("xmark", "关闭") { missing = nil }
+                }
+                if let image = model.tmdb?.imageURL(info?.backdropPath, size: .original) {
+                    MediaArtwork(url: image, pixels: 940)
+                }
+                Text(entry.level + "   ·   " + entry.reason)
+                Text("已连接的片库中还没有这部作品。可换一部，或连接收录它的 Emby。").foregroundStyle(Pixon.muted)
+                HStack {
+                    Button("继续选片") { missing = nil }.buttonStyle(PixonButton())
+                    Button("连接 Emby") { missing = nil; browse.showAdd = true }.buttonStyle(PixonButton(.selected))
+                }
+            }.padding(22).frame(width: 486).background(Pixon.panel)
+        }
+    }
+
+    @ViewBuilder private func group(_ title: String, entries: [CatalogEntry], titles: [String: TMDBTitle]) -> some View {
+        let filtered = entries.filter { level == "全部" || $0.level == level }
+        if !filtered.isEmpty {
+            SectionTitle(title)
+            LazyVGrid(columns: layout.columns(layout.landscapeCount), spacing: 24) {
+                ForEach(filtered) { entry in
+                    let info = titles[entry.id]
+                    Button {
+                        if let ref = info?.ref, let match = model.match(ref) { browse.detail(match, scoped: false) }
+                        else { missing = entry }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            MediaArtwork(url: model.tmdb?.imageURL(info?.backdropPath ?? info?.posterPath, size: .original))
+                                .overlay(alignment: .bottomTrailing) {
+                                    Text(entry.level).font(.caption.bold()).foregroundStyle(.white)
+                                        .padding(5).background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 5)).padding(9)
+                                }
+                            Text(info?.title ?? entry.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            Text(entry.reason).font(.system(size: 13)).foregroundStyle(Pixon.muted).lineLimit(1)
+                        }
+                    }.buttonStyle(ClickablePlainButtonStyle())
+                }
+            }
         }
     }
 }
@@ -535,15 +638,25 @@ private struct StudyCover: View {
     @State private var hovered = false
     @Environment(\.theme) private var theme
 
+    @Environment(AppModel.self) private var model
+    @Environment(LibraryBrowser.self) private var browse
     private var action: String { course.position == nil ? "开始学习" : "继续学习" }
+
+    private var phrase: String? {
+        guard large, let at = course.position else { return nil }
+        return model.study.sentences.first {
+            $0.source.id == course.id && $0.cue.range.start.seconds <= at && at < $0.cue.range.end.seconds
+        }?.cue.text
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: large ? theme.metrics.radiusLg : theme.metrics.radiusMd, style: .continuous)
         let artwork = state.artwork[course.id]
+        let known = browse.index.match(serverID: course.source.serverID, itemID: course.source.itemID)
         Button(action: play) {
-            ZStack(alignment: .bottomLeading) {
+            ZStack(alignment: large ? .leading : .bottomLeading) {
                 Color(white: 0.105)
-                if let url = artwork?.url {
+                if let url = artwork?.url ?? known?.image(in: model, width: 1920) {
                     GeometryReader { geo in
                         RemoteImage(url: url, maxPixelSize: large ? 1920 : 720, showsPlaceholder: false)
                             .frame(width: geo.size.width * (large ? 0.78 : 1), height: geo.size.height)
@@ -557,10 +670,14 @@ private struct StudyCover: View {
                 }
                 LinearGradient(colors: [.clear, .black.opacity(large ? 0.42 : 0.86)], startPoint: .top, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: large ? 14 : 6) {
-                    Text(server?.name ?? "未连接资源库").font(.subheadline.bold()).foregroundStyle(.white.opacity(0.8))
+                    let position = large ? course.position.map { "上次学到 " + TimeFormat.clock($0) } : nil
+                    Text([server?.name ?? "未连接服务器", position].compactMap { $0 }.joined(separator: "  ·  "))
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.8))
                     Text(course.source.title).font(.system(size: large ? 30 : 16, weight: .bold))
                         .lineLimit(2).minimumScaleFactor(0.8)
-                    if let seconds = course.position {
+                    if let phrase {
+                        Text(phrase).lineLimit(1).font(.system(size: 16)).foregroundStyle(.white.opacity(0.9))
+                    } else if !large, let seconds = course.position {
                         let duration = artwork?.duration
                         HStack(spacing: 10) {
                             if let duration, duration > 0 {
@@ -581,11 +698,12 @@ private struct StudyCover: View {
                 .padding(large ? 32 : 16)
                 .padding(.trailing, large ? 56 : 0)
             }
-            .frame(height: large ? 288 : 152)
+            .frame(height: large ? 270 : 152)
             .clipShape(shape)
             .overlay(shape.strokeBorder(.white.opacity(hovered ? 0.4 : 0.1)))
             .contentShape(shape)
         }
+        .buttonStyle(ClickablePlainButtonStyle())
         .environment(\.colorScheme, .dark)
         .accessibilityLabel(action + " " + course.source.title)
         .onHover { hovered = $0 }.hoverTransition(value: hovered)
@@ -608,81 +726,6 @@ private struct StudyCover: View {
     }
 }
 
-private struct StudyNoteRow: View {
-    let note: StudyNote
-    let study: StudyLibrary
-    let server: String?
-    @Binding var speaker: AVSpeechSynthesizer?
-    let play: () -> Void
-    let remove: () -> Void
-    @State private var lookup = false
-    @State private var hovered = false
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Button(action: play) { Image(systemName: "play.fill") }
-                .buttonStyle(RexIconButtonStyle(diameter: 38)).help("回到原片").accessibilityLabel("回到原片")
-            VStack(alignment: .leading, spacing: 7) {
-                if let word = note.word {
-                    HStack(spacing: 8) {
-                        Button { lookup = true } label: {
-                            HStack(spacing: 7) {
-                                Text(word).font(.system(size: 21, weight: .bold))
-                                Image(systemName: "book").font(.subheadline).foregroundStyle(.secondary)
-                            }
-                        }
-                        .help("查看释义")
-                        .popover(isPresented: $lookup) {
-                            LookupCard(lookup: WordLookup(word: word, sentence: note.cue.text, line: 0, index: 0),
-                                       translation: note.translation, save: nil) { lookup = false }
-                                .environment(\.colorScheme, .dark).foregroundStyle(.white)
-                        }
-                        Button {
-                            if speaker == nil { speaker = AVSpeechSynthesizer() }
-                            speaker?.stopSpeaking(at: .immediate)
-                            let utterance = AVSpeechUtterance(string: word)
-                            utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
-                            speaker?.speak(utterance)
-                        } label: {
-                            Image(systemName: "speaker.wave.2.fill").frame(width: 30, height: 30).contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("朗读 \(word)").help("朗读")
-                    }
-                }
-                Text(note.cue.text).font(.system(size: 16, weight: .medium)).textSelection(.enabled)
-                if let translation = note.translation {
-                    Text(translation).font(.system(size: 14)).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                Button(action: play) {
-                    HStack(spacing: 8) {
-                        Text(TimeFormat.clock(note.cue.range.start.seconds)).monospacedDigit()
-                            .padding(.horizontal, 7).padding(.vertical, 3).background(.primary.opacity(0.09), in: Capsule())
-                        Text([note.source.title, server].compactMap { $0 }.joined(separator: "  ·  ")).lineLimit(1)
-                    }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                }.help("从这句开始播放")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if note.word != nil {
-                Button { study.toggleMastery(note) } label: {
-                    Label(note.mastered ? "已掌握" : "标为掌握", systemImage: note.mastered ? "checkmark.circle.fill" : "circle")
-                }
-                .buttonStyle(RexChipStyle(isSelected: note.mastered, height: 34))
-                .help(note.mastered ? "恢复学习" : "标为掌握")
-            }
-            Button(action: remove) {
-                Image(systemName: note.word == nil ? "bookmark.fill" : "trash")
-                    .foregroundStyle(note.word == nil ? Color.orange : Color.secondary)
-                    .frame(width: 34, height: 34).contentShape(Rectangle())
-            }
-            .accessibilityLabel(note.word == nil ? "取消收藏" : "删除生词")
-            .help(note.word == nil ? "取消收藏" : "删除生词")
-        }
-        .padding(14)
-        .background(.primary.opacity(hovered ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 14))
-        .onHover { hovered = $0 }.hoverTransition(value: hovered)
-    }
-}
-
 private func studyDuration(_ seconds: Int) -> String {
     if seconds < 60 { return "\(seconds) 秒" }
     if seconds < 3600 { return "\(seconds / 60) 分钟" }
@@ -694,6 +737,7 @@ private struct StudyCalendar: View {
     @Binding var selection: Date
     let play: (StudySource, Double?) -> Void
     private let calendar = Calendar.current
+    @Environment(\.libraryLayout) private var layout
 
     private var month: Date { calendar.dateInterval(of: .month, for: selection)!.start }
     private var dates: [Date] {
@@ -709,9 +753,9 @@ private struct StudyCalendar: View {
         let active = Set(days.filter { study.days[$0] != nil || noteDates.contains($0) })
         let total = days.reduce(0) { $0 + (study.days[$1]?.seconds ?? 0) }
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 26) {
-                monthGrid(days, active, total).frame(minWidth: 414, maxWidth: 566)
-                agenda(words, sentences).frame(minWidth: 295, maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .top, spacing: 34) {
+                monthGrid(days, active, total).frame(width: max(410, (layout.content - 34) * 0.64))
+                agenda(words, sentences).frame(minWidth: 255, maxWidth: .infinity, alignment: .leading)
             }
             VStack(alignment: .leading, spacing: 24) {
                 monthGrid(days, active, total)
@@ -741,11 +785,12 @@ private struct StudyCalendar: View {
                     cell(day, active: active.contains(day))
                 }
             }
-        }.padding(20).rexGlass()
+        }.padding(.top, 12)
     }
 
     private func agenda(_ words: [StudyNote], _ sentences: [StudyNote]) -> some View {
         let day = study.days[selection]
+        let sources = day?.sources ?? []
         return VStack(alignment: .leading, spacing: 14) {
             Text(selection, format: .dateTime.month().day().weekday()).font(.title2.bold())
             Text("\(studyDuration(day?.seconds ?? 0))  ·  \(words.count) 个生词  ·  \(sentences.count) 句收藏")
@@ -754,10 +799,17 @@ private struct StudyCalendar: View {
             if day == nil && words.isEmpty && sentences.isEmpty {
                 Text("当天没有学习记录").foregroundStyle(.secondary).padding(.top, 6)
             }
-            ForEach(day?.sources ?? []) { source in
+            if let first = sources.first {
+                let point = study.courses.first { $0.id == first.id }?.position
+                Button { play(first, point) } label: { StudyArtwork(source: first) }
+                    .buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel("继续学习 " + first.title)
+                Text(first.title).font(.system(size: 17, weight: .semibold))
+                Button("继续学习") { play(first, point) }.buttonStyle(PixonButton())
+            }
+            ForEach(sources.dropFirst()) { source in
                 Button { play(source, study.courses.first { $0.id == source.id }?.position) } label: {
-                    Label(source.title, systemImage: "play.circle.fill").font(.headline)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(12).rexGlass(cornerRadius: 12)
+                    Label(source.title, systemImage: "play.circle").font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
                 }.help("继续学习")
             }
             ForEach(words + sentences) { note in
@@ -782,18 +834,19 @@ private struct StudyCalendar: View {
 
     private func cell(_ date: Date, active: Bool) -> some View {
         let selected = date == selection
-        let today = calendar.isDateInToday(date)
+        let duration = study.days[date]?.seconds ?? 0
         return Button { selection = date } label: {
-            Text(String(calendar.component(.day, from: date)))
-                .font(.system(size: 15, weight: selected || today ? .bold : .medium))
-                .frame(width: 40, height: 40)
-                .foregroundStyle(selected ? Color.black : Color.primary)
-                .background(selected ? Color.orange : .clear, in: Circle())
-                .overlay(Circle().strokeBorder(today ? Color.orange : .clear))
-                .overlay(alignment: .bottom) {
-                    if active { Circle().fill(selected ? Color.black : Color.orange).frame(width: 5, height: 5).padding(.bottom, 4) }
-                }
-                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            VStack(spacing: 7) {
+                Text(String(calendar.component(.day, from: date)))
+                    .font(.system(size: 15, weight: selected || calendar.isDateInToday(date) ? .bold : .medium))
+                Text(duration > 0 ? studyDuration(duration) : active ? "已收藏" : " ")
+                    .font(.system(size: 11)).foregroundStyle(Pixon.accent).lineLimit(1).minimumScaleFactor(0.76)
+            }
+            .frame(maxWidth: .infinity, minHeight: layout.compact ? 56 : 72)
+            .foregroundStyle(selected ? Pixon.accent : Pixon.text)
+            .background(selected ? Pixon.tint : Pixon.control, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Pixon.accent : .clear))
+            .contentShape(Rectangle())
         }
         .disabled(date > Date.now).opacity(date > Date.now ? 0.55 : 1)
         .accessibilityLabel(Text(date, format: .dateTime.month().day()))

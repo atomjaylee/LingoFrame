@@ -6,155 +6,96 @@ import SwiftUI
 import TMDBKit
 
 extension EnvironmentValues {
-    /// 当前页面所属的 Emby 服务器（资源库页、详情页、播放时用）。
     @Entry var embyClient: EmbyClient?
     @Entry var embyServerID: String?
-    /// 内容区左侧要让出的宽度（浮动侧边栏占的位置）。背景和大图仍然铺满整个窗口。
     @Entry var contentLeadingInset: Double = 24
 }
 
-/// 详情页的目标：可以只有 TMDB（推荐里资源库还没有的作品），也可以只有 Emby（没有 TMDB 编号的视频），通常两者都有。
-struct DetailTarget: Hashable {
-    var tmdb: TMDBRef?
-    var serverID: String?
-    var item: EmbyItem?
-}
-
-enum Route: Hashable {
-    case detail(DetailTarget)
-    case library(serverID: String, library: EmbyItem)
-    case server(String)
-}
-
-enum ShellSection: Hashable {
-    case home
-    case library
-    case search
-    case study(StudySection)
-}
-
-/// 主窗口：内容铺满整个窗口，左侧浮着一块 Rex 风格的半透明侧边栏，离窗口边缘 10 点。
 struct MainShell: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-
-    @State private var section: ShellSection = .home
+    @State private var browse = LibraryBrowser()
     @State private var studyState = StudyPageState()
-    @State private var path: [Route] = []
     @State private var window: NSWindow?
-    @State private var viewport = CGSize(width: 1440, height: 900)
     @AppStorage("sidebar.collapsed") private var collapsed = false
 
-    private var inset: Double {
-        (collapsed ? 128 : RexChrome.contentLeading - 12) * chromeScale
-    }
-
-    private var chromeScale: Double { min(1, max(0.8, viewport.width / 1440)) }
-    private var usesDarkChrome: Bool {
-        if case .detail = path.last { return true }
-        return section == .home && path.isEmpty && model.tmdb != nil
-    }
-    private var sidebarAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.12) }
-
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            NavigationStack(path: pushOnce) {
-                content
-                    .navigationDestination(for: Route.self) { route in
-                        destination(route).toolbar(.hidden, for: .windowToolbar)
+        @Bindable var browse = browse
+        GeometryReader { geo in
+            let layout = LibraryLayout(size: geo.size, collapsed: collapsed)
+            ZStack {
+                if model.servers.isEmpty && !browse.showExamples && browse.section == .home {
+                    WelcomeView(window: window)
+                } else {
+                    HStack(spacing: 0) {
+                        Sidebar(window: window, collapsed: $collapsed)
+                            .frame(width: layout.rail)
+                        NavigationStack(path: $browse.path) {
+                            content
+                                .navigationDestination(for: Route.self) { route in
+                                    destination(route).toolbar(.hidden, for: .windowToolbar)
+                                }
+                                .toolbar(.hidden, for: .windowToolbar)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .toolbar(.hidden, for: .windowToolbar)
-            }
-            .environment(\.contentLeadingInset, inset)
-
-            Sidebar(section: section, select: select)
-                .environment(\.colorScheme, usesDarkChrome ? .dark : colorScheme)
-                .foregroundStyle(usesDarkChrome ? .white : theme.colors.ink.color)
-                // 仅调整侧栏占用的空间，菜单文字、图标和点击区域保持原尺寸。
-                .frame(width: RexChrome.sidebarWidth * chromeScale,
-                       height: max(viewport.height - RexChrome.sidebarInset * 2 * chromeScale, 0), alignment: .topLeading)
-                .padding(RexChrome.sidebarInset * chromeScale)
-                .ignoresSafeArea(edges: .top)
-                .offset(x: collapsed ? -(RexChrome.sidebarWidth + RexChrome.sidebarInset * 2) * chromeScale : 0)
-                .opacity(collapsed ? 0 : 1)
-                .allowsHitTesting(!collapsed)
-                .accessibilityHidden(collapsed)
-                .animation(sidebarAnimation, value: collapsed)
-
-            WindowChromeControls(window: window, collapsed: collapsed) {
-                collapsed.toggle()
-            }
-            .environment(\.colorScheme, usesDarkChrome ? .dark : colorScheme)
-            .scaleEffect(chromeScale, anchor: .topLeading)
-            .padding(.leading, 20 * chromeScale)
-            .padding(.top, 10 * chromeScale)
-            .ignoresSafeArea(edges: .top)
-            .animation(sidebarAnimation, value: collapsed)
-
-            if !path.isEmpty {
-                Button {
-                    if !path.isEmpty { path.removeLast() }
-                } label: {
-                    Image(systemName: "chevron.left")
                 }
-                .buttonStyle(RexBackButtonStyle())
-                .accessibilityLabel("返回")
-                .scaleEffect(chromeScale)
-                // 展开时放在内容区左上角；折叠时避开固定的窗口控制区。
-                .padding(.leading, collapsed ? 148 * chromeScale : inset - 12 * chromeScale)
-                .padding(.top, 10 * chromeScale)
-                .ignoresSafeArea(edges: .top)
-                .animation(sidebarAnimation, value: collapsed)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .background(Pixon.base)
+            .environment(\.libraryLayout, layout)
+            .environment(\.contentLeadingInset, layout.pad)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: CGSize.self) {
-            CGSize(width: $0.size.width, height: $0.size.height + $0.safeAreaInsets.top)
-        } action: { viewport = $0 }
+        .ignoresSafeArea()
         .background(WindowAccessor { window = $0 })
+        .disabled(browse.showAdd)
+        .accessibilityHidden(browse.showAdd)
+        .overlay {
+            if browse.showAdd { AddServerDialog(isPresented: $browse.showAdd) }
+        }
+        .alert("服务器暂时离线", isPresented: Binding(get: { browse.showUnavailable != nil },
+              set: { if !$0 { browse.showUnavailable = nil } })) {
+            if let server = model.server(browse.showUnavailable) {
+                Button("重新连接") { Task { await server.refresh() } }
+            }
+            Button("返回", role: .cancel) {}
+        } message: { Text("已保留收藏和观看位置，连接成功后可继续观看。") }
+        .environment(browse)
+        .onExitCommand { browse.back() }
         .task { await model.refreshAll() }
-        // 调试路由不等资源库刷新完：服务器慢的时候也能马上打开要检查的页面。
+        .task(id: model.libraryRevision) { await browse.rebuild(model.servers) }
+        .task(id: model.browseRevision) { await browse.refreshResume(in: model) }
+        .task(id: model.tmdb.map(ObjectIdentifier.init)) {
+            if let tmdb = model.tmdb { await model.recommendations.load(using: tmdb) }
+        }
+        .onChange(of: model.servers.map(\.id)) { old, new in
+            if old.isEmpty && !new.isEmpty { browse.select(.home); browse.showExamples = false }
+            if new.isEmpty { browse.select(.home); browse.showExamples = false }
+            if let current = browse.scope, !new.contains(current) { browse.select(.home) }
+        }
         .task { await openDebugRoute() }
     }
 
-    /// 切到某个分区并回到它的根页面；已在这个分区的子页面时，再点一次也要回到根页面。
-    private func select(_ newSection: ShellSection) {
-        section = newSection
-        path = []
-    }
-
-    /// 连点卡片时系统会把同一页压入多次，用户要按好几次返回。相邻的相同页面只留一个。
-    private var pushOnce: Binding<[Route]> {
-        Binding(get: { path }, set: { new in
-            path = new.enumerated().filter { $0.offset == 0 || new[$0.offset - 1] != $0.element }.map(\.element)
-        })
-    }
-
     @ViewBuilder private var content: some View {
-        switch section {
-        case .home:
-            HomeView(openLibraryPage: { select(.library) }, windowHeight: viewport.height) { page in
-                if page == .calendar { studyState.date = Calendar.current.startOfDay(for: .now) }
-                select(.study(page))
-            }
-        case .library: LibraryPage()
-        case .search: SearchView()
+        switch browse.section {
+        case .home: HomeView()
+        case .library: LibraryPage().id(browse.libraryReset)
+        case .later: PersonalPage(history: false)
+        case .history: PersonalPage(history: true)
+        case .server(let id): ServerLibrariesView(serverID: id).id(id)
+        case .servers: ServerManager()
+        case .settings: SettingsView(embedded: true)
         case .study(let page):
-            StudyPage(page: page, state: studyState, searchLibrary: { select(.search) },
-                      show: { select(.study($0)) })
+            StudyPage(page: page, state: studyState, searchLibrary: { browse.search() },
+                      show: { browse.select(.study($0)) })
         }
     }
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
         switch route {
-        case .detail(let target):
-            ItemDetailView(target: target)
-        case .server(let serverID):
-            ServerLibrariesView(serverID: serverID)
+        case .detail(let target): ItemDetailView(target: target)
+        case .search: SearchView()
+        case .review: DailyReview()
         case .library(let serverID, let library):
             LibraryGridView(library: library)
                 .environment(\.embyClient, model.server(serverID)?.client)
@@ -171,22 +112,27 @@ struct MainShell: View {
         let server = model.servers.first
         switch parts.first {
         case "library":
-            select(.library)
+            browse.select(.library)
+            if parts.count > 1 { browse.showAdd = true }
         case "server":
-            if let server { path.append(Route.server(server.id)) }
+            if let server { browse.select(.server(server.id)) }
+        case "history": browse.select(.history)
+        case "later": browse.select(.later)
+        case "manage": browse.select(.servers)
+        case "search": browse.search()
+        case "study": browse.select(.study(.courses))
         case "grid":
             // 打开第一台服务器的第一个媒体库海报墙。
-            select(.library)
+            browse.select(.library)
             for _ in 0..<60 where server?.libraries.isEmpty ?? true { try? await Task.sleep(for: .seconds(1)) }
             if let server, let library = server.libraries.first {
-                path.append(Route.library(serverID: server.id, library: library))
+                browse.push(Route.library(serverID: server.id, library: library))
             }
         case "settings":
-            try? await Task.sleep(for: .seconds(1))
-            openSettings()
+            browse.select(.settings)
         case "detail":
             if let server, parts.count > 1, let item = try? await server.client.item(parts[1]) {
-                path.append(Route.detail(DetailTarget(tmdb: item.tmdbRef, serverID: server.id, item: item)))
+                browse.push(Route.detail(DetailTarget(tmdb: item.tmdbRef, serverID: server.id, item: item)))
             }
         case "series", "movie":
             // 等资源库片目读完，打开第 N 部（默认第一部）有 TMDB 编号的剧集或电影。
@@ -196,7 +142,7 @@ struct MainShell: View {
             let index = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
             if let server, items.indices.contains(index) {
                 let item = items[index]
-                path.append(Route.detail(DetailTarget(tmdb: item.tmdbRef, serverID: server.id, item: item)))
+                browse.push(Route.detail(DetailTarget(tmdb: item.tmdbRef, serverID: server.id, item: item)))
             }
         case "playtest", "resumetest":
             if let server {
@@ -292,7 +238,7 @@ struct MainShell: View {
             if parts.count > 2, let type = TMDBMediaType(rawValue: parts[1]), let id = Int(parts[2]) {
                 let ref = TMDBRef(type: type, id: id)
                 let match = model.match(ref)
-                path.append(Route.detail(DetailTarget(tmdb: ref, serverID: match?.serverID, item: match?.item)))
+                browse.push(Route.detail(DetailTarget(tmdb: ref, serverID: match?.serverID, item: match?.item)))
             }
         case "play":
             if let server, parts.count > 1 {
@@ -348,107 +294,205 @@ private struct WindowTrafficLights: View {
     }
 }
 
-/// 窗口控制区保持固定，侧边栏在它下方滑入滑出，避免收起时按钮跟着跳位。
-private struct WindowChromeControls: View {
+private struct Sidebar: View {
     let window: NSWindow?
-    let collapsed: Bool
-    let toggleSidebar: () -> Void
+    @Binding var collapsed: Bool
+    @Environment(AppModel.self) private var model
+    @Environment(LibraryBrowser.self) private var browse
+    @Environment(\.libraryLayout) private var layout
+
+    private var rowHeight: CGFloat { layout.height <= 680 ? 34 : layout.height <= 755 ? 37 : 41 }
+    private var condensed: Bool { layout.height < 756 }
 
     var body: some View {
-        HStack(spacing: 12) {
-            WindowTrafficLights(window: window)
-
-            Button(action: toggleSidebar) {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 50, height: 28)
-                    .contentShape(Rectangle())
+        let servers = browse.sorted(model.servers).filter { !browse.hidden.contains($0.storageID) }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                if !collapsed { WindowTrafficLights(window: window); Spacer() }
+                IconAction("sidebar.left", collapsed ? "展开侧边栏" : "收起侧边栏", diameter: 30, size: 15) {
+                    collapsed.toggle()
+                }
             }
-            .buttonStyle(ClickablePlainButtonStyle())
-            .accessibilityLabel(collapsed ? "展开侧边栏" : "收起侧边栏")
+            .frame(maxWidth: .infinity)
+            .padding(.leading, collapsed ? 0 : 6)
+            .frame(height: condensed ? 44 : 53)
+            Button { browse.select(.home) } label: {
+                HStack(spacing: 8) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable().scaledToFit().frame(width: condensed ? 36 : 42, height: condensed ? 36 : 42)
+                    if !collapsed {
+                        Text("Pixon").font(.system(size: 24, weight: .bold)).tracking(-0.9)
+                    }
+                }
+            }.buttonStyle(ClickablePlainButtonStyle())
+                .accessibilityLabel("Pixon 首页")
+                .frame(maxWidth: collapsed ? .infinity : nil)
+                .padding(.leading, collapsed ? 0 : 7)
+                .padding(.top, condensed ? 2 : 6).padding(.bottom, condensed ? 14 : 22)
 
+            let searchLabel = browse.scope.flatMap { model.server($0)?.name }.map { "搜索 " + $0 } ?? "搜索全部"
+            Button { browse.search() } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 14))
+                    if !collapsed {
+                        Text(searchLabel).font(.system(size: 13)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text("⌘ K").font(.system(size: 11))
+                    }
+                }
+                .foregroundStyle(browse.path.contains(.search) ? Pixon.text : Pixon.muted)
+                .padding(.horizontal, collapsed ? 0 : 11)
+                .frame(maxWidth: .infinity).frame(height: layout.height <= 680 ? 30 : 35)
+                .background(Pixon.control, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(browse.path.contains(.search) ? Pixon.muted : Pixon.line))
+                .contentShape(Rectangle())
+            }.buttonStyle(ClickablePlainButtonStyle())
+                .keyboardShortcut("k", modifiers: .command)
+                .accessibilityLabel(searchLabel).help(searchLabel + "  ⌘K")
+                .padding(.horizontal, collapsed ? 0 : 4)
+                .padding(.bottom, layout.height <= 680 ? 10 : condensed ? 16 : 23)
+
+            ScrollView {
+                VStack(spacing: 3) {
+                    row("首页", "house", .home)
+                    row("全部媒体库", "square.grid.2x2", .library)
+                    group("Emby", canAdd: true)
+                    ForEach(servers) { server in
+                        Button { browse.select(.server(server.id)) } label: {
+                            rowContent(server.name, selected: browse.scope == server.id, server: server)
+                        }.contextMenu {
+                            Button("刷新") { Task { await server.refresh() } }
+                            Button("在侧栏隐藏") { browse.toggleVisibility(server) }
+                            Button("管理服务器") { browse.select(.servers) }
+                        }
+                        .accessibilityLabel(server.name + (server.state == .offline ? "，离线" : ""))
+                        .help(server.name)
+                    }
+                    if servers.isEmpty && !model.servers.isEmpty { row("显示服务器", "eye.slash", .servers) }
+                    group("我的")
+                    row("稍后看", "bookmark", .later, count: browse.saved.count)
+                    row("观看记录", "clock.arrow.circlepath", .history)
+                    row("学习空间", "text.bubble", .study(.courses))
+                }
+            }
+            .scrollIndicators(.never)
+            Rectangle().fill(Pixon.line).frame(height: 1).padding(.top, 8).padding(.bottom, condensed ? 6 : 10)
+            row("管理服务器", "server.rack", .servers)
+            row("设置", "gearshape", .settings)
         }
-        .frame(height: 32)
+        .buttonStyle(ClickablePlainButtonStyle())
+        .padding(.horizontal, collapsed ? 12 : 14).padding(.bottom, 17)
+        .background(Pixon.sidebar)
+        .overlay(alignment: .trailing) { Rectangle().fill(Pixon.line).frame(width: 1) }
+        .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder private func group(_ title: String, canAdd: Bool = false) -> some View {
+        if collapsed {
+            Rectangle().fill(Pixon.line).frame(height: 1).padding(8)
+        } else {
+            HStack {
+                Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Pixon.muted)
+                Spacer()
+                if canAdd {
+                    IconAction("plus", "添加 Emby 服务器", diameter: 25, size: 14) { browse.showAdd = true }
+                }
+            }
+            .padding(.leading, 14).padding(.trailing, 5)
+            .frame(height: condensed ? 19 : 24)
+            .padding(.top, layout.height <= 680 ? 8 : condensed ? 13 : 18)
+            .padding(.bottom, 3)
+        }
+    }
+
+    private func row(_ name: String, _ icon: String, _ section: ShellSection, count: Int = 0) -> some View {
+        let isStudy: Bool = { if case .study = browse.section, case .study = section { return true }; return false }()
+        let selected = (browse.section == section || isStudy) && !browse.path.contains(.search)
+        return Button { browse.select(section) } label: {
+            rowContent(name, icon: icon, selected: selected, count: count)
+        }
+        .help(name)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func rowContent(_ title: String, icon: String = "", selected: Bool, count: Int = 0,
+                            server: ServerConnection? = nil) -> some View {
+        HStack(spacing: 12) {
+            if let server { ServerIcon(server: server) }
+            else { Image(systemName: icon).font(.system(size: 16)).frame(width: 20) }
+            if !collapsed {
+                Text(title).font(.system(size: 15, weight: selected ? .semibold : .regular)).lineLimit(1)
+                Spacer(minLength: 0)
+                if count > 0 { Text("\(count)").font(.system(size: 12)).foregroundStyle(Pixon.muted) }
+                if let server {
+                    if server.state == .offline {
+                        Text("离线").font(.caption).foregroundStyle(Pixon.muted)
+                    } else {
+                        Circle().fill(server.state == .online ? Pixon.online : Pixon.muted).frame(width: 6, height: 6)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, collapsed ? 0 : server == nil ? 14 : 11)
+        .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
+        .frame(height: rowHeight + (server != nil ? 3 : 0))
+        .background(selected ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .contentShape(Rectangle())
+        .modifier(SidebarHover())
     }
 }
 
-// MARK: - 侧边栏
+private struct SidebarHover: ViewModifier {
+    @State private var over = false
+    func body(content: Content) -> some View {
+        content.background(over ? Pixon.control : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .onHover { over = $0 }
+    }
+}
 
-/// 照抄 Rex：搜索 / 发现 / 学习三组，每行 40 高、15 号半粗字，选中行浅白底；设置固定在最底下。
-private struct Sidebar: View {
-    let section: ShellSection
-    let select: (ShellSection) -> Void
+struct ServerIcon: View {
+    let server: ServerConnection
+    var size: CGFloat = 25
     @Environment(AppModel.self) private var model
+    var body: some View {
+        let index = model.servers.firstIndex(where: { $0.id == server.id }) ?? 0
+        let colors = ["#614831", "#25465b", "#544166", "#36514b"]
+        Text(String(server.name.prefix(1)).uppercased())
+            .font(.system(size: size * 0.53, weight: .semibold)).foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(ColorToken(colors[index % colors.count]).color, in: RoundedRectangle(cornerRadius: size * 0.27))
+            .overlay(RoundedRectangle(cornerRadius: size * 0.27).strokeBorder(.white.opacity(0.13)))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct WelcomeView: View {
+    let window: NSWindow?
+    @Environment(LibraryBrowser.self) private var browse
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Color.clear
-                .frame(height: 32)
-                .padding(.bottom, 10)
-
-            row("搜索", icon: "magnifyingglass", isSelected: section == .search) { select(.search) }
-                .keyboardShortcut("k", modifiers: .command)
-            divider
-
-            groupLabel("发现")
-            row("首页", icon: "house", isSelected: section == .home) { select(.home) }
-            row("资源库", icon: "externaldrive", isSelected: section == .library,
-                trailing: model.servers.isEmpty ? nil : "\(model.servers.count)") { select(.library) }
-            divider
-
-            groupLabel("学习")
-            ForEach([StudySection.courses, .words], id: \.self) { page in
-                let selected = page.tabs.contains { section == .study($0) }
-                row(page.groupTitle, icon: page == .courses ? "graduationcap" : "books.vertical",
-                    isSelected: selected) { select(.study(page)) }
-            }
-
-            Spacer(minLength: 16)
-            SettingsLink { rowLabel("设置", icon: "gearshape", isSelected: false, trailing: nil) }
-                .buttonStyle(ClickablePlainButtonStyle())
+        ZStack(alignment: .bottomLeading) {
+            Pixon.black.overlay { Image("Welcome").resizable().scaledToFill() }.clipped()
+            LinearGradient(colors: [.black.opacity(0.76), .clear], startPoint: .bottom, endPoint: .top)
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(spacing: 12) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 91, height: 91)
+                    Text("Pixon").font(.system(size: 62, weight: .bold))
+                }
+                Text("接着看电影，逐句听原声。").font(.system(size: 23)).foregroundStyle(.white.opacity(0.86))
+                HStack(spacing: 14) {
+                    Button("连接 Emby") { browse.showAdd = true }.buttonStyle(PixonButton(.primary, height: 46, padding: 23, size: 15, radius: 23))
+                    Button("浏览示例片库  →") {
+                        browse.showExamples = true
+                        browse.select(.study(.discover))
+                    }.buttonStyle(PixonButton(.glass, height: 46, padding: 23, size: 15, radius: 23))
+                }
+            }.padding(.leading, 112).padding(.bottom, 102)
         }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 18)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .rexSidebarPanel()
-    }
-
-    private var divider: some View {
-        Rectangle().fill(RexChrome.separator.color).frame(height: 1)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 8)
-    }
-
-    private func groupLabel(_ text: String) -> some View {
-        Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(.primary.opacity(0.68))
-            .padding(.horizontal, 10)
-            .padding(.top, 4)
-            .padding(.bottom, 6)
-    }
-
-    private func row(_ title: String, icon: String, isSelected: Bool, trailing: String? = nil,
-                     action: @escaping () -> Void) -> some View {
-        Button(action: action) { rowLabel(title, icon: icon, isSelected: isSelected, trailing: trailing) }
-            .buttonStyle(ClickablePlainButtonStyle())
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func rowLabel(_ title: String, icon: String, isSelected: Bool, trailing: String?) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 17)).frame(width: 22)
-            Text(title)
-            Spacer()
-            if let trailing {
-                Text(trailing).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.68))
-            }
-        }
-        .font(.system(size: 15, weight: .semibold))
-        .padding(.horizontal, 10)
-        .frame(height: 40)
-        .background(isSelected ? RexChrome.rowSelected.color : .clear,
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .contentShape(Rectangle())
+        .foregroundStyle(.white).environment(\.colorScheme, .dark)
+        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+        .overlay(alignment: .topLeading) { WindowTrafficLights(window: window).padding(20) }
     }
 }
 
@@ -516,7 +560,7 @@ extension EmbyItem {
 
     var remainingMinutes: Int? {
         guard let total = runTimeTicks, total > 0, let pos = userData?.playbackPositionTicks, pos > 0 else { return nil }
-        return max(1, Int(Ticks.seconds(total - pos) / 60))
+        return max(1, Int(ceil(Ticks.seconds(total - pos) / 60)))
     }
 
     /// 剩余时长，比如「剩余 9 分钟」。
@@ -538,51 +582,5 @@ enum TimeFormat {
         let s = Int(seconds)
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
             : String(format: "%d:%02d", s / 60, s % 60)
-    }
-}
-
-/// 资源库里的一张卡片：单集和「继续观看」直接播，剧集和电影进详情。所属服务器从环境里取。
-struct ItemCard: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.embyClient) private var client
-    @Environment(\.embyServerID) private var serverID
-    @Environment(\.openWindow) private var openWindow
-    let item: EmbyItem
-    var landscape = false
-
-    private var play: PlayAction { PlayAction(openWindow: openWindow, model: model, serverID: serverID) }
-
-    var body: some View {
-        Group {
-            if landscape || item.kind == .episode {
-                Button { play(item) } label: { card }
-            } else {
-                NavigationLink(value: Route.detail(DetailTarget(tmdb: item.tmdbRef, serverID: serverID, item: item))) { card }
-            }
-        }
-        .buttonStyle(ClickablePlainButtonStyle())
-        .contextMenu {
-            if item.isPlayable {
-                Button("播放") { play(item) }
-                Button("从头播放") { play(item, resume: false) }
-            }
-        }
-    }
-
-    /// 横版卡片和首页「继续观看」一致：先取横版背景图，没有再退到缩略图，避免单集的竖版主图。
-    private var landscapeImageURL: URL? {
-        guard landscape else { return nil }
-        return client?.imageURL(for: item, type: .backdrop, maxWidth: 640)
-            ?? client?.imageURL(for: item, type: .thumb, maxWidth: 640)
-    }
-
-    private var card: some View {
-        MediaCard(title: item.cardTitle,
-                  code: item.kind == .episode ? item.episodeCode : nil,
-                  subtitle: landscape ? [item.remainingText ?? (item.progress == nil ? "下一集" : nil),
-                                      item.kind == .movie ? "电影" : nil].compactMap { $0 }.joined(separator: " · ")
-                      : (item.kind == .episode ? item.name : item.productionYear.map(String.init)),
-                  imageURL: landscapeImageURL ?? client?.imageURL(for: item, type: .primary, maxWidth: 360),
-                  progress: item.progress, isPlayed: item.isPlayed)
     }
 }

@@ -23,159 +23,156 @@ struct SettingsView: View {
     @State private var advancedNote: String?
     @State private var advancedNoteIsError = false
 
+    var embedded = false
+    @State private var tab = "播放"
+    @AppStorage("learning.subtitleMode") private var subtitleMode = SubtitleMode.bilingual
+
     var body: some View {
-        @Bindable var store = store
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-                settingsSection("外观", icon: "paintbrush.pointed") {
+        VStack(alignment: .leading, spacing: 0) {
+            if embedded { PageHeading(title: "设置") { EmptyView() } }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 19) {
+                    HStack(spacing: 21) {
+                        ForEach(["播放", "字幕与学习", "外观与资料"], id: \.self) { name in
+                            Button { tab = name } label: {
+                                Text(name).font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(tab == name ? Pixon.text : Pixon.muted)
+                                    .frame(height: 39)
+                                    .overlay(alignment: .bottom) {
+                                        Capsule().fill(tab == name ? Pixon.accent : .clear).frame(height: 2)
+                                    }
+                            }.buttonStyle(ClickablePlainButtonStyle())
+                                .accessibilityAddTraits(tab == name ? .isSelected : [])
+                        }
+                        Spacer()
+                        if tab == "播放" { Text("下次播放生效").foregroundStyle(Pixon.muted) }
+                    }
+                    .overlay(alignment: .bottom) { Divider() }
+                    VStack(spacing: 0) {
+                        if tab == "播放" { playback }
+                        else if tab == "字幕与学习" { learning }
+                        else { appearance }
+                    }
+                    .padding(.horizontal, 22)
+                    .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Pixon.line))
                     HStack {
-                        Text("外观模式")
-                        Spacer(minLength: 20)
-                        Picker("外观模式", selection: $store.appearance) {
-                            Text("跟随系统").tag(ThemeAppearance.system)
-                            Text("浅色").tag(ThemeAppearance.light)
-                            Text("深色").tag(ThemeAppearance.dark)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 280)
-                    }
+                        Text("Pixon")
+                        Spacer()
+                        Text("版本 \(AppModel.appVersion)")
+                    }.font(.system(size: 12)).foregroundStyle(Pixon.muted)
                 }
-                settingsSection("蓝光原盘", icon: "opticaldisc") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("默认进入方式")
-                            Text("没有可用的蓝光菜单时，自动播放正片")
-                                .font(.system(size: 12))
-                                .foregroundStyle(theme.colors.inkMuted.color)
-                        }
-                        Spacer(minLength: 20)
-                        Picker("默认进入方式", selection: $bluRayStart) {
-                            Text("正片").tag(BluRayStart.feature)
-                            Text("蓝光菜单").tag(BluRayStart.menu)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 200)
-                    }
-                }
-                settingsSection("音频输出模式", icon: "speaker.wave.2") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(audioOutputMode == .compatible ? "适合大多数电视和回音壁" : "适合支持多声道 PCM 的音响")
-                            Text(audioOutputMode == .compatible
-                                 ? "转换音轨时最高 5.1 声道，下次播放生效"
-                                 : "转换音轨时无损保留最多 7.1 声道，下次播放生效")
-                                .font(.system(size: 12))
-                                .foregroundStyle(theme.colors.inkMuted.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 20)
-                        Picker("音频输出模式", selection: $audioOutputMode) {
-                            Text("兼容（默认）").tag(AudioOutputMode.compatible)
-                            Text("无损").tag(AudioOutputMode.lossless)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 200)
-                    }
-                }
-                settingsSection("播放缓存", icon: "internaldrive") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("磁盘缓存上限")
-                            Text("普通视频和原盘共用，调整后下次播放生效")
-                                .font(.system(size: 12))
-                                .foregroundStyle(theme.colors.inkMuted.color)
-                        }
-                        Spacer(minLength: 20)
-                        Picker("磁盘缓存上限", selection: $playbackCacheLimit) {
-                            ForEach(PlaybackCacheLimit.allCases, id: \.self) { limit in
-                                let size = limit.rawValue < 1024 ? "\(limit.rawValue) MB" : "\(limit.rawValue / 1024) GB"
-                                Text(limit == .defaultLimit ? size + "（默认）" : size).tag(limit)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 160)
-                    }
-                }
-                settingsSection("影视资料", icon: "photo.on.rectangle.angled") {
-                    connectionRow
-                    if let connectionNote {
-                        Text(connectionNote)
-                            .font(.system(size: 12))
-                            .foregroundStyle(connectionOK == false ? theme.colors.danger.color : theme.colors.inkMuted.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Divider()
-                    HStack {
-                        Text("片名与简介语言")
-                        Spacer(minLength: 20)
-                        Picker("片名与简介语言", selection: Binding(
-                            get: { model.tmdbConfig.language },
-                            set: { language in
-                                var config = model.tmdbConfig
-                                config.language = language
-                                model.tmdbConfig = config
-                                resetConnectionStatus()
-                            }
-                        )) {
-                            Text("简体中文").tag("zh-CN")
-                            Text("繁體中文").tag("zh-TW")
-                            Text("English").tag("en-US")
-                        }
-                        .labelsHidden()
-                        .frame(width: 160)
-                        .disabled(isChecking)
-                    }
-                    Divider()
-                    DisclosureGroup("高级连接设置", isExpanded: $showsAdvanced) {
-                        advancedSettings.padding(.top, 14)
-                    }
-                }
-                HStack {
-                    Text("Pixon")
-                    Spacer()
-                    Text("版本 \(AppModel.appVersion)")
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(theme.colors.inkMuted.color)
-            }
-            .padding(28)
+                .frame(maxWidth: 870).padding(.horizontal, 30).frame(maxWidth: .infinity).padding(.top, embedded ? 10 : 22).padding(.bottom, 44)
+            }.scrollIndicators(.never).id(tab)
         }
         .font(.system(size: 13))
-        .background(Color(nsColor: .windowBackgroundColor))
-        .navigationTitle("设置")
-        .frame(width: 640, height: 540)
+        .frame(width: embedded ? nil : 760, height: embedded ? nil : 525)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Pixon.base)
         .onAppear(perform: loadAddresses)
     }
 
-    private var header: some View {
-        HStack(spacing: 14) {
-            Image(nsImage: NSApplication.shared.applicationIconImage)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("设置").font(.system(size: 24, weight: .semibold))
-                Text("外观、播放与影视资料")
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.colors.inkMuted.color)
+    private func row<Control: View>(_ symbol: String, _ title: String, _ note: String,
+                                    @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 15) {
+            Image(systemName: symbol).font(.system(size: 18)).frame(width: 24).foregroundStyle(Pixon.muted)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 15, weight: .semibold))
+                Text(note).foregroundStyle(Pixon.muted).fixedSize(horizontal: false, vertical: true)
             }
+            Spacer(minLength: 8)
+            control().fixedSize(horizontal: true, vertical: false)
+        }.padding(.vertical, 21)
+    }
+
+    @ViewBuilder private var playback: some View {
+        row("play.rectangle.on.rectangle", "自动播放下一集", "片尾倒计时期间可取消本次接播。") {
+            Label("已开启", systemImage: "checkmark.circle").foregroundStyle(Pixon.accent)
+        }
+        Divider()
+        row("opticaldisc", "蓝光原盘", "没有可用的蓝光菜单时，直接播放正片。") {
+            PixonSegments(values: [BluRayStart.feature, .menu], selection: $bluRayStart) { $0 == .feature ? "正片" : "蓝光菜单" }
+        }
+        Divider()
+        row("speaker.wave.2", "音频输出", audioOutputMode == .compatible ?
+            "适合电视和回音壁，转换音轨时最高输出 5.1 声道。" : "适合支持多声道 PCM 的音响，最多保留 7.1 声道。") {
+            PixonSegments(values: [AudioOutputMode.compatible, .lossless], selection: $audioOutputMode) {
+                $0 == .compatible ? "兼容" : "无损"
+            }
+        }
+        Divider()
+        row("internaldrive", "磁盘缓存上限", "视频和蓝光原盘共用这部分空间。") {
+            Picker("磁盘缓存上限", selection: $playbackCacheLimit) {
+                ForEach(PlaybackCacheLimit.allCases, id: \.self) { limit in
+                    let size = limit.rawValue < 1024 ? "\(limit.rawValue) MB" : "\(limit.rawValue / 1024) GB"
+                    Text(limit == .defaultLimit ? size + "（默认）" : size).tag(limit)
+                }
+            }.labelsHidden().frame(width: 163)
         }
     }
 
-    private func settingsSection<Content: View>(_ title: String, icon: String,
-                                               @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 13, weight: .semibold))
-            VStack(alignment: .leading, spacing: 14, content: content)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .rexCard()
+    @ViewBuilder private var learning: some View {
+        row("captions.bubble", "主副字幕", "按片源选择字幕轨道，普通播放保留原有字幕偏好。") {
+            if let session = model.activeSession {
+                Menu("选择字幕") { SubtitleTrackMenus(session: session) }.frame(width: 140)
+            } else {
+                Text("播放时可选").foregroundStyle(Pixon.muted)
+            }
         }
+        Divider()
+        row("character.book.closed", "学习字幕", "仅在逐句学习时使用。") {
+            PixonSegments(values: SubtitleMode.allCases, selection: $subtitleMode) { $0.short }
+                .onChange(of: subtitleMode) { _, mode in model.activeSession?.subtitleMode = mode }
+        }
+        Divider()
+        row("timer", "句末暂停", "暂停后可跟读或回想，当前影片中生效。") {
+            if let session = model.activeSession {
+                Toggle("句末暂停", isOn: Binding(get: { session.pauseAfterSentence },
+                                               set: { session.pauseAfterSentence = $0 }))
+                    .toggleStyle(.switch).labelsHidden().disabled(session.loopEnabled)
+            } else { Text("逐句学习中可调").foregroundStyle(Pixon.muted) }
+        }
+    }
+
+    @ViewBuilder private var appearance: some View {
+        @Bindable var store = store
+        row("circle.lefthalf.filled", "窗口外观", "播放时始终使用深色背景。") {
+            PixonSegments(values: ThemeAppearance.allCases, selection: $store.appearance) { $0.title }
+        }
+        Divider()
+        row("globe", "片名与简介语言", "下次更新影视资料时生效。") {
+            Picker("片名与简介语言", selection: Binding(
+                get: { model.tmdbConfig.language },
+                set: { language in
+                    var config = model.tmdbConfig
+                    config.language = language
+                    model.tmdbConfig = config
+                    resetConnectionStatus()
+                }
+            )) {
+                Text("简体中文").tag("zh-CN")
+                Text("繁體中文").tag("zh-TW")
+                Text("English").tag("en-US")
+            }
+            .labelsHidden()
+            .frame(width: 160)
+            .disabled(isChecking)
+        }
+        Divider()
+        HStack(spacing: 15) {
+            Image(systemName: "photo.on.rectangle").font(.system(size: 18)).frame(width: 24).foregroundStyle(Pixon.muted)
+            connectionRow
+        }.padding(.vertical, 21)
+        if let connectionNote {
+            Text(connectionNote)
+                .font(.system(size: 12))
+                .foregroundStyle(connectionOK == false ? theme.colors.danger.color : theme.colors.inkMuted.color)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 14)
+        }
+        Divider()
+        DisclosureGroup("高级连接设置", isExpanded: $showsAdvanced) {
+            advancedSettings.padding(.top, 14)
+        }.padding(.vertical, 17)
     }
 
     private var connectionRow: some View {

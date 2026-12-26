@@ -1,210 +1,205 @@
 import DesignSystem
+import LearningCore
 import MediaServerKit
 import SwiftUI
 
 struct SearchView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.embyClient) private var scopedClient
-    @Environment(\.embyServerID) private var scopedServerID
-    @Environment(\.theme) private var theme
-    @Environment(\.contentLeadingInset) private var inset
-    @State private var term = ""
-    @State private var results: [SearchResult] = []
-    @State private var selectedSourceID: String?
+    @Environment(LibraryBrowser.self) private var browse
+    @Environment(\.libraryLayout) private var layout
+    @State private var results: [LibraryMatch] = []
     @State private var isSearching = false
-    @State private var failedSourceIDs: Set<String> = []
+    @State private var failed = Set<String>()
     @State private var retryRevision = 0
+    @State private var completed: Request?
+    @State private var clip: StudyNote?
     @FocusState private var focused: Bool
 
-    private struct SearchSource: Identifiable, Sendable {
-        let id: String
-        let name: String
-        let client: EmbyClient
-        let isAvailable: Bool
+    private struct Request: Hashable {
+        let term: String
+        let scope: String?
+        let online: [String]
+        let revision: Int
     }
 
-    private struct SearchResult: Identifiable, Sendable {
-        let source: SearchSource
-        let item: EmbyItem
-        var id: String { "\(source.id):\(item.id)" }
-    }
-
-    private struct SearchResponse: Sendable {
-        let source: SearchSource
-        let items: [EmbyItem]
-        let failed: Bool
-    }
-
-    private struct SearchRequest: Hashable {
-        let query: String
-        let sourceID: String?
-        let availableSourceIDs: [String]
-        let retryRevision: Int
-    }
-
-    private enum ResultKind: String, CaseIterable, Identifiable {
-        case movie = "电影", series = "电视剧"
-        var id: String { rawValue }
-        var itemKind: EmbyItem.Kind { self == .movie ? .movie : .series }
-    }
-
-    private var sources: [SearchSource] {
-        if let scopedClient, let scopedServerID {
-            return [SearchSource(id: scopedServerID, name: model.server(scopedServerID)?.name ?? "当前资源库",
-                                 client: scopedClient, isAvailable: true)]
-        }
-        return model.servers.map {
-            SearchSource(id: $0.id, name: $0.name, client: $0.client, isAvailable: $0.state != .offline)
-        }
-    }
-
-    private var searchRequest: SearchRequest {
-        SearchRequest(query: term.trimmingCharacters(in: .whitespacesAndNewlines), sourceID: selectedSourceID,
-                      availableSourceIDs: sources.filter(\.isAvailable).map(\.id), retryRevision: retryRevision)
+    private var request: Request {
+        Request(term: browse.searchTerm.trimmingCharacters(in: .whitespacesAndNewlines), scope: browse.searchScope,
+                online: model.servers.filter { $0.state != .offline }.map(\.id), revision: retryRevision)
     }
 
     var body: some View {
-        let request = searchRequest
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: theme.metrics.space(2)) {
-                    Group {
-                        if isSearching { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "magnifyingglass").foregroundStyle(theme.colors.inkMuted.color) }
-                    }
-                    .frame(width: 16, height: 16)
-                    TextField("剧集、电影", text: $term)
-                        .textFieldStyle(.plain)
-                        .themedFont(.body)
-                        .focused($focused)
-                    if !term.isEmpty {
-                        Button { term = ""; focused = true } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(ClickablePlainButtonStyle())
-                        .accessibilityLabel("清空搜索")
-                    }
+        let current = request
+        let limited = model.server(current.scope)
+        let unavailable = model.servers.filter { server in
+            (limited == nil || server.id == limited?.id) && (server.state == .offline || failed.contains(server.id))
+        }
+        let sentences = limited != nil || current.term.isEmpty ? [] : model.study.sentences.filter {
+            [$0.cue.text, $0.translation ?? "", $0.source.title].contains { $0.localizedCaseInsensitiveContains(current.term) }
+        }
+        VStack(alignment: .leading, spacing: 0) {
+            searchBar
+            HStack(spacing: 8) {
+                if let limited {
+                    EmbySymbol(size: 16)
+                    Text("只查 \(limited.name) 的影片与剧集")
+                    Spacer()
+                    Button { browse.searchScope = nil } label: { Label("搜索全部服务器", systemImage: "arrow.up.right") }
+                        .foregroundStyle(Pixon.accent)
+                } else {
+                    Image(systemName: "magnifyingglass")
+                    Text("跨服搜索影片、剧集和收藏台词")
+                    Spacer()
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 32)
-                .frame(maxWidth: 440)
-                .rexGlass(cornerRadius: 16)
-                .frame(maxWidth: .infinity)
-
-                sourceFilter
-
-                ForEach(sources) { source in
-                    ForEach(ResultKind.allCases) { kind in
-                        let hits = results.filter {
-                            $0.source.id == source.id && $0.item.kind == kind.itemKind
+                if !unavailable.isEmpty {
+                    Button { retry(unavailable) } label: {
+                        Label(unavailable.map(\.name).joined(separator: "、") + " 未连接，重试", systemImage: "wifi.slash")
+                    }.foregroundStyle(Pixon.accent)
+                }
+            }
+            .font(.system(size: 13)).foregroundStyle(Pixon.muted).lineLimit(1)
+            .buttonStyle(ClickablePlainButtonStyle()).padding(.bottom, 16)
+                .overlay(alignment: .bottom) { Divider() }.padding(.bottom, 20)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 23) {
+                    if current.term.isEmpty {
+                        let recent = browse.resume.filter { current.scope == nil || $0.serverID == current.scope }
+                        if recent.isEmpty {
+                            ContentUnavailableView("搜索影片与剧集", systemImage: "magnifyingglass",
+                                                   description: Text("输入片名或英文名。")).frame(height: 350)
+                        } else {
+                            SectionTitle("最近观看")
+                            LazyVGrid(columns: layout.columns(layout.landscapeCount), spacing: 22) {
+                                ForEach(recent.prefix(layout.landscapeCount * 2)) { entry in
+                                    ResumeTile(source: entry, showSource: current.scope == nil)
+                                }
+                            }
                         }
-                        if !hits.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) {
-                                    Text(selectedSourceID == nil && sources.count > 1 ? "\(source.name) · \(kind.rawValue)" : kind.rawValue)
-                                        .font(.system(size: 15, weight: .semibold))
-                                    Text("\(hits.count) 部").font(.system(size: 11)).foregroundStyle(.secondary)
-                                }
-                                ScrollView(.horizontal) {
-                                    LazyHStack(spacing: 12) {
-                                        ForEach(hits) { result in
-                                            SearchResultCard(item: result.item)
-                                                .environment(\.embyClient, source.client)
-                                                .environment(\.embyServerID, source.id)
-                                        }
-                                    }
-                                    .padding(.vertical, 2)
-                                }
-                                .scrollIndicators(.never)
-                                .accessibilityLabel("\(source.name)的\(kind.rawValue)搜索结果")
+                    } else if results.isEmpty && sentences.isEmpty && !isSearching {
+                        empty(current, unavailable: unavailable)
+                    } else {
+                        matches("电影", kind: .movie)
+                        matches("剧集", kind: .series)
+                        if !sentences.isEmpty {
+                            SectionTitle("收藏台词")
+                            ForEach(sentences) { note in
+                                NoteLine(note: note, replay: { clip = note })
                             }
                         }
                     }
-                    if failedSourceIDs.contains(source.id) {
-                        HStack {
-                            Label("\(source.name) 搜索失败", systemImage: "exclamationmark.circle")
-                            Button("重试") { retryRevision += 1 }.buttonStyle(ClickablePlainButtonStyle())
-                        }
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
-                    }
-                }
-
-                let offline = sources.filter { !$0.isAvailable && (selectedSourceID == nil || $0.id == selectedSourceID) }
-                if !offline.isEmpty {
-                    Text("\(offline.map(\.name).joined(separator: "、")) 未连接，暂未参与搜索")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-                if request.query.isEmpty {
-                    ContentUnavailableView("搜索你的资源库", systemImage: "magnifyingglass",
-                                           description: Text("输入片名，同时查找所有资源库，也可以只搜索其中一个。"))
-                        .frame(maxWidth: .infinity, minHeight: 220)
-                } else if !isSearching && results.isEmpty && failedSourceIDs.isEmpty {
-                    if request.availableSourceIDs.isEmpty {
-                        ContentUnavailableView("没有可搜索的资源库", systemImage: "externaldrive.badge.exclamationmark",
-                                               description: Text("请先在资源库页面检查连接。"))
-                    } else {
-                        ContentUnavailableView.search(text: request.query)
-                    }
-                }
+                }.padding(.bottom, 42)
             }
-            .padding(.leading, inset)
-            .padding(.trailing, theme.metrics.space(6))
-            .padding(.top, 24)
-            .padding(.bottom, theme.metrics.space(8))
+            .id(current).scrollIndicators(.never)
         }
+        .padding(.horizontal, layout.pad)
+        .background(Pixon.base)
         .onAppear { focused = true }
-        .task(id: request) { await search(request) }
+        .onChange(of: browse.searchFocus) { focused = true }
+        .onChange(of: browse.searchScope) { focused = true }
+        .task(id: current) { await search(current) }
+        .sheet(item: $clip) { note in NotePlayback(note: note) }
     }
 
-    private var sourceFilter: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                Button("全部资源库") { selectedSourceID = nil }
-                    .buttonStyle(RexCapsuleChipStyle(isSelected: selectedSourceID == nil))
-                ForEach(sources) { source in
-                    Button(source.name) { selectedSourceID = source.id }
-                        .buttonStyle(RexCapsuleChipStyle(isSelected: selectedSourceID == source.id))
-                        .disabled(!source.isAvailable)
+    private var searchBar: some View {
+        @Bindable var state = browse
+        return HStack(spacing: 14) {
+            IconAction("chevron.left", "返回", size: 18) { browse.back() }
+            HStack(spacing: 11) {
+                if isSearching { ProgressView().controlSize(.small) }
+                else { Image(systemName: "magnifyingglass").foregroundStyle(Pixon.muted) }
+                TextField("搜索影片或剧集", text: $state.searchTerm)
+                    .textFieldStyle(.plain).font(.system(size: 17)).focused($focused)
+                    .onExitCommand { browse.back() }
+                if !browse.searchTerm.isEmpty {
+                    IconAction("xmark.circle.fill", "清空搜索", diameter: 25) { browse.searchTerm = ""; focused = true }
                 }
-            }
-        }
-        .scrollIndicators(.never)
-        .accessibilityLabel("搜索范围")
-    }
-
-    private func search(_ request: SearchRequest) async {
-        // 同一范围继续输入时保留旧结果。清空关键词或切换资源库不展示无关内容。
-        results.removeAll { result in
-            request.query.isEmpty || !request.availableSourceIDs.contains(result.source.id)
-                || (request.sourceID != nil && request.sourceID != result.source.id)
-        }
-        failedSourceIDs = []
-        isSearching = !request.query.isEmpty
-        defer { if !Task.isCancelled && searchRequest == request { isSearching = false } }
-        guard !request.query.isEmpty else { return }
-        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-        let targets = sources.filter { $0.isAvailable && (request.sourceID == nil || $0.id == request.sourceID) }
-        await withTaskGroup(of: SearchResponse.self) { group in
-            for source in targets {
-                group.addTask {
-                    do {
-                        let items = try await source.client.search(request.query)
-                        return SearchResponse(source: source, items: items, failed: false)
-                    } catch {
-                        return SearchResponse(source: source, items: [], failed: true)
+                Divider().frame(height: 20)
+                Menu {
+                    Button("全部服务器") { browse.searchScope = nil }
+                    ForEach(browse.sorted(model.servers)) { server in
+                        Button(server.name) { browse.searchScope = server.id }
                     }
+                } label: {
+                    Text(model.server(browse.searchScope)?.name ?? "全部服务器")
+                }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("搜索范围")
+            }
+            .padding(.horizontal, 16).frame(height: 47)
+            .background(Pixon.control, in: RoundedRectangle(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(focused ? Pixon.accent : Pixon.line))
+            Button("取消") { browse.back() }.buttonStyle(PixonButton(.quiet, padding: 2))
+        }.frame(height: 93)
+    }
+
+    @ViewBuilder private func empty(_ input: Request, unavailable: [ServerConnection]) -> some View {
+        let current = model.server(input.scope)
+        VStack(spacing: 15) {
+            Image(systemName: unavailable.isEmpty ? "magnifyingglass" : "wifi.slash")
+                .font(.system(size: 39, weight: .light)).foregroundStyle(Pixon.muted)
+            Text("没有找到“\(input.term)”").font(.system(size: 23, weight: .semibold)).lineLimit(2)
+            if !unavailable.isEmpty {
+                Text("仅搜索了在线来源，\(unavailable.map(\.name).joined(separator: "、")) 暂时不可用。").foregroundStyle(Pixon.muted)
+                Button("重新连接") { retry(unavailable) }.buttonStyle(PixonButton())
+            } else if let current {
+                Text("\(current.name) 的片库中没有匹配的作品。").foregroundStyle(Pixon.muted)
+            } else {
+                Text("试试英文片名或更短的关键词。").foregroundStyle(Pixon.muted)
+                Button("清空搜索") { browse.searchTerm = ""; focused = true }.buttonStyle(PixonButton())
+            }
+            if current != nil {
+                Button("改搜全部服务器") { browse.searchScope = nil }.buttonStyle(PixonButton(.selected))
+            }
+        }.frame(maxWidth: .infinity).padding(.top, layout.height * 0.16)
+    }
+
+    @ViewBuilder private func matches(_ label: String, kind: EmbyItem.Kind) -> some View {
+        let items = results.filter { $0.item.kind == kind }
+        if !items.isEmpty {
+            HStack(alignment: .firstTextBaseline) {
+                SectionTitle(label)
+                Text("\(items.count)").font(.system(size: 14)).foregroundStyle(Pixon.muted)
+            }
+            if let first = items.first, items.count == 1 {
+                SearchResultCard(source: first)
+            } else {
+                LazyVGrid(columns: layout.columns(layout.posterCount), spacing: 26) {
+                    ForEach(items) { MediaPoster(source: $0) }
                 }
             }
-            var fresh: [SearchResult] = []
-            for await response in group {
-                guard !Task.isCancelled, searchRequest == request else { group.cancelAll(); return }
-                if response.failed { failedSourceIDs.insert(response.source.id) }
-                else if !response.items.isEmpty {
-                    fresh += response.items.map { SearchResult(source: response.source, item: $0) }
-                    results = fresh
-                }
-            }
-            if !Task.isCancelled, searchRequest == request, fresh.isEmpty { results = [] }
         }
+    }
+
+    private func retry(_ servers: [ServerConnection]) {
+        Task {
+            for server in servers where server.state == .offline { await server.refresh() }
+            retryRevision += 1
+        }
+    }
+
+    private func search(_ input: Request) async {
+        guard !Task.isCancelled, completed != input else { return }
+        completed = nil
+        results = []
+        failed = []
+        isSearching = !input.term.isEmpty
+        defer { if !Task.isCancelled && request == input { isSearching = false } }
+        guard !input.term.isEmpty else { return }
+        do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+        let targets = model.servers.filter { input.online.contains($0.id) && (input.scope == nil || input.scope == $0.id) }
+        await withTaskGroup(of: (String, [EmbyItem]?).self) { group in
+            for server in targets {
+                let id = server.id, client = server.client
+                group.addTask { (id, try? await client.search(input.term)) }
+            }
+            var hits: [String: [EmbyItem]] = [:]
+            for await (id, items) in group {
+                guard !Task.isCancelled && request == input else { group.cancelAll(); return }
+                if let items { hits[id] = items }
+                else { failed.insert(id) }
+                let entries = targets.flatMap { source in
+                    (hits[source.id] ?? []).map { LibraryMatch(serverID: source.id, item: $0) }
+                }
+                results = browse.preferredResults(entries)
+            }
+        }
+        if !Task.isCancelled && request == input { completed = input }
     }
 }

@@ -2,88 +2,79 @@ import DesignSystem
 import MediaServerKit
 import SwiftUI
 
-/// 资源库里的一个媒体库：海报墙，分页加载，滚动到底自动加载下一页。
+/// 单个媒体库仍使用原来的分页、磁盘快照和进度校验。
 struct LibraryGridView: View {
     let library: EmbyItem
     @Environment(AppModel.self) private var model
+    @Environment(LibraryBrowser.self) private var browse
     @Environment(\.embyClient) private var client
     @Environment(\.embyServerID) private var serverID
-    @Environment(\.theme) private var theme
-    @Environment(\.contentLeadingInset) private var inset
-
+    @Environment(\.libraryLayout) private var layout
     @AppStorage("library.sort") private var sort: EmbyClient.Sort = .dateAdded
     @AppStorage("library.descending") private var descending = true
 
     private var list: LibraryList? {
         guard let client, let serverID else { return nil }
         return model.libraryStore.list(for: LibraryListKey(serverID: serverID, libraryID: library.id,
-                                                           sort: sort, descending: descending),
-                                       client: client)
+                                                           sort: sort, descending: descending), client: client)
     }
 
     var body: some View {
         let list = self.list
         let items = list?.items ?? []
-        let loadMoreTriggers = Set(items.suffix(10).map(\.id))
-        ScrollView {
-            VStack(alignment: .leading, spacing: theme.metrics.space(6)) {
-                VStack(alignment: .leading, spacing: theme.metrics.space(1)) {
-                    Text(library.displayName).themedFont(.title1)
-                    if let total = list?.total {
-                        Text("\(total) 部").themedFont(.subhead).foregroundStyle(theme.colors.inkMuted.color)
-                    }
-                }
-                HStack(spacing: theme.metrics.space(1)) {
+        let triggers = Set(items.suffix(10).map(\.id))
+        VStack(alignment: .leading, spacing: 0) {
+            if let server = model.server(serverID) {
+                ServerHeader(server: server, ready: true, solid: true, insideLibrary: true,
+                             refresh: { Task { await list?.refresh() } })
+                    .padding(.horizontal, -layout.pad)
+            }
+            HStack(spacing: 11) {
+                IconAction("chevron.left", "返回服务器首页") { browse.back() }
+                Text(library.displayName).font(.system(size: 23, weight: .semibold))
+                if let total = list?.total { Text("\(total) 部").foregroundStyle(Pixon.muted) }
+                Spacer()
+                Menu {
                     ForEach(EmbyClient.Sort.allCases, id: \.self) { s in
-                        Button(s.title) { sort = s }
-                            .buttonStyle(RexChipStyle(isSelected: sort == s))
+                        Button { sort = s } label: {
+                            if sort == s { Label(s.title, systemImage: "checkmark") }
+                            else { Text(s.title) }
+                        }
                     }
-                    Button { descending.toggle() } label: {
-                        Image(systemName: descending ? "arrow.down" : "arrow.up")
-                    }
-                    .buttonStyle(RexIconButtonStyle(diameter: 36))
-                    .accessibilityLabel(descending ? "降序" : "升序")
-                    .padding(.leading, theme.metrics.space(2))
-                    Button { Task { await list?.refresh() } } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(RexIconButtonStyle(diameter: 36))
-                    .help("刷新")
-                    .accessibilityLabel("刷新")
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: theme.metrics.posterWidth, maximum: theme.metrics.posterWidth * 1.3),
-                                             spacing: theme.metrics.space(4))],
-                          alignment: .leading, spacing: theme.metrics.space(6)) {
-                    ForEach(items) { item in
-                        ItemCard(item: item)
-                            .onAppear {
-                                if loadMoreTriggers.contains(item.id) {
-                                    Task { await list?.loadMore() }
-                                }
-                            }
+                } label: { Text(sort.title).font(.system(size: 14)) }
+                    .menuStyle(.borderlessButton).fixedSize()
+                IconAction(descending ? "arrow.down" : "arrow.up", descending ? "降序" : "升序") { descending.toggle() }
+            }.frame(height: 86)
+            ScrollView {
+                LazyVGrid(columns: layout.columns(layout.posterCount), spacing: 26) {
+                    if let serverID {
+                        ForEach(items) { item in
+                            let episode = model.server(serverID)?.inventory.updates.first { $0.episode.item.seriesId == item.id }
+                            MediaPoster(source: LibraryMatch(serverID: serverID, item: item),
+                                        subtitle: episode?.episode.item.updatedText, progress: true)
+                                .onAppear { if triggers.contains(item.id) { Task { await list?.loadMore() } } }
+                        }
                     }
                 }
-                .mediaCardStyle(PosterTileStyle())
+                .padding(.bottom, 28)
                 if list?.isLoadingFirstPage == true || list?.isLoadingMore == true {
-                    ProgressView().frame(maxWidth: .infinity)
+                    ProgressView().frame(maxWidth: .infinity).padding()
                 }
             }
-            .padding(.leading, inset)
-            .padding(.trailing, theme.metrics.space(6))
-            .padding(.top, 56)
-            .padding(.bottom, theme.metrics.space(8))
-        }
-        // 换排序后是另一份列表，从头开始看。
-        .id("\(sort.rawValue)-\(descending)")
-        .themedBackground(tint: theme.colors.tintPlum.color)
-        .overlay {
-            if let errorMessage = list?.errorMessage {
-                ContentUnavailableView("加载失败", systemImage: "wifi.exclamationmark", description: Text(errorMessage))
-                    .padding(.leading, inset)
-            } else if list?.isConfirmedEmpty == true {
-                ContentUnavailableView("这个媒体库是空的", systemImage: "film.stack").padding(.leading, inset)
+            .scrollIndicators(.never).id("\(sort.rawValue)-\(descending)")
+            .overlay {
+                if let error = list?.errorMessage {
+                    ContentUnavailableView {
+                        Label("加载失败", systemImage: "wifi.exclamationmark")
+                    } description: { Text(error) } actions: {
+                        Button("重试") { Task { await list?.refresh() } }.buttonStyle(PixonButton())
+                    }
+                } else if list?.isConfirmedEmpty == true {
+                    ContentUnavailableView("这个媒体库是空的", systemImage: "film.stack")
+                }
             }
         }
+        .padding(.horizontal, layout.pad).background(Pixon.base)
         .task(id: "\(sort.rawValue)-\(descending)-\(model.watchProgressRevision)") {
             await list?.revalidate(progressRevision: model.watchProgressRevision)
         }

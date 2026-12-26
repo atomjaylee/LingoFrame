@@ -3,113 +3,22 @@ import DesignSystem
 import MediaServerKit
 import SwiftUI
 
-/// 添加资源库，照抄 Rex 的两步对话框：先选来源类型（目前只支持 Emby），再填写连接信息。
-/// 「智能识别」可以直接粘贴一段包含地址、用户名、密码的文字，自动拆到各个输入框里。
-/// 密码只用于登录，不会被保存；保存的是服务器发放的访问令牌。
+/// 当前唯一连接类型是 Emby，直接进入登录表单。保留原先的线路粘贴识别和完整地址拆分。
 struct AddServerDialog: View {
     @Binding var isPresented: Bool
-    @State private var step = Step.pick
-
-    private enum Step { case pick, emby }
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.38)
-                .ignoresSafeArea()
-                .onTapGesture { isPresented = false }
-            Group {
-                switch step {
-                case .pick: SourcePicker(close: close) { step = .emby }
-                case .emby: EmbyConnectForm(close: close)
-                }
-            }
-            .frame(width: 544)
-            .background(RexChrome.sheet.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.16), lineWidth: 1))
-            .shadow(color: .black.opacity(0.5), radius: 30, y: 12)
-            .transition(.scale(scale: 0.97).combined(with: .opacity))
+            Color.black.opacity(0.46).ignoresSafeArea()
+            EmbyConnectForm { isPresented = false }
+                .frame(width: 516)
+                .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 19))
+                .overlay(RoundedRectangle(cornerRadius: 19).strokeBorder(Pixon.line))
+                .shadow(color: .black.opacity(0.45), radius: 31, y: 14)
         }
-        .background {
-            Button("取消", action: close).keyboardShortcut(.cancelAction).hidden()
-        }
-        #if DEBUG
-        .onAppear { if UserDefaults.standard.string(forKey: "debugRoute") == "library:emby" { step = .emby } }
-        #endif
-    }
-
-    private func close() { isPresented = false }
-}
-
-// MARK: - 第一步：选类型
-
-private struct SourcePicker: View {
-    let close: () -> Void
-    let chooseEmby: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 43, height: 43)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("添加资源库").font(.system(size: 17, weight: .bold))
-                    Text("添加后，推荐和详情里的作品会自动匹配到这里的片源。").font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.85))
-                }
-                Spacer()
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 13, weight: .bold)) }
-                    .buttonStyle(ClickablePlainButtonStyle())
-                    .frame(width: 32, height: 32)
-                    .overlay(Circle().strokeBorder(.primary.opacity(0.22), lineWidth: 1))
-                    .contentShape(Circle())
-                    .accessibilityLabel("关闭")
-            }
-            .padding(.leading, 4)
-
-            section("媒体服务器") {
-                Button(action: chooseEmby) { tile("Emby") { EmbyMark(size: 58) } }.buttonStyle(ClickablePlainButtonStyle())
-                tile("Jellyfin", soon: true) { symbol("triangle.fill", Color(red: 0.48, green: 0.43, blue: 0.84)) }
-                tile("Plex", soon: true) {
-                    Text("plex").font(.system(size: 19, weight: .heavy)).foregroundStyle(.white)
-                        .frame(width: 58, height: 58).background(.black, in: RoundedRectangle(cornerRadius: 12))
-                }
-            }
-            section("文件系统") {
-                tile("本地文件夹", soon: true) { symbol("folder.fill", .blue) }
-                tile("SMB", soon: true) { symbol("server.rack", .blue) }
-                tile("WebDAV", soon: true) { symbol("network", .blue) }
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 24)
-        .padding(.bottom, 30)
-    }
-
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.system(size: 17, weight: .semibold))
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 16) { content() }
-        }
-        .padding(.top, 24)
-    }
-
-    private func tile<Icon: View>(_ name: String, soon: Bool = false, @ViewBuilder icon: () -> Icon) -> some View {
-        VStack(spacing: 8) {
-            icon().frame(width: 61, height: 61)
-            Text(name).font(.system(size: 13, weight: .semibold))
-            if soon { Text("即将支持").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).padding(.top, -6) }
-        }
-        .opacity(soon ? 0.38 : 1)
-        .contentShape(Rectangle())
-    }
-
-    private func symbol(_ name: String, _ color: Color) -> some View {
-        Image(systemName: name).font(.system(size: 30)).foregroundStyle(.white)
-            .frame(width: 58, height: 58)
-            .background(color.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityAddTraits(.isModal)
     }
 }
-
-// MARK: - 第二步：Emby 连接信息
 
 private struct EmbyConnectForm: View {
     let close: () -> Void
@@ -139,124 +48,124 @@ private struct EmbyConnectForm: View {
         return a
     }
 
+    @State private var sourceName = ""
+    @State private var smart = false
+    @State private var operation: Task<Void, Never>?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("添加 Emby 资源库").font(.system(size: 13, weight: .bold)).frame(maxWidth: .infinity)
-
-            label("智能识别")
-            ZStack(alignment: .bottomTrailing) {
-                TextEditor(text: $pasted)
-                    .font(.system(size: 14))
-                    .scrollContentBackground(.hidden)
-                    .scrollIndicators(.never)
-                    .focused($focus, equals: .pasted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 8)
-                    .overlay(alignment: .topLeading) {
-                        if pasted.isEmpty {
-                            Text("粘贴包含链接、用户名和密码的线路信息").font(.system(size: 14)).foregroundStyle(.tertiary)
-                                .padding(.horizontal, 11).padding(.vertical, 8).allowsHitTesting(false)
+        VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 11) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 39, height: 39)
+                Text("连接 Emby").font(.system(size: 21, weight: .semibold))
+                Spacer()
+                IconAction("xmark", "关闭", size: 14, action: cancel)
+            }
+            DisclosureGroup("粘贴线路信息自动识别", isExpanded: $smart) {
+                ZStack(alignment: .bottomTrailing) {
+                    TextEditor(text: $pasted)
+                        .font(.system(size: 14))
+                        .scrollContentBackground(.hidden)
+                        .scrollIndicators(.never)
+                        .focused($focus, equals: .pasted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 8)
+                        .overlay(alignment: .topLeading) {
+                            if pasted.isEmpty {
+                                Text("粘贴包含链接、用户名和密码的线路信息").font(.system(size: 14)).foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 11).padding(.vertical, 8).allowsHitTesting(false)
+                            }
                         }
+                    Button(pasted.isEmpty ? "粘贴并识别" : "识别") {
+                        if pasted.isEmpty { pasted = NSPasteboard.general.string(forType: .string) ?? "" }
+                        recognize()
                     }
-                Button(pasted.isEmpty ? "粘贴并识别" : "识别") {
-                    if pasted.isEmpty { pasted = NSPasteboard.general.string(forType: .string) ?? "" }
-                    recognize()
-                }
-                .buttonStyle(ClickablePlainButtonStyle())
-                .font(.system(size: 13, weight: .bold))
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .background(.black.opacity(0.35), in: Capsule())
-                .padding(10)
-            }
-            .frame(height: 110)
-            .fieldChrome()
-
-            label("连接地址")
-            HStack(spacing: 0) {
-                TextField("服务域名或 IP 地址", text: $host).focused($focus, equals: .host)
-                    .onChange(of: host) { splitIfURL() }
-                Text(":").foregroundStyle(.secondary).padding(.horizontal, 8)
-                TextField("端口", text: $port).focused($focus, equals: .port).frame(width: 90)
-                Text("/").foregroundStyle(.secondary).padding(.horizontal, 8)
-                TextField("例如 emby", text: $path).focused($focus, equals: .path).frame(width: 100)
-            }
-            .textFieldStyle(.plain)
-            .font(.system(size: 14))
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .fieldChrome()
-
-            HStack {
-                Text("开启 HTTPS").font(.system(size: 14, weight: .medium))
-                Spacer()
-                Toggle("开启 HTTPS", isOn: $https).labelsHidden().toggleStyle(.switch).tint(RexChrome.accentBlue.color)
-            }
-                .padding(.leading, 15).padding(.trailing, 14)
-                .frame(height: 40)
-                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.1), lineWidth: 1))
-                .padding(.top, 12)
-
-            label("用户名")
-            TextField("用户名", text: $username)
-                .textContentType(.username)
-                .focused($focus, equals: .username)
-                .onSubmit { focus = .password }
-                .textFieldStyle(.plain).font(.system(size: 14))
-                .padding(.horizontal, 11).frame(height: 30).fieldChrome()
-
-            label("密码")
-            HStack {
-                Group {
-                    if showsPassword { TextField("密码（可以为空）", text: $password) }
-                    else { SecureField("密码（可以为空）", text: $password) }
-                }
-                .textContentType(.password)
-                .focused($focus, equals: .password)
-                .onSubmit(save)
-                Button { showsPassword.toggle() } label: { Image(systemName: showsPassword ? "eye" : "eye.slash") }
                     .buttonStyle(ClickablePlainButtonStyle())
-                    .accessibilityLabel(showsPassword ? "隐藏密码" : "显示密码")
-            }
-            .textFieldStyle(.plain).font(.system(size: 14))
-            .padding(.horizontal, 11).frame(height: 30).fieldChrome()
-
-            HStack(spacing: 10) {
-                Button("测试连通性", action: test).clickablePointer().disabled(host.isEmpty || isBusy)
-                if isBusy { ProgressView().controlSize(.small) }
-                if let message {
-                    HStack(spacing: 6) {
-                        Circle().fill(message.isError ? Color.red : RexChrome.online.color).frame(width: 7, height: 7)
-                        Text(message.text).lineLimit(2)
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(message.isError ? Color.red : .secondary)
+                    .font(.system(size: 13, weight: .bold))
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(Pixon.hover, in: Capsule())
+                    .padding(10)
+                }
+                .frame(height: 65)
+                .fieldChrome()
+            }.foregroundStyle(Pixon.muted)
+            VStack(spacing: 0) {
+                field("来源名称") {
+                    TextField(probed?.info.serverName ?? "使用服务器名称", text: $sourceName)
+                }
+                Divider()
+                field("服务器地址") {
+                    TextField("域名、IP 或完整网址", text: $host).focused($focus, equals: .host)
+                        .onChange(of: host) { splitIfURL() }
+                    Text(":").foregroundStyle(Pixon.muted)
+                    TextField("端口", text: $port).focused($focus, equals: .port).frame(width: 50)
+                }
+                Divider()
+                field("连接方式") {
+                    Toggle("HTTPS", isOn: $https).toggleStyle(.switch).tint(Pixon.accent).controlSize(.small)
+                    Spacer()
+                    Text("/").foregroundStyle(Pixon.muted)
+                    TextField("路径（可选）", text: $path).focused($focus, equals: .path).frame(width: 124)
+                }
+                Divider()
+                field("账号") {
+                    TextField("用户名", text: $username).textContentType(.username)
+                        .focused($focus, equals: .username).onSubmit { focus = .password }
+                }
+                Divider()
+                field("密码") {
+                    Group {
+                        if showsPassword { TextField("密码（可以为空）", text: $password) }
+                        else { SecureField("密码（可以为空）", text: $password) }
+                    }.textContentType(.password).focused($focus, equals: .password)
+                        .onSubmit { if ready { save() } else { test() } }
+                    IconAction(showsPassword ? "eye.slash" : "eye", showsPassword ? "隐藏密码" : "显示密码",
+                               diameter: 25, size: 14) { showsPassword.toggle() }
                 }
             }
-            .padding(.top, 14)
-            .padding(.leading, 6)
-
-            HStack(spacing: 10) {
+            .padding(.horizontal, 15)
+            .background(Pixon.control, in: RoundedRectangle(cornerRadius: 12))
+            .disabled(isBusy)
+            HStack(spacing: 7) {
+                if isBusy {
+                    ProgressView().controlSize(.small)
+                    Text(ready ? "正在连接…" : "正在检查服务器…")
+                } else if let message {
+                    Image(systemName: message.isError ? "exclamationmark.circle" : "checkmark.circle")
+                        .foregroundStyle(message.isError ? Color.red : Pixon.online)
+                    Text(message.text).lineLimit(2)
+                } else { Text("检查连接后，使用 Emby 账号登录。") }
+            }.font(.system(size: 13)).foregroundStyle(Pixon.muted).frame(minHeight: 24)
+            HStack(spacing: 11) {
                 Spacer()
-                Button("取消", action: close).frame(width: 80).clickablePointer()
-                Button("保存", action: save)
-                    .buttonStyle(.borderedProminent).clickablePointer()
-                    .tint(RexChrome.accentBlue.color)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(host.isEmpty || username.isEmpty || isBusy)
+                Button("取消", action: cancel).buttonStyle(PixonButton()).keyboardShortcut(.cancelAction)
+                Button(ready ? "登录并添加" : (message?.isError == true ? "重试" : "检查连接")) {
+                    if ready { save() } else { test() }
+                }
+                .buttonStyle(PixonButton(.selected))
+                .keyboardShortcut(.defaultAction)
+                .disabled(host.isEmpty || isBusy || (ready && username.isEmpty))
             }
-            .controlSize(.regular)
-            .padding(.top, 40)
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 16)
-        .padding(.bottom, 22)
-        .onAppear { focus = host.isEmpty ? .pasted : (username.isEmpty ? .username : .password) }
+        .padding(23)
+        .onAppear { focus = host.isEmpty ? .host : (username.isEmpty ? .username : .password) }
+        .onChange(of: address) { message = nil }
+        .onDisappear { operation?.cancel() }
     }
 
-    private func label(_ text: String) -> some View {
-        Text(text).font(.system(size: 12, weight: .bold)).padding(.leading, 2).padding(.top, 16).padding(.bottom, 7)
+    private var ready: Bool { probed != nil && probedAddress == address }
+
+    private func cancel() {
+        operation?.cancel()
+        close()
+    }
+
+    private func field<Content: View>(_ name: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            Text(name).foregroundStyle(Pixon.muted).frame(width: 91, alignment: .leading)
+            content()
+        }
+        .textFieldStyle(.plain).font(.system(size: 14)).frame(height: 48)
     }
 
     // MARK: 识别
@@ -297,6 +206,7 @@ private struct EmbyConnectForm: View {
     // MARK: 连接
 
     private func test() {
+        guard !host.isEmpty, !isBusy else { return }
         run {
             let result = try await model.connector.probe(address)
             probed = result
@@ -315,10 +225,14 @@ private struct EmbyConnectForm: View {
             } else {
                 server = try await model.connector.probe(address)
             }
-            let account = try await model.connector.login(serverURL: server.url, info: server.info,
+            var account = try await model.connector.login(serverURL: server.url, info: server.info,
                                                           username: username, password: password)
+            guard !Task.isCancelled else { return }
+            let name = sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { account.serverName = name }
             password = ""
-            await model.addServer(account)
+            pasted = ""
+            model.addServer(account)
             close()
         }
     }
@@ -326,7 +240,7 @@ private struct EmbyConnectForm: View {
     private func run(_ work: @escaping () async throws -> Void) {
         isBusy = true
         message = nil
-        Task {
+        operation = Task {
             defer { isBusy = false }
             do { try await work() } catch { message = (error.localizedDescription, true) }
         }

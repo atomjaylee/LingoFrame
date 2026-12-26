@@ -41,7 +41,8 @@ struct ELEnglishApp: App {
         WindowGroup("Pixon", id: "main") {
             RootView()
                 .appEnvironment(model)
-                .frame(minWidth: 1000, minHeight: 640)
+                // 隐藏的原生标题栏仍算 28 点，连同内容区最小高度共 640 点。
+                .frame(minWidth: 1000, minHeight: 612)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
@@ -106,7 +107,7 @@ struct RootView: View {
 
     var body: some View {
         MainShell()
-        .rexWindowBackground()
+        .background(Theme.standard.colors.bgBase.color.ignoresSafeArea())
         .toolbar(.hidden, for: .windowToolbar)
         // 从访达打开的视频文件交给播放窗口，主窗口不重复打开。
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
