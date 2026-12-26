@@ -25,7 +25,7 @@ final class ReviewClip {
         guard range.start.ms >= 0, range.end > range.start else { fail("这句台词没有有效的时间位置"); return }
         let start = max(0, range.start.seconds - 0.25)
         let end = min(range.end.seconds + 0.25, start + 30)
-        guard let player = try? NativePlayerEngine() else { fail("无法打开片段播放器"); return }
+        guard let player = try? NativePlayerEngine(forReviewClip: true) else { fail("无法打开片段播放器"); return }
         player.isMuted = true
         player.volume = main.volume
         engine = player

@@ -703,6 +703,26 @@ struct NativePlayerEngineTests {
         #expect(item.preferredForwardBufferDuration == 4)
     }
 
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), arguments: [false, true])
+    func remoteVideoReadsAheadPastTheDefaultWindow(direct: Bool) async throws {
+        let video = try makeTestMKV(duration: 120)
+        defer { try? FileManager.default.removeItem(at: video) }
+        let server = try serveVideo(video)
+        defer { server.cancel() }
+        try await waitUntil { server.port?.rawValue ?? 0 > 0 }
+        let port = try #require(server.port)
+        let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/long.mkv"))
+        let engine = try NativePlayerEngine()
+        let window = playbackWindow(for: engine)
+        defer { engine.stop(); window.close() }
+        engine.isMuted = true
+        try await engine.load(url: url, preferDirectVideo: direct)
+        // 测试片能装进最小档位。两种播放路线都应提前读到远超默认 40 秒的位置。
+        try await waitUntil {
+            engine.bufferedRanges.contains { $0.lowerBound <= engine.currentTime && $0.upperBound > engine.currentTime + 90 }
+        }
+    }
+
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), .timeLimit(.minutes(2)), arguments: [false, true])
     func cachedVideoClicksDragsAndSkipsRemainExact(direct: Bool) async throws {
         let video = try makeTestMKV(duration: 12)

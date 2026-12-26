@@ -92,6 +92,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     let backend: AetherEngine
+    private let forReviewClip: Bool
     // 在加载时读取一次，换轨、跳转和原盘菜单都沿用本次选择。
     @ObservationIgnored private(set) var audioOutputMode = AudioOutputMode.compatible
 
@@ -244,7 +245,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var startupContext = "直接加载"
     @ObservationIgnored private let log = Logger(subsystem: "app.elenglish", category: "startup")
 
-    public init() throws {
+    public init(forReviewClip: Bool = false) throws {
+        self.forReviewClip = forReviewClip
         backend = try AetherEngine()
         // 普通播放跟随画面取字幕。默认提前一分钟读字幕，会把同一段远程视频再下载一次。
         backend.maximumSubtitleAdvanceSeconds = 0
@@ -328,6 +330,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let cacheLimit = PlaybackCacheLimit.current()
         discReader?.source.setCacheLimit(cacheLimit)
         cacheLimit.apply(to: &options, remoteDisc: remotePlayback && isDisc)
+        // 默认只向前读约 40 秒。远程正片用内核允许的最长预读窗口，仍受上述磁盘额度限制。
+        if remotePlayback && !forReviewClip { options.forwardBufferSegments = .max }
         // 续播读完索引就要跳到断点。缩短首次请求，避免把带宽继续用在片头。
         options.boundsResumedHeadFetch = remotePlayback && !isDisc && (source.startAt ?? 0) > 0
         // 和预探测读同样多，数据还在块缓存里，不用再下载一遍。
