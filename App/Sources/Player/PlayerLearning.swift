@@ -301,6 +301,7 @@ struct LearningPanel: View {
     @Environment(AppModel.self) private var model
     @Bindable var session: PlaybackSession
     let hide: () -> Void
+    @State private var followRequest = 0
 
     private var currentLine: Int? {
         session.activeLine ?? session.primaryCues.indices.first
@@ -321,13 +322,13 @@ struct LearningPanel: View {
                 ContentUnavailableView("学习字幕已隐藏", systemImage: "captions.bubble")
                     .frame(maxWidth: .infinity, minHeight: 270, maxHeight: .infinity)
             } else {
-                TranscriptList(session: session, currentLine: currentLine)
+                TranscriptList(session: session, currentLine: currentLine, followRequest: followRequest)
                     .id(session.learningPrimarySubtitle)
                     .id(session.studySource?.id)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: 270, maxHeight: .infinity)
             }
-            StudyControls(session: session)
+            StudyControls(session: session) { followRequest += 1 }
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
@@ -446,6 +447,7 @@ struct SubtitleTranslation: ViewModifier {
 /// 逐句跳转和学习设置固定在面板底部，给字幕阅读留出空间。
 private struct StudyControls: View {
     @Bindable var session: PlaybackSession
+    let followCurrent: () -> Void
 
     var body: some View {
         let hasLines = !session.primaryCues.isEmpty
@@ -515,7 +517,10 @@ private struct StudyControls: View {
     }
 
     private func step(_ icon: String, _ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            followCurrent()
+            action()
+        } label: {
             HStack(spacing: 6) {
                 Image(systemName: icon).font(.system(size: 12, weight: .semibold))
                 Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
@@ -527,7 +532,7 @@ private struct StudyControls: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).clickablePointer()
-        .help(title == "重播本句" ? "重播本句（R）" : title)
+        .help(title == "上一句" ? "本句开始超过 1.2 秒时先回句首，再按一次回到上一句" : title == "重播本句" ? "重播本句（R）" : title)
     }
 
     private func setting(_ icon: String, _ title: String, active: Bool = false) -> some View {
@@ -565,6 +570,8 @@ private struct TranscriptList: View {
     @Environment(AppModel.self) private var model
     let session: PlaybackSession
     let currentLine: Int?
+    let followRequest: Int
+    @State private var wordFeedback: String?
     @State private var lookup: WordLookup?
     @State private var resumeAfterLookup = false
     @State private var following = true
@@ -608,7 +615,10 @@ private struct TranscriptList: View {
                     .padding(.bottom, 30)
                     .overlay(alignment: .bottom) {
                         Group {
-                            if !following, let currentLine {
+                            if let wordFeedback, session.hud == wordFeedback {
+                                Text(wordFeedback).font(.system(size: 12, weight: .medium))
+                                    .lineLimit(1).foregroundStyle(.secondary)
+                            } else if !following, let currentLine {
                                 Button {
                                     following = true
                                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(currentLine, anchor: .center) }
@@ -620,12 +630,17 @@ private struct TranscriptList: View {
                                 }
                                 .buttonStyle(.plain).clickablePointer()
                             } else {
-                                Text(session.subtitleMode == .blurPrimary ? "悬停查看原句  ·  ⌥ 点击单词收藏" : "点击单词查词  ·  ⌥ 点击收藏  ·  下划线表示已收藏")
+                                Text(session.subtitleMode == .blurPrimary ? "悬停查看原句  ·  ⌥ 点击单词收藏" : "点时间跳转  ·  点词查义  ·  ⌥ 点词收藏")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                             }
                         }
                         .frame(height: 30)
+                    }
+                    .onChange(of: followRequest) {
+                        guard !following else { return }
+                        following = true
+                        if let currentLine { proxy.scrollTo(currentLine, anchor: .center) }
                     }
                     .onChange(of: currentLine, initial: true) { _, line in
                         guard following, let line else { return }
@@ -645,10 +660,15 @@ private struct TranscriptList: View {
 
     private func saveWord(_ word: String, cue: SubtitleCue) {
         guard !word.isEmpty, let source = session.studySource else { return }
-        guard !model.study.hasWord(word) else { session.flash("生词本已有这个词"); return }
+        guard !model.study.hasWord(word) else { showWordFeedback("生词本已有这个词"); return }
         model.study.saveWord(word, source: source, cue: cue, translation: session.translation(for: cue),
                              mediaSourceID: session.stream?.mediaSource.id, discTitleID: session.engine.selectedDiscTitleID)
-        session.flash(model.study.errorMessage ?? "已加入生词本")
+        showWordFeedback(model.study.errorMessage ?? "已加入生词本")
+    }
+
+    private func showWordFeedback(_ message: String) {
+        wordFeedback = message
+        session.flash(message)
     }
 
     /// 一行：时间 + 英文，双语时译文排在英文下面；行高随内容，整句都显示。
@@ -665,6 +685,7 @@ private struct TranscriptList: View {
                 .font(.system(size: 11, weight: .medium)).monospacedDigit()
                 .foregroundStyle(isCurrent ? amber : .white.opacity(0.4))
                 .frame(width: 40, alignment: .leading)
+                .help("跳到这一句")
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 FlowLayout(spacing: 2, lineSpacing: 3, alignment: .leading) {

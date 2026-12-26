@@ -116,6 +116,7 @@ struct StudyPage: View {
             .padding(.horizontal, 18).frame(height: 43).background(.regularMaterial, in: Capsule())
             .padding(.bottom, 20)
             .task(id: note.id) {
+                AccessibilityNotification.Announcement("已移除笔记，可撤销").post()
                 do { try await Task.sleep(for: .seconds(7)) } catch { return }
                 removed.removeAll()
             }
@@ -285,7 +286,7 @@ struct StudyPage: View {
                     Text(TimeFormat.clock(note.cue.range.start.seconds)).monospacedDigit()
                     Image(systemName: "arrow.up.right").font(.caption)
                 }.foregroundStyle(Pixon.muted).font(.system(size: 12))
-            }.help("回到这句")
+            }.help("回到原片的这一句").accessibilityLabel("回到原片的这一句")
         }.padding(13).background(selected ? Pixon.tint : Color.clear, in: RoundedRectangle(cornerRadius: 11))
             .overlay(alignment: .bottom) { if !selected { Divider() } }
     }
@@ -315,11 +316,12 @@ struct StudyPage: View {
             if let word = note.word {
                 DictionaryMeaning(word: word, sentence: note.cue.text)
             }
-            Button { clip = note } label: { StudyArtwork(source: note.source) }.accessibilityLabel("回放原句")
+            Button { clip = note } label: { StudyArtwork(source: note.source) }
+                .accessibilityLabel("回放原句").help("仅回放这一句")
             Text(note.cue.text).font(.system(size: 19, weight: .medium)).textSelection(.enabled)
             if let translation = note.translation { Text(translation).font(.system(size: 15)).foregroundStyle(Pixon.muted) }
             HStack {
-                Button { play(note.source, note.cue.range.start.seconds) } label: { Label("回到这句", systemImage: "book") }
+                Button { play(note.source, note.cue.range.start.seconds) } label: { Label("回到原片", systemImage: "arrow.up.right") }
                     .buttonStyle(PixonButton())
                 if note.word != nil {
                     Button(note.mastered ? "已掌握" : "标为掌握") { study.toggleMastery(note) }
@@ -465,7 +467,7 @@ struct DailyReview: View {
                     VStack(spacing: 18) {
                         HStack {
                             Text("余 \(plan.due.count + retry.count) 词").foregroundStyle(Pixon.muted)
-                            ProgressView(value: Double(plan.completed), total: Double(max(1, plan.total)))
+                            ProgressView(value: Double(max(0, plan.completed - retry.count)), total: Double(max(1, plan.total)))
                                 .tint(Pixon.accent).frame(width: 126)
                             Spacer()
                             Text(note.source.title + "   ·   " + TimeFormat.clock(note.cue.range.start.seconds))
