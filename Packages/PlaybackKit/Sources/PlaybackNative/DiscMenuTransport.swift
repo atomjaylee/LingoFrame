@@ -6,6 +6,7 @@ import Synchronization
 /// 盘内视频是连续的 M2TS 流。按解码器需求读取，避免菜单还没显示就预读到下一段。
 final class MenuStream: IOReader, @unchecked Sendable {
     let serial: UInt32
+    let uhdHEVC: Bool
     let discImageProbeEnabled = false
     private let request: @Sendable () -> Void
     private let lock = NSCondition()
@@ -15,8 +16,9 @@ final class MenuStream: IOReader, @unchecked Sendable {
     private let readTimeout: TimeInterval
     private var requested = true  // 切换播放列表时首包与通知一起送达
 
-    init(serial: UInt32, readTimeout: TimeInterval = 25, request: @Sendable @escaping () -> Void) {
+    init(serial: UInt32, uhdHEVC: Bool = false, readTimeout: TimeInterval = 25, request: @Sendable @escaping () -> Void) {
         self.serial = serial
+        self.uhdHEVC = uhdHEVC
         self.readTimeout = readTimeout
         self.request = request
     }
@@ -291,6 +293,7 @@ final class DiscMenuTransport: @unchecked Sendable {
         let pipe = output.fileHandleForReading
         var stream: MenuStream?
         var title: Int?
+        var uhdHEVC = false
         var canvases: [UInt32: Data] = [:]
         while !cancelled.withLock({ $0 }) {
             let header = try pipe.readPacket(20)
@@ -321,14 +324,15 @@ final class DiscMenuTransport: @unchecked Sendable {
             case 3:
                 reads.async { sectors.remote?.beginMenuVideo() }
                 stream?.close()
-                let next = MenuStream(serial: a) { [weak self, weak reader = disc.remote] in
+                let next = MenuStream(serial: a, uhdHEVC: uhdHEVC) { [weak self, weak reader = disc.remote] in
                     guard let reader else { self?.send(1, a); return }
-                    reader.scheduleMenuRead(size: 61440) { [weak self] in self?.send(1, a) }
+                    reader.scheduleMenuRead(size: DiscRangeReader.menuPacketSize) { [weak self] in self?.send(1, a) }
                 }
                 stream = next
                 activeStream.withLock { $0 = next }
                 publish(.playlist(next, duration: Double(b)/1000, start: Double(c)/1000, title: title))
                 title = nil
+                uhdHEVC = false
             case 4:
                 guard length > 0, length <= 61440, stream?.serial == a else { throw DiscRangeError.unavailable }
                 stream?.supply(try pipe.readPacket(length))
@@ -344,7 +348,9 @@ final class DiscMenuTransport: @unchecked Sendable {
                 guard length > 0, length <= 512 * 1024, b <= 255 else { throw DiscRangeError.unavailable }
                 stream?.close()
                 publish(.dvdStill(serial: a, seconds: Int(b), bytes: try pipe.readPacket(length)))
-            case 10: title = Int(Int32(bitPattern: a))
+            case 10:
+                title = Int(Int32(bitPattern: a))
+                uhdHEVC = b == 1
             case 11: publish(.selection(audio: a == 0 ? nil : Int(a), subtitle: c == 0 ? nil : Int(b)))
             default: throw DiscRangeError.unavailable
             }
