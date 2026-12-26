@@ -108,6 +108,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     private static let disc = Data((0..<totalBytes).map(byte(at:)))
     nonisolated(unsafe) static var originRequests = 0
     nonisolated(unsafe) static var edgeRequests = 0
+    nonisolated(unsafe) static var redirectURL = edgeURL
     nonisolated(unsafe) static var edgeFailuresLeft = 0
     nonisolated(unsafe) static var interruptAfter: (Int, DispatchSemaphore)?
     nonisolated(unsafe) private static var recordedOffsets: [Int] = []
@@ -124,6 +125,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         originRequests = 0
         edgeRequests = 0
+        redirectURL = edgeURL
         edgeFailuresLeft = 0
         interruptAfter = nil
         recordedOffsets = []
@@ -144,18 +146,21 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url else { return }
         if url.host == "origin.test" {
-            Self.lock.lock(); Self.originRequests += 1; Self.lock.unlock()
+            Self.lock.lock()
+            Self.originRequests += 1
+            let redirect = Self.redirectURL
+            Self.lock.unlock()
             let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
-                                           headerFields: ["Location": edgeURL.absoluteString])!
+                                           headerFields: ["Location": redirect.absoluteString])!
             var next = request
-            next.url = edgeURL
+            next.url = redirect
             client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
             return
         }
         Self.lock.lock()
         Self.edgeRequests += 1
-        let shouldFail = Self.edgeFailuresLeft > 0
-        if shouldFail { Self.edgeFailuresLeft -= 1 }
+        let shouldFail = url != Self.redirectURL || Self.edgeFailuresLeft > 0
+        if Self.edgeFailuresLeft > 0 { Self.edgeFailuresLeft -= 1 }
         let ignoresRange = Self.ignoresRange
         Self.lock.unlock()
         if shouldFail { return respond(url, Self.failureStatus, [:], Data()) }
@@ -304,6 +309,25 @@ struct DiscRangeReaderTests {
         source.setMenuActive(false)
         #expect(await pending.value == (1_000_000..<1_000_016).map(byte(at:)))
         #expect(source.stats.requests == 3)
+    }
+
+    @Test func parkedFeatureCanUseNewlyCachedBlocksWhileMenuHasNetworkPriority() throws {
+        StubProtocol.reset()
+        let feature = try makeReader(readsAhead: true)
+        let source = feature.source
+        source.setMenuActive(true)
+        defer { source.setMenuActive(false); feature.close() }
+        let ready = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            let bytes = read(feature, at: 1_048_576, count: 16)
+            #expect(bytes == Array(repeating: 42, count: 16))
+            ready.signal()
+        }
+        #expect(ready.wait(timeout: .now() + .milliseconds(50)) == .timedOut)
+        source.store(Data(repeating: 42, count: 16), at: 1_048_576)
+        #expect(ready.wait(timeout: .now() + 1) == .success)
+        #expect(source.menuHasPriority)
+        #expect(StubProtocol.counts().edge == 1)
     }
 
     @Test func menuRequestsNextPacketOnlyAfterItsBlocksAreReady() async throws {
@@ -617,6 +641,55 @@ struct DiscRangeReaderTests {
         StubProtocol.edgeFailuresLeft = 1
         #expect(read(reader, at: 1_000_000, count: 512).count == 512)
         #expect(StubProtocol.counts().origin == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func concurrentExpiredRangesShareOneRefresh(rejected: Bool) async throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        let source = reader.source
+        StubProtocol.redirectURL = URL(string: "https://edge.test/new")!
+        if rejected { StubProtocol.edgeFailuresLeft = 100 }
+        // 三路预读都取到旧直链后再放行，确保测试不依赖请求先后顺序。
+        let offsets = [1_000_000, 1_500_000, 2_000_000]
+        let started = DispatchGroup()
+        for _ in offsets { started.enter() }
+        let tasks = offsets.map { offset in
+            Task.detached {
+                source.fetch(offset: Int64(offset), length: 512, isCancelled: { false }, onTask: { task in
+                    if task.originalRequest?.url == edgeURL {
+                        started.leave()
+                        _ = started.wait(timeout: .now() + 2)
+                    }
+                })
+            }
+        }
+        for (offset, task) in zip(offsets, tasks) {
+            let result = await task.value
+            if rejected { #expect(result == nil) }
+            else { #expect(result == Data((offset..<(offset + 512)).map(byte(at:)))) }
+        }
+        #expect(StubProtocol.counts().origin == 2)
+        #expect(StubProtocol.counts().edge == (rejected ? 5 : 7))
+    }
+
+    @Test func cancelledLinkRefreshAllowsNextReaderToTakeOver() async throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        let source = reader.source
+        StubProtocol.redirectURL = URL(string: "https://edge.test/new")!
+        let cancelled = Task.detached {
+            source.fetch(offset: 1_000_000, length: 512, isCancelled: { Task.isCancelled }, onTask: { task in
+                if task.originalRequest?.url == originURL {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    task.cancel()
+                }
+            })
+        }
+        #expect(await cancelled.value == nil)
+        #expect(read(reader, at: 1_000_000, count: 16) == (1_000_000..<1_000_016).map(byte(at:)))
     }
 
     @Test func independentReaderSharesCache() throws {

@@ -82,7 +82,15 @@ final class RemoteDiscSource: @unchecked Sendable {
     private var menuOpening: Range<Int64>?
     private var menuAhead: Range<Int64>?
     private var lastVideoRequest: ContinuousClock.Instant?
-    private var resolvedURL: URL
+    // 同一次解析得到的直链只由一个请求刷新。即便回源后地址相同，也能区分前后两轮。
+    private final class Link {
+        let url: URL
+        var refreshing = false
+        var failed = false
+
+        init(_ url: URL) { self.url = url }
+    }
+    private var link: Link
     private let cache = DiscBlockCache()
     private var readerCount = 1
     private var statistics = Stats()
@@ -114,7 +122,7 @@ final class RemoteDiscSource: @unchecked Sendable {
         }
         openingThroughput.include(response.throughput)
         totalSize = total
-        resolvedURL = finalURL
+        link = Link(finalURL)
         statistics.requests = response.attempts
         statistics.resolves = 1
         statistics.bytes = Int64(response.body.count)
@@ -256,9 +264,10 @@ final class RemoteDiscSource: @unchecked Sendable {
         lock.unlock()
     }
 
-    func waitForMenu(cancelled: () -> Bool) -> Bool {
+    func waitForMenu(at offset: Int64, cancelled: () -> Bool) -> Bool {
+        let start = Self.blockStart(of: offset)
         lock.lock(); defer { lock.unlock() }
-        while menuActive {
+        while menuActive && !cache.contains(start) {
             if cancelled() { return false }
             _ = lock.wait(until: Date().addingTimeInterval(0.1))
         }
@@ -348,21 +357,42 @@ final class RemoteDiscSource: @unchecked Sendable {
         var data = Data()
         while data.count < length {
             lock.lock()
-            let url = resolvedURL
+            let current = link
             lock.unlock()
             let next = offset + Int64(data.count)
             let remaining = length - data.count
             let partial = onBlock == nil ? Data() : data.suffix(data.count % Self.blockSize)
-            guard let response = Self.send(session: session, url: url, origin: originURL, headers: headers,
-                                           offset: next, length: remaining, total: totalSize,
-                                           isCancelled: isCancelled, onTask: onTask, onBlock: onBlock, partial: partial),
-                  !response.body.isEmpty else { return nil }
+            var refreshing = false
+            let response = Self.send(session: session, url: current.url, origin: originURL, headers: headers,
+                                     offset: next, length: remaining, total: totalSize,
+                                     isCancelled: isCancelled, onTask: onTask, onBlock: onBlock, partial: partial) { deadline in
+                lock.lock(); defer { lock.unlock() }
+                while current.refreshing {
+                    guard !isCancelled(), ContinuousClock.now < deadline else { return nil }
+                    _ = lock.wait(until: Date().addingTimeInterval(0.05))
+                }
+                guard !current.failed else { return nil }
+                if current !== link { return link.url }
+                current.refreshing = true
+                refreshing = true
+                return originURL
+            }
             lock.lock()
+            if refreshing {
+                current.refreshing = false
+                // 真正失败时同轮请求一起结束。领头的预读被取消时，仍需数据的请求可以接手。
+                if current === link, response?.body.isEmpty != false, !isCancelled() {
+                    current.failed = true
+                    link = Link(current.url)
+                }
+                lock.broadcast()
+            }
+            guard let response, !response.body.isEmpty else { lock.unlock(); return nil }
             if route == nil { openingThroughput.include(response.throughput) }
             statistics.requests += response.attempts
             statistics.bytes += Int64(response.body.count)
-            if let final = response.finalURL, resolvedURL == url, final != url {
-                resolvedURL = final
+            if let final = response.finalURL, current === link, refreshing || final != current.url {
+                link = Link(final)
                 statistics.resolves += 1
             }
             lock.unlock()
@@ -462,9 +492,11 @@ final class RemoteDiscSource: @unchecked Sendable {
     private static func send(session: URLSession, url: URL, origin: URL, headers: [String: String],
                              offset: Int64, length: Int, total: Int64? = nil, isCancelled: () -> Bool,
                              onTask: (URLSessionTask) -> Void,
-                             onBlock: (@Sendable (Int64, Data) -> Void)? = nil, partial: Data = Data()) -> Response? {
+                             onBlock: (@Sendable (Int64, Data) -> Void)? = nil, partial: Data = Data(),
+                             refresh: (ContinuousClock.Instant) -> URL? = { _ in nil }) -> Response? {
         let deadline = ContinuousClock.now + retryBudget
         var target = url
+        var triedRefresh = false
         var delay = Duration.milliseconds(200)
         var attempts = 0
         while !isCancelled(), ContinuousClock.now < deadline {
@@ -491,8 +523,9 @@ final class RemoteDiscSource: @unchecked Sendable {
             }
             switch transfer.status {
             case 401, 403, 404:
-                guard target != origin else { return nil }
-                target = origin
+                guard target != origin, !triedRefresh, let renewed = refresh(deadline) else { return nil }
+                triedRefresh = true
+                target = renewed
                 continue
             case nil, 408, 429, 500, 502, 503, 504:
                 if transfer.status == nil { target = origin }
@@ -740,7 +773,14 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
             return (hit, 0)
         }
         let generation = currentGeneration()
-        if readsAhead && !source.waitForMenu(cancelled: { currentGeneration() != generation }) { return nil }
+        if readsAhead {
+            guard source.waitForMenu(at: position, cancelled: { currentGeneration() != generation }) else { return nil }
+            // 等待时菜单或字幕可能已填好这个块。正片可以读缓存，仍把网络让给菜单。
+            if let hit = source.cached(at: position, length: requested) {
+                fetchAhead()
+                return (hit, 0)
+            }
+        }
         let limitWindow = yieldsToVideo && source.waitForVideo(at: position) { currentGeneration() != generation }
         if yieldsToVideo {
             guard generation == currentGeneration() else { return nil }
