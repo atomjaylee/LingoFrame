@@ -43,6 +43,7 @@ struct LibraryGridView: View {
                     }
                 } label: { Text(sort.title).font(.system(size: 14)) }
                     .menuStyle(.borderlessButton).fixedSize()
+                    .help("所有单独媒体库共用此排序方式")
                 IconAction(descending ? "arrow.down" : "arrow.up", descending ? "降序" : "升序") { descending.toggle() }
             }.frame(height: 86)
             ScrollView {
@@ -59,6 +60,9 @@ struct LibraryGridView: View {
                 .padding(.bottom, 28)
                 if list?.isLoadingFirstPage == true || list?.isLoadingMore == true {
                     ProgressView().frame(maxWidth: .infinity).padding()
+                } else if !items.isEmpty, let list, list.hasMore {
+                    Button("加载更多") { Task { await list.loadMore() } }
+                        .buttonStyle(PixonButton()).padding(.bottom, 24)
                 }
             }
             .scrollIndicators(.never).id("\(sort.rawValue)-\(descending)")
