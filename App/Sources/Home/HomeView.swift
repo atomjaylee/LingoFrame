@@ -14,8 +14,8 @@ struct HomeView: View {
         let recent = Array(browse.index.titles.lazy.filter { online.contains($0.serverID) }.prefix(layout.posterCount))
         let watching = browse.index.unique(browse.resume.filter { online.contains($0.serverID) })
         let choices = Array(browse.index.unique(watching + recent.filter(\.item.isPlayable)).prefix(3))
-        let visible = choices.first(where: { $0.id == featureID }) ?? choices.first
-        let rest = watching.filter { $0.id != visible?.id }
+        // 切换推荐封面时，续播卡片保持原顺序，展开后包含首屏主推的作品。
+        let rest = watching.filter { $0.id != choices.first?.id }
         let followed = browse.followed(in: model)
         let columns = layout.compact ? 2 : 4
         let saved = Array(browse.later(in: model).prefix(layout.posterCount))
@@ -25,8 +25,20 @@ struct HomeView: View {
                     FeaturedBanner(choices: choices, server: false, chosen: $featureID)
                 }
                 VStack(alignment: .leading, spacing: 24) {
-                    if !rest.isEmpty {
-                        ResumeStrip(items: rest, showSource: true) { browse.select(.history) }
+                    if browse.showContinue && !watching.isEmpty {
+                        VStack(spacing: 14) {
+                            HStack {
+                                SectionTitle("继续观看")
+                                Spacer()
+                                Button("收起") { browse.showContinue = false }
+                                    .buttonStyle(PixonButton(.quiet, padding: 0, size: 13))
+                            }.frame(height: 32)
+                            LazyVGrid(columns: layout.columns(layout.landscapeCount), spacing: 24) {
+                                ForEach(watching) { ResumeTile(source: $0, showSource: true) }
+                            }
+                        }
+                    } else if !rest.isEmpty {
+                        ResumeStrip(items: rest, showSource: true) { browse.showContinue = true }
                     }
                     if !followed.isEmpty {
                         VStack(spacing: 14) {
@@ -166,12 +178,12 @@ struct ResumeTile: View {
                 if offline { browse.showUnavailable = source.serverID }
                 else { source.play(in: model, openWindow: openWindow) }
             } label: {
-                MediaArtwork(url: url ?? source.image(in: model), ratio: ratio, hovered: hovering, showPlay: true)
+                MediaArtwork(url: url ?? source.image(in: model), ratio: ratio, hovered: hovering, showPlay: !offline)
                     .overlay(alignment: .bottom) { WatchBar(item: item) }
                     .contentShape(Rectangle())
             }
             .buttonStyle(ClickablePlainButtonStyle())
-            .accessibilityLabel("播放" + item.cardTitle)
+            .accessibilityLabel(offline ? item.cardTitle + "，来源离线，查看连接选项" : "播放" + item.cardTitle)
             .onHover { hovering = $0 }
             .overlay(alignment: .topLeading) {
                 if let server, showSource { SourceLink(server: server, compact: true).padding(10) }

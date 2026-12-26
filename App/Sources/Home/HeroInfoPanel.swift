@@ -201,8 +201,10 @@ struct FeaturedBanner: View {
                     Button { select(i) } label: {
                         Capsule().fill(.white.opacity(i == current ? 1 : 0.46))
                             .frame(width: i == current ? 19 : 6, height: 6)
-                            .padding(.horizontal, 4).padding(.vertical, 12).contentShape(Rectangle())
+                            .frame(width: 30, height: 32).contentShape(Rectangle())
                     }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel(choices[i].item.cardTitle)
+                        .help(choices[i].item.cardTitle)
+                        .accessibilityAddTraits(i == current ? .isSelected : [])
                 }
             }
             IconAction("chevron.right", "下一部新片", diameter: 30, style: .glass, size: 13) { select(current + 1) }
@@ -219,6 +221,8 @@ struct FeaturedBanner: View {
                         .opacity(i == current ? 1 : 0.65)
                         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(i == current ? .white : .clear, lineWidth: 1.5))
                 }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel("切换至" + entry.item.cardTitle)
+                    .help(entry.item.cardTitle)
+                    .accessibilityAddTraits(i == current ? .isSelected : [])
             }
         }.frame(height: 44)
     }
