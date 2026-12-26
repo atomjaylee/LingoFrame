@@ -49,7 +49,8 @@ final class DiscBlockCache {
     }
 
     /// 一次最多写入一个预读窗口。复用淘汰的数据块位置，不按原盘文件长度分配空间。
-    func store(_ data: Data, at start: Int64, limit: Int, keepHead: Int64, keep: Range<Int64>? = nil) {
+    func store(_ data: Data, at start: Int64, limit: Int, keepHead: Int64, keep: Range<Int64>? = nil,
+               ahead: Range<Int64>? = nil) {
         guard let file, !data.isEmpty else { return }
         let fd = fileno(file)
         let offsets = stride(from: 0, to: data.count, by: Self.size)
@@ -57,8 +58,17 @@ final class DiscBlockCache {
         let overflow = blocks.count + added - limit
         if overflow > 0 {
             let end = start + Int64(data.count)
-            let oldest = blocks.filter { $0.key >= keepHead && !(start..<end).contains($0.key) && keep?.contains($0.key) != true }
-                .sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(overflow)
+            let candidates = blocks.lazy.filter {
+                $0.key >= keepHead && !(start..<end).contains($0.key) && keep?.contains($0.key) != true
+            }
+            func older(_ a: (key: Int64, value: Block), _ b: (key: Int64, value: Block)) -> Bool {
+                let aPending = ahead?.contains(a.key) == true
+                let bPending = ahead?.contains(b.key) == true
+                return aPending == bPending ? a.value.lastUsed < b.value.lastUsed : !aPending
+            }
+            // 连续预读每次只需腾一个位置，不必在读盘锁内排序整个缓存。
+            let oldest = overflow == 1 ? candidates.min(by: older).map { [$0] } ?? []
+                                        : Array(candidates.sorted(by: older).prefix(overflow))
             for (key, block) in oldest {
                 blocks[key] = nil
                 free.append(block.slot)

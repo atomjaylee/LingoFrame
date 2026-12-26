@@ -80,6 +80,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private let lock = NSCondition()
     private var menuActive = false
     private var menuOpening: Range<Int64>?
+    private var menuAhead: Range<Int64>?
     private var lastVideoRequest: ContinuousClock.Instant?
     private var resolvedURL: URL
     private let cache = DiscBlockCache()
@@ -251,7 +252,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     func setMenuActive(_ active: Bool) {
         lock.lock()
         menuActive = active
-        if !active { lock.broadcast() }
+        if !active { menuAhead = nil; lock.broadcast() }
         lock.unlock()
     }
 
@@ -292,17 +293,24 @@ final class RemoteDiscSource: @unchecked Sendable {
         cacheLimit = limit
     }
 
-    /// 菜单背景播完会跳回开头。留住片头几秒，下一轮不用等网络。
-    func keepMenuOpening(at offset: Int64) {
+    /// 第一包已经送出。保护循环片头，并找出从当前位置往后第一个需要补的块。
+    func prepareMenuVideo(at position: Int64) -> Int64 {
         lock.lock(); defer { lock.unlock() }
-        let start = Self.blockStart(of: offset)
+        let start = Self.blockStart(of: max(0, position - Int64(DiscRangeReader.menuPacketSize)))
         menuOpening = start..<(start + min(8 << 20, Int64(cacheLimit.discReadBytes / 4)))
+        menuAhead = nil
+        var next = Self.blockStart(of: position)
+        while cache.contains(next) { next += Int64(Self.blockSize) }
+        return next
     }
 
-    /// 预读超过缓存容量会挤掉还没播放的数据。
-    var menuPrefetchBytes: Int64 {
+    /// 播过的块刚被访问过，按时间淘汰反而会先丢掉未播的块。只在视频连续读取时移动保护范围。
+    func menuPrefetchEnd(at position: Int64, next: Int64) -> Int64 {
         lock.lock(); defer { lock.unlock() }
-        return Int64(min(8 * DiscRangeReader.maxWindow, cacheLimit.discReadBytes / 2))
+        let start = Self.blockStart(of: position)
+        let end = start + Int64(min(8 * DiscRangeReader.maxWindow, cacheLimit.discReadBytes / 2))
+        if next <= end { menuAhead = start..<end }
+        return end
     }
 
     var cacheFileSize: Int64 {
@@ -328,7 +336,7 @@ final class RemoteDiscSource: @unchecked Sendable {
         lock.lock(); defer { lock.broadcast(); lock.unlock() }
         cache.store(data, at: start, limit: cacheLimit.discReadBytes / Self.blockSize,
                     keepHead: menuActive ? Int64(DiscRangeReader.maxWindow) : 0,
-                    keep: menuActive ? menuOpening : nil)
+                    keep: menuActive ? menuOpening : nil, ahead: menuActive ? menuAhead : nil)
         return cache.contains(start)
     }
 
@@ -336,6 +344,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     func fetch(offset: Int64, length: Int, isCancelled: () -> Bool,
                onTask: @Sendable @escaping (URLSessionTask) -> Void,
                onBlock: (@Sendable (Int64, Data) -> Void)? = nil) -> Data? {
+        let onBlock = offset == Self.blockStart(of: offset) ? onBlock : nil
         var data = Data()
         while data.count < length {
             lock.lock()
@@ -343,9 +352,10 @@ final class RemoteDiscSource: @unchecked Sendable {
             lock.unlock()
             let next = offset + Int64(data.count)
             let remaining = length - data.count
+            let partial = onBlock == nil ? Data() : data.suffix(data.count % Self.blockSize)
             guard let response = Self.send(session: session, url: url, origin: originURL, headers: headers,
                                            offset: next, length: remaining, total: totalSize,
-                                           isCancelled: isCancelled, onTask: onTask, onBlock: onBlock),
+                                           isCancelled: isCancelled, onTask: onTask, onBlock: onBlock, partial: partial),
                   !response.body.isEmpty else { return nil }
             lock.lock()
             if route == nil { openingThroughput.include(response.throughput) }
@@ -396,6 +406,7 @@ final class RemoteDiscSource: @unchecked Sendable {
         var status: Int?
         var response: Response?
         var delivered = 0
+        var partial = Data()
 
         init(offset: Int64, length: Int, total: Int64?, onBlock: (@Sendable (Int64, Data) -> Void)?) {
             self.offset = offset
@@ -426,7 +437,16 @@ final class RemoteDiscSource: @unchecked Sendable {
             }
             response?.throughput.received(data.count)
             response?.body.append(data)
-            guard let onBlock, offset == blockStart(of: offset), let body = response?.body else { return }
+            guard let onBlock, let body = response?.body else { return }
+            // 续传可能从块中间开始。先补齐上次的尾巴，后面的整块仍能边下边播。
+            if !partial.isEmpty {
+                let needed = blockSize - partial.count
+                guard body.count >= needed else { return }
+                partial.append(body.prefix(needed))
+                onBlock(blockStart(of: offset), partial)
+                partial = Data()
+                delivered = needed
+            }
             while delivered + blockSize <= body.count {
                 onBlock(offset + Int64(delivered), body.subdata(in: delivered..<(delivered + blockSize)))
                 delivered += blockSize
@@ -442,7 +462,7 @@ final class RemoteDiscSource: @unchecked Sendable {
     private static func send(session: URLSession, url: URL, origin: URL, headers: [String: String],
                              offset: Int64, length: Int, total: Int64? = nil, isCancelled: () -> Bool,
                              onTask: (URLSessionTask) -> Void,
-                             onBlock: (@Sendable (Int64, Data) -> Void)? = nil) -> Response? {
+                             onBlock: (@Sendable (Int64, Data) -> Void)? = nil, partial: Data = Data()) -> Response? {
         let deadline = ContinuousClock.now + retryBudget
         var target = url
         var delay = Duration.milliseconds(200)
@@ -453,6 +473,7 @@ final class RemoteDiscSource: @unchecked Sendable {
             request.setValue("bytes=\(offset)-\(offset + Int64(length) - 1)", forHTTPHeaderField: "Range")
             for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
             let transfer = Transfer(offset: offset, length: length, total: total, onBlock: onBlock)
+            transfer.partial = partial
             let task = session.dataTask(with: request)
             task.delegate = transfer
             onTask(task)
@@ -536,6 +557,8 @@ final class DiscPrewarmStore: @unchecked Sendable {
 /// 给引擎用的读取游标。读取窗口的做法和引擎一致：零散读取用小窗口，连续读取迅速放大。
 final class DiscRangeReader: IOReader, @unchecked Sendable {
     static let baseWindow = RemoteDiscSource.blockSize
+    // 菜单进程把蓝光视频合并为每包 30 个扇区。
+    static let menuPacketSize = 30 * 2048
     /// 引擎跳转时要等当前读取结束，窗口太大会拖慢跳转。4 MB 在 75 Mbps 下约 0.45 秒。
     static let maxWindow = 4 * 1024 * 1024
 
@@ -644,10 +667,16 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         guard let buffer, size > 0 else { return -1 }
         lock.lock(); defer { lock.unlock() }
         guard position < source.totalSize else { return 0 }
-        if marksOpening {
-            // 菜单进程发通知前会回头读目录，要等它再读视频才知道片头在哪。第一包此前已经读过。
+        if marksOpening && size == Self.menuPacketSize {
+            // 切段后可能先读目录或图片。等它再读视频，就能趁播放缓存片头时补后面的数据。
             marksOpening = false
-            source.keepMenuOpening(at: max(0, position - 61_440))
+            detourEnd = -1
+            let next = source.prepareMenuVideo(at: position)
+            if !aheads.contains(where: { $0.start <= next && next < $0.end && !$0.isCancelled }) {
+                cancelAheads()
+                lastFetchEnd = next
+                window = Self.baseWindow * 4
+            }
         }
         if let probeLimit, sequentialBytes >= probeLimit {
             reachedProbeLimit = true
@@ -726,6 +755,7 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
             }
         }
         let start = RemoteDiscSource.blockStart(of: position)
+        if marksOpening { return fetchDetour(at: start, generation: generation) }
         if menuVideo, lastFetchEnd >= 0, position != lastFetchEnd, start != lastFetchEnd {
             if start != detourEnd { return fetchDetour(at: start, generation: generation) }
             // 离开后又接着往下读，说明视频换了位置。
@@ -741,8 +771,8 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
         let maxWindow = probing ? Self.baseWindow * 4 : Self.maxWindow
         window = !limitWindow && (position == lastFetchEnd || start == lastFetchEnd)
             ? min(window * 4, maxWindow) : initial
-        // 正片只同步取当前位置的一块，随后的大窗口交给并发预读。
-        let demand = prefetches && !menuVideo ? Self.baseWindow : window
+        // 正片和菜单只同步取当前位置的一块，随后的大窗口交给并发预读。
+        let demand = prefetches || menuVideo ? Self.baseWindow : window
         let length = Int(min(Int64(demand), source.totalSize - start))
         if readsAhead { source.noteVideoRequest() }
         guard let data = source.fetch(offset: start, length: length,
@@ -773,18 +803,19 @@ final class DiscRangeReader: IOReader, @unchecked Sendable {
 
     /// 连续读取时提前下载后面的数据，避免每读完一块都等一次网络往返。
     private func fetchAhead() {
-        guard prefetches || menuVideo, window > Self.baseWindow else { return }
+        guard prefetches || menuVideo, !marksOpening, window > Self.baseWindow else { return }
         // 只有接着上次的位置往后读才算连续，回头读缓存里的旧内容不触发。
         if readsAhead && source.menuHasPriority { return }
         // 已经下载好的缓存和并发连接分开限制，避免刚点开菜单就排满连接。
-        let limit = menuVideo ? source.menuPrefetchBytes : Int64(maxAhead * Self.maxWindow)
-        let remaining = lastFetchEnd - position
-        guard remaining >= 0, remaining <= limit else { return }
+        guard lastFetchEnd >= position else { return }
+        // 把即将发出的整段也算进菜单预读额度，最小缓存档不能再多拉 4 MB。
+        let limit = menuVideo ? source.menuPrefetchEnd(at: position, next: lastFetchEnd) - Int64(Self.maxWindow)
+                              : position + Int64(maxAhead * Self.maxWindow)
+        guard lastFetchEnd <= limit else { return }
         cancelLock.lock()
         aheads.removeAll { $0.finished.wait(timeout: .now()) == .success }
         cancelLock.unlock()
-        while aheads.count < maxAhead, lastFetchEnd < source.totalSize,
-              lastFetchEnd - position <= limit {
+        while aheads.count < maxAhead, lastFetchEnd < source.totalSize, lastFetchEnd <= limit {
             window = min(window * 4, Self.maxWindow)
             let ahead = Ahead(start: lastFetchEnd, end: min(lastFetchEnd + Int64(window), source.totalSize))
             cancelLock.lock(); aheads.append(ahead); cancelLock.unlock()

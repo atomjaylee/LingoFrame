@@ -104,6 +104,8 @@ private func byte(at offset: Int) -> UInt8 { UInt8(offset % 251) }
 
 /// 模拟“源站 302 到 CDN”的链路，并统计每一跳的请求数。
 private final class StubProtocol: URLProtocol, @unchecked Sendable {
+    // 测试盘只生成一次，避免把逐字节生成数据的时间算到预读等待里。
+    private static let disc = Data((0..<totalBytes).map(byte(at:)))
     nonisolated(unsafe) static var originRequests = 0
     nonisolated(unsafe) static var edgeRequests = 0
     nonisolated(unsafe) static var edgeFailuresLeft = 0
@@ -166,7 +168,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         Self.interruptAfter = nil
         Self.lock.unlock()
         let end = min(bounds[1], totalBytes - 1, bounds[0] + Self.responseLimit - 1)
-        let body = Data((bounds[0]...end).map(byte(at:)))
+        let body = Self.disc.subdata(in: bounds[0]..<(end + 1))
         let headers = ["Content-Range": "bytes \(bounds[0])-\(end)/\(totalBytes)"]
         if let (cut, received) = cut {
             let response = HTTPURLResponse(url: url, statusCode: 206, httpVersion: nil, headerFields: headers)!
@@ -308,12 +310,12 @@ struct DiscRangeReaderTests {
         StubProtocol.reset()
         let menu = try makeReader()
         defer { menu.close() }
-        menu.beginMenuVideo()
         let block = RemoteDiscSource.blockSize
-        // 先读一个块，接着读 4 块，触发从第 8 块开始的预取。
-        #expect(read(menu, at: Int64(3 * block), count: 16).count == 16)
-        #expect(read(menu, at: Int64(4 * block), count: 16).count == 16)
-        let boundary = Int64(8 * block)
+        // 先读第一包，再收到播放列表通知。下一包跨入还在预读的块。
+        #expect(read(menu, at: Int64(3 * block), count: 61_440).count == 61_440)
+        menu.beginMenuVideo()
+        #expect(read(menu, at: Int64(3 * block + 61_440), count: 61_440).count == 61_440)
+        let boundary = Int64(4 * block)
         _ = menu.seek(offset: boundary - 2048, whence: SEEK_SET)
         let ready = await withCheckedContinuation { continuation in
             menu.scheduleMenuRead(size: 61_440) {
@@ -323,8 +325,25 @@ struct DiscRangeReaderTests {
         #expect(ready)
         #expect(read(menu, at: boundary, count: 16) == (Int(boundary)..<Int(boundary)+16).map(byte(at:)))
         // 首块到达就会放行，整段下载完才计入请求数。
-        for _ in 0..<200 where menu.source.stats.requests < 4 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(menu.source.stats.requests == 4)
+        for _ in 0..<200 where menu.source.stats.requests < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(menu.source.stats.requests == 3)
+    }
+
+    @Test func menuLoopPrefetchesFirstGapWhilePlayingCachedOpening() async throws {
+        StubProtocol.reset()
+        let menu = try makeReader()
+        defer { menu.close() }
+        let block = RemoteDiscSource.blockSize
+        // 上轮已读到片尾。片头两块还在，先播缓存时就该开始补第三块。
+        #expect(read(menu, at: Int64(11 * block), count: 16).count == 16)
+        menu.source.store(Data(repeating: 42, count: 2 * block), at: Int64(4 * block))
+        menu.beginMenuVideo()
+        // 切段后先读目录，不能把目录后的数据当成视频预读。
+        #expect(read(menu, at: 0, count: 2048).count == 2048)
+        #expect(read(menu, at: Int64(4 * block + 61_440), count: 61_440).first == 42)
+        for _ in 0..<200 where menu.source.stats.requests < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(StubProtocol.offsets == [0, 11 * block, 6 * block])
+        #expect(menu.source.cached(at: Int64(6 * block), length: 1) == Data([byte(at: 6 * block)]))
     }
 
     /// 预读一次下 4 MB。慢网下等它整段完成，菜单视频会每隔几兆断供一两秒。
@@ -340,7 +359,7 @@ struct DiscRangeReaderTests {
         defer { resume.signal() }
         StubProtocol.interruptAfter = (block, resume)
         menu.beginMenuVideo()
-        #expect(read(menu, at: Int64(8 * block - 2048), count: 2048).count == 2048)
+        #expect(read(menu, at: Int64(8 * block - 61_440), count: 61_440).count == 61_440)
         let start = ContinuousClock.now
         let ready = await withCheckedContinuation { continuation in
             menu.scheduleMenuRead(size: 61_440) {
@@ -362,6 +381,28 @@ struct DiscRangeReaderTests {
         #expect(cache.read(at: size, length: 1) == Data([1]))
     }
 
+    @Test func smallMenuCacheEvictsPlayedBlocksBeforeUpcomingVideo() throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        let source = reader.source
+        source.setCacheLimit(.mb96)
+        source.setMenuActive(true)
+        let block = Int64(RemoteDiscSource.blockSize)
+        // 24 MB 读盘额度，4 MB 目录、6 MB 片头，余下 14 MB 用于滚动播放。
+        for i in 0..<96 as Range<Int64> { source.store(Data([1]), at: i * block) }
+        _ = source.prepareMenuVideo(at: 16 * block + 61_440)
+        // 读过的块更新了使用时间，未播的第 48 块反而最旧。
+        for i in 40..<48 as Range<Int64> { _ = source.cached(at: i * block) }
+        let end = source.menuPrefetchEnd(at: 48 * block, next: 80 * block)
+        #expect(end == 96 * block)
+        source.store(Data([2]), at: 96 * block)
+        #expect(source.cached(at: 40 * block) == nil)
+        #expect(source.cached(at: 48 * block) == Data([1]))
+        #expect(source.cached(at: 16 * block) == Data([1]))
+        #expect(source.cacheFileSize <= 24 << 20)
+    }
+
     @Test func readingMenuArtworkKeepsVideoPrefetch() throws {
         StubProtocol.reset()
         let menu = try makeReader()
@@ -372,7 +413,7 @@ struct DiscRangeReaderTests {
         let resume = DispatchSemaphore(value: 0)
         StubProtocol.interruptAfter = (1000, resume)
         menu.beginMenuVideo()
-        #expect(read(menu, at: Int64(6 * block), count: 16).count == 16)
+        #expect(read(menu, at: Int64(6 * block), count: 61_440).count == 61_440)
         for _ in 0..<200 where !StubProtocol.offsets.contains(9 * block) { Thread.sleep(forTimeInterval: 0.005) }
         try #require(StubProtocol.offsets.contains(9 * block))
         #expect(read(menu, at: Int64(3 * block), count: 16) == (3 * block..<3 * block + 16).map(byte(at:)))
@@ -492,6 +533,27 @@ struct DiscRangeReaderTests {
         let result = read(reader, at: Int64(start), count: 160_000)
         #expect(result.count == 160_000)
         #expect(result.elementsEqual((start..<(start + 160_000)).lazy.map(byte(at:))))
+    }
+
+    @Test func shortResponsesDeliverEachCompleteBlockWithoutWaitingForWindow() throws {
+        StubProtocol.reset()
+        let reader = try makeReader()
+        defer { reader.close() }
+        let block = RemoteDiscSource.blockSize
+        let start = Int64(4 * block)
+        StubProtocol.responseLimit = 96 * 1024
+        let source = reader.source
+        let data = source.fetch(offset: start, length: 3 * block + 13, isCancelled: { false },
+                                onTask: { _ in }, onBlock: { offset, bytes in
+            // 第三次短响应已够拼出首块，此时还没有请求第四段。
+            if offset == start { #expect(StubProtocol.offsets.count == 4) }
+            source.store(bytes, at: offset)
+        })
+        let bytes = try #require(data)
+        for i in 0..<3 {
+            #expect(source.cached(at: start + Int64(i * block)) == bytes.subdata(in: i * block..<(i + 1) * block))
+        }
+        #expect(source.cached(at: start + Int64(3 * block)) == nil)
     }
 
     @Test func interruptedWindowKeepsCompleteBlocksAndResumesAtExactByte() throws {
