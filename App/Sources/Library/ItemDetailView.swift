@@ -35,6 +35,8 @@ private struct EditionDetail: View {
     @State private var seasonID: String?
     @State private var episodes: [EmbyItem] = []
     @State private var selectedBlock: Int?
+    @State private var firstEpisode: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focusEpisode: EmbyItem?
     @State private var episodesFailed = false
     @State private var errorMessage: String?
@@ -271,6 +273,7 @@ private struct EditionDetail: View {
     @ViewBuilder private var episodeList: some View {
         let episodeID = nextEpisode?.id
         let block = selectedBlock ?? (episodes.firstIndex(where: { $0.id == episodeID }) ?? 0) / 30
+        let pageSize = layout.compact ? 4 : 5
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 SectionTitle("选集")
@@ -278,13 +281,24 @@ private struct EditionDetail: View {
                     HStack(spacing: 7) {
                         ForEach(seasons) { season in
                             Button(season.displayName) {
-                                if seasonID != season.id { episodes = []; seasonID = season.id; selectedBlock = nil }
+                                if seasonID != season.id { episodes = []; seasonID = season.id; selectedBlock = nil; firstEpisode = nil }
                             }.buttonStyle(PixonButton(season.id == seasonID ? .selected : .filled, height: 30, size: 13))
+                                .accessibilityAddTraits(season.id == seasonID ? .isSelected : [])
                         }
                     }
                 }.scrollIndicators(.never)
                 if let n = episodes.last?.indexNumber {
                     Text("本季更新至第 \(n) 集").font(.system(size: 13)).foregroundStyle(Pixon.accent)
+                }
+                if episodes.count > pageSize, episodes.count <= 30 {
+                    let first = episodes.firstIndex { $0.id == firstEpisode } ?? 0
+                    let last = episodes.count - pageSize
+                    HStack(spacing: 4) {
+                        IconAction("chevron.left", "上一组剧集", size: 13) { scrollEpisodes(to: max(0, first - pageSize)) }
+                            .disabled(first == 0)
+                        IconAction("chevron.right", "下一组剧集", size: 13) { scrollEpisodes(to: min(last, first + pageSize)) }
+                            .disabled(first >= last)
+                    }
                 }
             }
             if episodes.count > 30 {
@@ -295,6 +309,7 @@ private struct EditionDetail: View {
                             let upper = episodes[min((i + 1) * 30, episodes.count) - 1].indexNumber ?? min((i + 1) * 30, episodes.count)
                             Button("\(lower)–\(upper)") { selectedBlock = i }
                                 .buttonStyle(PixonButton(i == block ? .selected : .filled, height: 29, padding: 13, size: 13, radius: 15))
+                                .accessibilityAddTraits(i == block ? .isSelected : [])
                         }
                     }
                 }.scrollIndicators(.never)
@@ -313,8 +328,14 @@ private struct EditionDetail: View {
                 }
                 .scrollIndicators(.never).fixedSize(horizontal: false, vertical: true)
                 .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $firstEpisode, anchor: .leading)
             }
         }
+    }
+
+    private func scrollEpisodes(to index: Int) {
+        guard episodes.indices.contains(index) else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { firstEpisode = episodes[index].id }
     }
 
     private func episodeButton(_ ep: EmbyItem, active: Bool, compact: Bool) -> some View {
@@ -431,6 +452,8 @@ private struct EditionDetail: View {
             guard !Task.isCancelled, match?.item.id == item.id else { return }
             seasons = loaded
             if !loaded.contains(where: { $0.id == seasonID }) {
+                selectedBlock = nil
+                firstEpisode = nil
                 let current = match.flatMap { browse.resumed($0)?.item }
                 let lastSeason = loaded.first { $0.id == current?.seasonId || ($0.indexNumber != nil && $0.indexNumber == current?.parentIndexNumber) }
                 seasonID = lastSeason?.id ?? loaded.first { ($0.userData?.unplayedItemCount ?? 0) > 0 }?.id ?? loaded.first?.id
@@ -447,7 +470,13 @@ private struct EditionDetail: View {
             let loaded = try await client.episodes(of: item.id, season: seasonID)
             guard !Task.isCancelled, self.seasonID == seasonID else { return }
             episodes = loaded
-            selectedBlock = nil
+            if let selectedBlock { self.selectedBlock = min(selectedBlock, max(0, loaded.count - 1) / 30) }
+            if loaded.count <= 30, !loaded.contains(where: { $0.id == firstEpisode }) {
+                let pageSize = layout.compact ? 4 : 5
+                let focus = loaded.firstIndex { $0.id == nextEpisode?.id } ?? 0
+                let start = min(max(0, loaded.count - pageSize), max(0, focus - pageSize / 2))
+                firstEpisode = loaded.indices.contains(start) ? loaded[start].id : nil
+            }
             episodesFailed = false
         } catch {
             guard !Task.isCancelled, self.seasonID == seasonID else { return }
@@ -508,7 +537,9 @@ private struct EditionPicker: View {
                 let selected = current.id == version.id
                 let offline = server?.state == .offline
                 let info = summaries[version.id]
-                let label = [info?.resolution, item.sequenceText, item.watchPosition.map { "已看至 " + $0 } ?? (item.isPlayed ? "已看完" : "未开始")]
+                let range = info?.dynamicRange == .sdr ? nil : info?.dynamicRange.title
+                let format = [info?.resolution, range, info?.audio].compactMap { $0 }.joined(separator: " · ")
+                let label = [item.sequenceText, item.watchPosition.map { "已看至 " + $0 } ?? (item.isPlayed ? "已看完" : "未开始")]
                     .compactMap { $0 }.joined(separator: "  /  ")
                 Button {
                     if offline, let server { Task { await server.refresh() } }
@@ -516,7 +547,12 @@ private struct EditionPicker: View {
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 7) {
-                            Text(server?.name ?? "Emby").font(.system(size: 15, weight: .semibold))
+                            HStack(spacing: 8) {
+                                Text(server?.name ?? "Emby").font(.system(size: 15, weight: .semibold)).layoutPriority(1)
+                                if !offline && !format.isEmpty {
+                                    Text(format).font(.system(size: 12)).foregroundStyle(Pixon.muted).help(format)
+                                }
+                            }.lineLimit(1)
                             Text(offline ? "离线，点击重新连接" : label).font(.system(size: 12)).foregroundStyle(Pixon.muted)
                         }
                         Spacer()
@@ -525,13 +561,14 @@ private struct EditionPicker: View {
                         .padding(12).background(selected ? Pixon.tint : .clear, in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                 }.buttonStyle(ClickablePlainButtonStyle())
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                     .task(id: version.id) {
                         guard !offline, let client = server?.client, item.isPlayable,
                               let data = try? await client.item(item.id), !Task.isCancelled else { return }
                         summaries[version.id] = MediaSummary(source: data.mediaSources?.first)
                     }
             }
-        }.frame(width: 320).padding(18)
+        }.frame(width: 360).padding(18)
     }
 }
 
@@ -580,6 +617,9 @@ struct MediaVersionInfo: View {
                 HStack(spacing: 12) {
                     Text("媒体信息").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                     if sources.count == 1 { RangeMark(source: selected) }
+                    else {
+                        Text("仅对比参数，不切换播放片源").font(.system(size: 13)).foregroundStyle(Pixon.muted)
+                    }
                     Spacer()
                     Text("\(serverName)  ·  \(sources.count) 个版本").foregroundStyle(Pixon.muted).font(.system(size: 14))
                 }
@@ -653,13 +693,17 @@ private struct SourceCard: View {
                 Text(summary.resolution ?? summary.videoCodec ?? "未知画质")
                     .font(.system(size: layout.compact ? 22 : 25, weight: .semibold)).tracking(-0.5)
                     .foregroundStyle(isSelected ? Pixon.accent : Pixon.text)
-                Spacer()
+                if isSelected {
+                    Text("当前查看").font(.system(size: 11, weight: .medium)).foregroundStyle(Pixon.accent)
+                }
+                Spacer(minLength: 0)
                 RangeMark(source: source)
             }.frame(height: 34)
             Text(StreamText.audioTitle(source, summary: summary))
                 .font(.system(size: 15, weight: .medium)).foregroundStyle(Pixon.text.opacity(0.86))
             Text([size, rate].compactMap { $0 }.joined(separator: "    |    "))
                 .font(.system(size: 13)).monospacedDigit().foregroundStyle(Pixon.muted)
+                .help([size.map { "文件大小 " + $0 }, rate.map { "码率 " + $0 }].compactMap { $0 }.joined(separator: "，"))
         }
         .lineLimit(1).minimumScaleFactor(0.86)
         .padding(.horizontal, layout.compact ? 14 : 20).padding(.vertical, 18)
@@ -688,14 +732,14 @@ private struct StreamCards: View {
                 ("文件大小", source.size.map(StreamText.gigabytes) ?? "未知"),
                 ("码率", (source.bitrate ?? video?.bitRate).map(StreamText.megabits) ?? "未知"),
             ])
-            column("音频", audio.map { a in [
+            column(source.audioStreams.count > 1 ? "音频 · \(source.audioStreams.count) 条" : "音频", audio.map { a in [
                 ("标题", a.displayTitle ?? a.title ?? a.codec?.uppercased() ?? "未知"),
                 ("语言", StreamText.language(a.language)),
                 ("编码", a.codec?.uppercased() ?? "未知"),
                 ("声道数", a.channels.map(String.init) ?? "未知"),
                 ("沉浸式音频", summary.isAtmos ? "Dolby Atmos" : summary.isDTSX ? "DTS:X" : "无"),
             ] } ?? [("音频", "无")])
-            column("字幕", subtitle.map { t in [
+            column(source.subtitleStreams.count > 1 ? "字幕 · \(source.subtitleStreams.count) 条" : "字幕", subtitle.map { t in [
                 ("标题", t.displayTitle ?? t.title ?? t.codec?.uppercased() ?? "未知"),
                 ("语言", StreamText.language(t.language)),
                 ("编码", t.codec?.uppercased() ?? "未知"),
