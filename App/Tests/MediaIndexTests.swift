@@ -116,3 +116,30 @@ private func sample(_ id: String, _ name: String, _ type: String, tmdb: String? 
     #expect(entry.created == "2026-12-21")
     #expect(entry.episode.item.indexNumber == 16)
 }
+
+@Test func libraryCoverUsesItsOwnImagesInServerOrder() throws {
+    let account = EmbyAccount(serverURL: try #require(URL(string: "https://emby.example/emby")),
+                              serverID: "server", serverName: "Emby", userID: "member",
+                              userName: "viewer", accessToken: "")
+    let client = EmbyClient(account: account, identity: ClientIdentity(appName: "Pixon", appVersion: "1",
+                                                                      deviceName: "Mac", deviceID: "test"))
+    var library = sample("collection", "电视剧", "CollectionFolder")
+    library.imageTags = ["Primary": "front", "Thumb": "small"]
+    library.backdropImageTags = ["back"]
+    let urls = library.libraryCoverURLs(using: client)
+    #expect(urls.map(\.path) == ["/emby/Items/collection/Images/Primary",
+                                 "/emby/Items/collection/Images/Thumb",
+                                 "/emby/Items/collection/Images/Backdrop/0"])
+    library.imageTags?["Primary"] = "changed"
+    #expect(library.libraryCoverURLs(using: client).first != urls.first)
+    library.imageTags = ["thumb": "small"]
+    #expect(library.libraryCoverURLs(using: client) == Array(urls.dropFirst()))
+    library.imageTags = nil
+    #expect(library.libraryCoverURLs(using: client) == Array(urls.suffix(1)))
+    library.backdropImageTags = nil
+    library.parentBackdropItemId = "parent"
+    library.parentBackdropImageTags = ["other"]
+    library.parentThumbItemId = "parent"
+    library.parentThumbImageTag = "unrelated"
+    #expect(library.libraryCoverURLs(using: client).isEmpty)
+}

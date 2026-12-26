@@ -12,6 +12,7 @@ struct ServerLibrariesView: View {
     @State private var expanded = false
     @State private var featureID: String?
     @State private var firstLibrary: String?
+    @State private var hoveredLibraryID: String?
     @State private var overviewPosition = ScrollPosition(edge: .top)
     @State private var selectedLibrary: String?
     @State private var localResume: [LibraryMatch]?
@@ -139,10 +140,14 @@ struct ServerLibrariesView: View {
         let count = layout.roomCount
         let gap = min(22, max(11, layout.width * 0.0112))
         let width = (layout.content - CGFloat(count - 1) * gap) / CGFloat(count)
-        let height = layout.height <= 820 ? min(73, layout.height * 0.085) : width / 2.16
+        let height = width * 9 / 16
         return VStack(spacing: layout.height <= 820 ? 9 : 13) {
             HStack(spacing: 6) {
                 SectionTitle("我的媒体", size: layout.height <= 820 ? 18 : 20)
+                if let hoveredLibraryID, let name = server.shelfName(hoveredLibraryID) {
+                    Text(name).font(.system(size: 13)).foregroundStyle(Pixon.muted)
+                        .lineLimit(1).padding(.leading, 6).accessibilityHidden(true)
+                }
                 Spacer()
                 if libraries.count > count {
                     Button(expanded ? "收起" : "全部 \(libraries.count) 个库") { expanded.toggle(); firstLibrary = nil }
@@ -180,24 +185,23 @@ struct ServerLibrariesView: View {
     }
 
     private func room(_ library: EmbyItem, on server: ServerConnection, width: CGFloat, height: CGFloat) -> some View {
-        let cover = server.inventory.cover(for: library.id)
-        let url = cover.flatMap { server.client.imageURL(for: $0, type: .backdrop, maxWidth: 490) }
-            ?? server.client.imageURL(for: library, type: .primary, maxWidth: 490)
-        return Button {
+        Button {
             browse.push(.library(serverID: serverID, library: library))
         } label: {
-            Color.clear.frame(width: width, height: height)
-                .overlay { RemoteImage(url: url, maxPixelSize: 490) }
-                .overlay(LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.67)], startPoint: .top, endPoint: .bottom))
-                .overlay(alignment: .bottom) {
-                    Text(library.displayName).font(.system(size: min(20, max(15, layout.width * 0.0116)), weight: .semibold))
-                        .foregroundStyle(.white).lineLimit(1).padding(.horizontal, 6)
-                        .shadow(radius: 4).padding(.bottom, height * 0.21)
-                }
+            LibraryCover(name: library.displayName, urls: library.libraryCoverURLs(using: server.client))
+                .frame(width: width, height: height)
+                .background(Pixon.panel)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.10)))
                 .contentShape(Rectangle())
-        }.buttonStyle(ClickablePlainButtonStyle()).help(library.displayName)
+        }
+        .buttonStyle(ClickablePlainButtonStyle())
+        .accessibilityLabel(library.displayName)
+        .help(library.displayName)
+        .onHover { over in
+            if over { hoveredLibraryID = library.id }
+            else if hoveredLibraryID == library.id { hoveredLibraryID = nil }
+        }
     }
 
     @ViewBuilder private func laneOverview(_ lane: UpdateLane, server: ServerConnection) -> some View {
@@ -225,6 +229,35 @@ struct ServerLibrariesView: View {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Emby 库封面可能已经排好库名。原图完整显示，只有加载中或缺图时才用文字占位。
+private struct LibraryCover: View {
+    let name: String
+    let urls: [URL]
+    @State private var artwork: DecodedImage?
+
+    var body: some View {
+        Color.clear.overlay {
+            if let artwork {
+                Image(decorative: artwork.cgImage, scale: 1).resizable().scaledToFit()
+            } else {
+                Text(name).font(.system(size: 15, weight: .semibold)).lineLimit(2)
+                    .multilineTextAlignment(.center).padding(.horizontal, 8)
+            }
+        }
+        .task(id: urls) {
+            artwork = nil
+            for url in urls {
+                guard !Task.isCancelled else { return }
+                if let image = try? await ImagePipeline.shared.image(for: url, maxPixelSize: 512) {
+                    guard !Task.isCancelled else { return }
+                    artwork = image
+                    return
                 }
             }
         }

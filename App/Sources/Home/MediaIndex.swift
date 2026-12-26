@@ -177,12 +177,7 @@ struct ServerInventory: Sendable {
     var shelves: [String: String] = [:]
     var updates: [EpisodeUpdate] = []
     var unavailable = Set<String>()
-    private var covers: [String: Int] = [:]
     private var episodePages: [String: [EmbyItem]] = [:]
-
-    func cover(for library: String) -> EmbyItem? {
-        covers[library].map { catalog[$0] }
-    }
 
     func item(matching ref: TMDBRef) -> EmbyItem? { tmdb[ref].map { catalog[$0] } }
 
@@ -211,9 +206,6 @@ struct ServerInventory: Sendable {
         for lib in libraries {
             for item in catalogPages.removeValue(forKey: lib.id) ?? [] where result.shelves[item.id] == nil {
                 let position = result.catalog.count
-                if result.covers[lib.id] == nil && item.backdropImageTags?.isEmpty == false {
-                    result.covers[lib.id] = position
-                }
                 result.shelves[item.id] = lib.id
                 result.catalog.append(item)
                 if let id = item.tmdbID {
@@ -280,6 +272,16 @@ struct LibraryQuery: Sendable, Hashable {
 }
 
 extension EmbyItem {
+    /// 只用这个媒体库自己的图片。忽略父目录的缩略图与影片剧照，避免各个库显示同一张图。
+    func libraryCoverURLs(using client: EmbyClient) -> [URL] {
+        let tags: [(ImageType, String?)] = [(.primary, imageTag(.primary)), (.thumb, imageTag(.thumb)),
+                                           (.backdrop, backdropImageTags?.first)]
+        return tags.compactMap { type, tag in
+            guard let tag, !tag.isEmpty else { return nil }
+            return client.imageURL(for: self, type: type, maxWidth: 512)
+        }
+    }
+
     var dateAdded: Date? { Self.timestamp(dateCreated) }
 
     /// Emby 时间有整秒、毫秒和七位小数三种常见精度，日期与时区均不能省略。
