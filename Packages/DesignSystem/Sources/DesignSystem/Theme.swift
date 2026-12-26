@@ -1,6 +1,6 @@
 import Foundation
 
-// 主题 = 一组设计令牌，命名和取值来自设计系统 Rex（深紫影院底 + 磨砂玻璃卡片 + 琥珀橙 / 电光紫点缀 + 大圆角胶囊）。
+// Pixon 的深浅色外观、字体与间距。
 // 所有界面只引用令牌（theme.colors.ink、theme.metrics.radiusLg），不写死具体颜色和尺寸。
 // 外观只有深色、浅色、跟随系统三种，令牌本身带浅色和深色两套值。
 
@@ -40,9 +40,9 @@ public struct ThemeColors: Hashable, Codable, Sendable {
     public var ink: ColorToken
     /// 次要文字。
     public var inkMuted: ColorToken
-    /// 琥珀橙：剧集、当前最突出的那一项。
+    /// 当前进度和选中项。
     public var accentAmber: ColorToken
-    /// 电光紫：电影、图表、短语标记。只做图形不做小字。
+    /// 图表与短语标记。
     public var accentViolet: ColorToken
     public var accentVioletDim: ColorToken
     public var success: ColorToken
@@ -185,34 +185,34 @@ public struct Theme: Identifiable, Hashable, Codable, Sendable {
 // MARK: - Rex 主题
 
 extension Theme {
-    /// 取值来自 Rex 的 tokens.json（深色 · 影院 / 浅色 · 磨砂）。
+    /// 兼容现有面板的令牌名。观影界面统一使用中性底和浅金色强调。
     static let rexColors = ThemeColors(
-        bgBase: ColorToken(light: "#e6e3f2", dark: "#2e2b3c"),
-        bgGlow: ColorToken(light: "#f4ecf6", dark: "#4a3451"),
-        surfaceCard: ColorToken(light: "#fcf5fe", dark: "#2f2538"),
-        surfaceRaised: ColorToken(light: "#fefefe", dark: "#432d45"),
-        surfaceControl: ColorToken(light: "#e6e6e5", dark: "#2a2638"),
-        surfaceSelected: ColorToken(light: "#e6e6e5", dark: "#544258"),
-        borderHairline: ColorToken(light: "rgba(0,0,0,0.08)", dark: "rgba(255,255,255,0.12)"),
-        ink: ColorToken(light: "#111111", dark: "#ffffff"),
+        bgBase: ColorToken(light: "#fafaf9", dark: "#101113"),
+        bgGlow: ColorToken(light: "#fafaf9", dark: "#101113"),
+        surfaceCard: ColorToken(light: "#ffffff", dark: "#1c1d20"),
+        surfaceRaised: ColorToken(light: "#efefed", dark: "#18191c"),
+        surfaceControl: ColorToken(light: "#181c210c", dark: "#ffffff0f"),
+        surfaceSelected: ColorToken(light: "#11131a14", dark: "#ffffff1a"),
+        borderHairline: ColorToken(light: "#161b2119", dark: "#ffffff17"),
+        ink: ColorToken(light: "#1a1d22", dark: "#f7f7f5"),
         // 浅色的原始取值 #9d9da5 对比度不够，正文场景按设计系统的建议加深。
-        inkMuted: ColorToken(light: "#6e6e78", dark: "#ac9bb1"),
-        accentAmber: ColorToken(light: "#fbb016", dark: "#ffad08"),
-        accentViolet: ColorToken("#5e4cff"),
-        accentVioletDim: ColorToken(light: "#d9d4ff", dark: "#3b3363"),
+        inkMuted: ColorToken(light: "#646972", dark: "#aaabb0"),
+        accentAmber: ColorToken(light: "#865416", dark: "#ebc58a"),
+        accentViolet: ColorToken(light: "#865416", dark: "#ebc58a"),
+        accentVioletDim: ColorToken(light: "#a5651518", dark: "#e8bc751b"),
         success: ColorToken(light: "#23cd53", dark: "#40b370"),
         danger: ColorToken("#ff4439"),
-        statusOnline: ColorToken(light: "#4fbf2a", dark: "#b8fe3c"),
-        buttonPrimary: ColorToken(light: "#111111", dark: "#ffffff"),
-        onButtonPrimary: ColorToken(light: "#ffffff", dark: "#111111"),
-        buttonNeutral: ColorToken(light: "#e6e6e5", dark: "#b8b8b8"),
-        onButtonNeutral: ColorToken(light: "#111111", dark: "#4a4a4a"),
+        statusOnline: ColorToken(light: "#358657", dark: "#82c3a1"),
+        buttonPrimary: ColorToken(light: "#1a1d22", dark: "#faf9f6"),
+        onButtonPrimary: ColorToken(light: "#ffffff", dark: "#141517"),
+        buttonNeutral: ColorToken(light: "#efefed", dark: "#2a2b2f"),
+        onButtonNeutral: ColorToken(light: "#1a1d22", dark: "#f7f7f5"),
         scrim: ColorToken(light: "rgba(0,0,0,0.55)", dark: "rgba(0,0,0,0.85)"),
         glassFill: ColorToken(light: "rgba(255,255,255,0.75)", dark: "rgba(255,255,255,0.12)"),
         glassStroke: ColorToken(light: "rgba(255,255,255,0.9)", dark: "rgba(255,255,255,0.18)"),
-        progressFill: ColorToken(light: "#0e0e0e", dark: "#ffffff"),
+        progressFill: ColorToken(light: "#865416", dark: "#f0c88b"),
         progressTrack: ColorToken(light: "rgba(0,0,0,0.12)", dark: "rgba(255,255,255,0.22)"),
-        popoverFill: ColorToken(light: "rgba(255,255,255,0.92)", dark: "rgba(70,78,87,0.92)"),
+        popoverFill: ColorToken(light: "#ffffff", dark: "#1c1d20"),
         tintPlum: ColorToken(light: "#ece4f0", dark: "#47384e"),
         tintNavy: ColorToken(light: "#e3e8f2", dark: "#23354c"),
         tintUmber: ColorToken(light: "#f1e8dc", dark: "#48321a"),
@@ -222,8 +222,8 @@ extension Theme {
         sansFamily: nil, displayFamily: nil,
         statHero: TextStyleToken(size: 44, lineHeight: 48, weight: 600, family: .display),
         mediaTitle: TextStyleToken(size: 48, lineHeight: 56, weight: 300, family: .display),
-        title1: TextStyleToken(size: 28, lineHeight: 34, weight: 700, family: .display),
-        title2: TextStyleToken(size: 20, lineHeight: 26, weight: 600),
+        title1: TextStyleToken(size: 29, lineHeight: 34, weight: 700, family: .display),
+        title2: TextStyleToken(size: 21, lineHeight: 26, weight: 600),
         headline: TextStyleToken(size: 17, lineHeight: 22, weight: 600),
         body: TextStyleToken(size: 15, lineHeight: 22, weight: 400),
         subhead: TextStyleToken(size: 13, lineHeight: 18, weight: 500),
@@ -231,7 +231,7 @@ extension Theme {
 
     static let rexMetrics = ThemeMetrics(
         radiusSm: 8, radiusMd: 10, radiusLg: 18, radiusXl: 32, spaceUnit: 4, density: .regular,
-        posterWidth: 150, sidebarWidth: 247, floatingInset: 10,
+        posterWidth: 150, sidebarWidth: 216, floatingInset: 0,
         shadowFloat: ShadowToken(radius: 14, y: 8, opacity: 0.22))
 
     /// Rex 主题：同一套令牌，外观决定取浅色值还是深色值。

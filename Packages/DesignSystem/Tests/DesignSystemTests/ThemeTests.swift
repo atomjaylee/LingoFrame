@@ -12,11 +12,13 @@ import Testing
     #expect(ColorToken.parse("bad") == .magenta)
 }
 
-@Test func rexTokensMatchTheDesignSystem() {
+@Test func pixonTokensMatchTheApprovedDesktopPalette() {
     let t = Theme.standard
     #expect(t.appearance == .dark)
-    #expect(t.colors.bgBase == ColorToken(light: "#e6e3f2", dark: "#2e2b3c"))
-    #expect(t.colors.accentViolet == ColorToken("#5e4cff"))
+    #expect(t.colors.bgBase == ColorToken(light: "#fafaf9", dark: "#101113"))
+    #expect(t.colors.accentAmber == ColorToken(light: "#865416", dark: "#ebc58a"))
+    #expect(t.colors.surfaceRaised == ColorToken(light: "#efefed", dark: "#18191c"))
+    #expect(t.metrics.sidebarWidth == 216 && t.metrics.floatingInset == 0)
     #expect(t.metrics.space(4) == 16 && t.metrics.space(6) == 24)
     #expect(t.typography.mediaTitle.weight == 300 && t.typography.statHero.size == 44)
     #expect(Theme.rex(.light).colors == t.colors)
