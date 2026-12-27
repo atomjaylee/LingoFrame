@@ -167,6 +167,11 @@ private struct EmbyConnectForm: View {
                 username = account.userName
                 sourceName = account.serverName ?? ""
             }
+        }
+        .task(id: ready) {
+            // 窗口启用输入框后再定位，不能在检查中的禁用状态下移动焦点。
+            do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
+            guard focus == nil || ready else { return }
             focus = host.isEmpty ? .host : (username.isEmpty ? .username : .password)
         }
         .onChange(of: address) { if message?.address != address { message = nil } }
@@ -253,7 +258,6 @@ private struct EmbyConnectForm: View {
             guard !Task.isCancelled, checked == address else { return }
             probed = result
             probedAddress = checked
-            focus = username.isEmpty ? .username : .password
             let name = result.info.serverName ?? "Emby"
             message = ("连接成功 · \(name)" + (result.info.version.map { " v\($0)" } ?? ""), false, checked)
         }

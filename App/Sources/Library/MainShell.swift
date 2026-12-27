@@ -520,14 +520,20 @@ private struct WelcomeView: View {
                     Text("Pixon").font(.system(size: 62, weight: .bold))
                 }
                 Text("接着看电影，逐句听原声。").font(.system(size: 23)).foregroundStyle(.white.opacity(0.86))
-                HStack(spacing: 14) {
-                    Button("连接 Emby") { browse.showAdd = true }.buttonStyle(PixonButton(.primary, height: 46, padding: 23, size: 15, radius: 23))
-                    Button("按难度选片  →") {
-                        browse.showExamples = true
-                        browse.select(.study(.discover))
-                    }.buttonStyle(PixonButton(.glass, height: 46, padding: 23, size: 15, radius: 23))
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 14) {
+                        Button("连接 Emby") { browse.showAdd = true }
+                            .buttonStyle(PixonButton(.primary, height: 46, padding: 23, size: 15, radius: 23))
+                            .keyboardShortcut(.defaultAction)
+                        Button("按难度选片  →") {
+                            browse.showExamples = true
+                            browse.select(.study(.discover))
+                        }.buttonStyle(PixonButton(.glass, height: 46, padding: 23, size: 15, radius: 23))
+                    }
+                    Text("连接前请准备好服务器地址和 Emby 账号。")
+                        .font(.system(size: 13)).foregroundStyle(.white.opacity(0.76))
                 }
-            }.padding(.leading, 112).padding(.bottom, 102)
+            }.padding(.leading, 112).padding(.bottom, 74)
         }
         .foregroundStyle(.white).environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
