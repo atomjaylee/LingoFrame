@@ -273,10 +273,11 @@ struct MainShell: View {
 /// 隐藏系统标题栏后，把窗口控制按钮嵌入侧边栏顶部，保持内容全窗口铺开。
 private struct WindowTrafficLights: View {
     let window: NSWindow?
+    var compact = false
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: compact ? 4 : 8) {
             light(color: Color(red: 1, green: 0.37, blue: 0.34), symbol: "xmark", label: "关闭") {
                 window?.performClose(nil)
             }
@@ -327,7 +328,7 @@ private struct Sidebar: View {
         let servers = browse.sorted(model.servers).filter { !browse.hidden.contains($0.storageID) }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                WindowTrafficLights(window: window)
+                WindowTrafficLights(window: window, compact: collapsed)
                 if !collapsed { Spacer(); sidebarToggle }
             }
             .frame(maxWidth: .infinity)
@@ -401,7 +402,7 @@ private struct Sidebar: View {
             row("设置", "gearshape", .settings)
         }
         .buttonStyle(ClickablePlainButtonStyle())
-        .padding(.horizontal, collapsed ? 12 : 14).padding(.bottom, 17)
+        .padding(.horizontal, collapsed ? 8 : 14).padding(.bottom, 17)
         .background(Pixon.sidebar)
         .overlay(alignment: .trailing) { Rectangle().fill(Pixon.line).frame(width: 1) }
         .frame(maxHeight: .infinity)

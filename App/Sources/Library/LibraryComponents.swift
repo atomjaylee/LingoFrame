@@ -9,7 +9,7 @@ struct LibraryLayout: Equatable {
     var width: CGFloat { size.width }
     var height: CGFloat { size.height }
     var compact: Bool { width <= 1060 }
-    var rail: CGFloat { collapsed ? 76 : min(234, max(193, width * 0.15)) }
+    var rail: CGFloat { collapsed ? 60 : min(234, max(193, width * 0.15)) }
     var pad: CGFloat { min(54, max(30, width * 0.0285)).rounded() }
     var gap: CGFloat { min(24, max(14, width * 0.0125)).rounded() }
     var content: CGFloat { max(1, width - rail - 2 * pad) }
