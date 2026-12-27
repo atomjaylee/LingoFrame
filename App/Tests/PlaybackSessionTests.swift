@@ -125,6 +125,13 @@ private final class TestServer: Sendable {
 @Suite(.serialized)
 @MainActor
 struct PlaybackSessionTests {
+    @Test func repositionFailureIsReadableAndUnknownErrorsRemainIntact() {
+        let message = "Playback source could not resume at the requested position."
+        #expect(PlaybackSession.playbackErrorText(message).contains("继续播放"))
+        #expect(PlaybackSession.playbackErrorText("Source has no video stream").contains("没有视频"))
+        #expect(PlaybackSession.playbackErrorText("其他错误") == "其他错误")
+    }
+
     @Test func scrubberJoinsFrameSeamsWithoutExtendingTheCache() {
         let ranges = (0..<150).map { index in
             let start = Double(index) * 8.021

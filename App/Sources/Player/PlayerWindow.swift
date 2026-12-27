@@ -704,7 +704,8 @@ private struct StatusOverlay: View {
             card {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 32))
                 Text("无法播放").themedFont(.title2)
-                Text(session.failureReason?.suggestion ?? message).themedFont(.body).foregroundStyle(theme.colors.inkMuted.color)
+                Text(session.failureReason?.suggestion ?? PlaybackSession.playbackErrorText(message))
+                    .themedFont(.body).foregroundStyle(theme.colors.inkMuted.color)
                     .multilineTextAlignment(.center).frame(maxWidth: 420)
                 Button { Task { await session.retry() } } label: { Text("重试").frame(minWidth: 160) }
                     .buttonStyle(RexPrimaryButtonStyle())

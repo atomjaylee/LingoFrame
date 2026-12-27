@@ -159,6 +159,17 @@ final class PlaybackSession {
     private(set) var errorMessage: String?
     private var requestFailure: PlaybackFailureReason?
     var failureReason: PlaybackFailureReason? { requestFailure ?? engine.failureReason }
+
+    static func playbackErrorText(_ message: String) -> String {
+        switch message {
+        case "Playback source could not resume at the requested position.":
+            "暂时无法从上次的位置继续播放，请重试。"
+        case "Source has no video stream":
+            "这个片源没有视频画面，请更换片源。"
+        default: message
+        }
+    }
+
     var waitingForRemoteMedia: Bool {
         stream != nil && (engine.isSeeking || (engine.isBuffering && !engine.isPrerolling))
     }
