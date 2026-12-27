@@ -125,6 +125,32 @@ private final class TestServer: Sendable {
 @Suite(.serialized)
 @MainActor
 struct PlaybackSessionTests {
+    @Test func scrubberJoinsFrameSeamsWithoutExtendingTheCache() {
+        let ranges = (0..<150).map { index in
+            let start = Double(index) * 8.021
+            return BufferedRange(lowerBound: start, upperBound: start + 8)
+        }
+        let displayed = PlaybackSession.scrubberRanges(ranges, duration: 1203.15)
+        #expect(displayed.count == 1)
+        #expect(displayed.first?.lowerBound == 0)
+        #expect(displayed.first?.upperBound == ranges.last?.upperBound)
+        #expect(!PlaybackSession.hasBufferForNextItem(ranges, at: 0, duration: 1203.15, rate: 1))
+    }
+
+    @Test func scrubberKeepsRealGapsAndClipsToTheMovie() {
+        let ranges = [BufferedRange(lowerBound: 25, upperBound: 65),
+                      BufferedRange(lowerBound: -1, upperBound: 10),
+                      BufferedRange(lowerBound: 6, upperBound: 12),
+                      BufferedRange(lowerBound: 20, upperBound: 20.2)]
+        #expect(PlaybackSession.scrubberRanges(ranges, duration: 60) == [
+            BufferedRange(lowerBound: 0, upperBound: 12),
+            BufferedRange(lowerBound: 20, upperBound: 20.2),
+            BufferedRange(lowerBound: 25, upperBound: 60),
+        ])
+        #expect(PlaybackSession.scrubberRanges(ranges, duration: 0).isEmpty)
+        #expect(PlaybackSession.scrubberRanges([], duration: 60).isEmpty)
+    }
+
     @Test func nextEpisodeNeedsContinuousBufferAtPlaybackSpeed() {
         let ranges = [BufferedRange(lowerBound: 5, upperBound: 22), BufferedRange(lowerBound: 25, upperBound: 60)]
         func canPrepare(at time: Double, rate: Double = 1) -> Bool {

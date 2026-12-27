@@ -286,6 +286,24 @@ final class PlaybackSession {
         await load(lastRequest, from: max(0, position))
     }
 
+    /// 只在进度条上合并音视频时间戳之间的微小接缝。跳转和连播仍使用内核的原始区间。
+    static func scrubberRanges(_ ranges: [BufferedRange], duration: Double) -> [BufferedRange] {
+        guard duration.isFinite, duration > 0 else { return [] }
+        let seamTolerance = 0.05
+        var result: [BufferedRange] = []
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            let start = max(0, range.lowerBound)
+            let end = min(duration, range.upperBound)
+            guard start < end else { continue }
+            if let last = result.last, start <= last.upperBound + seamTolerance {
+                result[result.count - 1].upperBound = max(last.upperBound, end)
+            } else {
+                result.append(BufferedRange(lowerBound: start, upperBound: end))
+            }
+        }
+        return result
+    }
+
     func scrub(to position: Double, dragged: Bool) async {
         if engine.state == .ended {
             await replay(from: position)

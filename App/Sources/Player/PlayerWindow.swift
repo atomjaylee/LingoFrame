@@ -1273,8 +1273,10 @@ private struct Scrubber: View {
     @State private var hoverPosition: CGFloat?
     @State private var seekTask: Task<Void, Never>?
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let ranges = PlaybackSession.scrubberRanges(engine.bufferedRanges, duration: engine.duration)
         GeometryReader { geo in
             let duration = max(engine.duration, 1)
             let width = max(1, geo.size.width)
@@ -1284,14 +1286,12 @@ private struct Scrubber: View {
             let thumbRadius: CGFloat = 8
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.18)).frame(height: trackHeight)
-                ForEach(engine.bufferedRanges, id: \.self) { range in
-                    let start = width * CGFloat(min(max(range.lowerBound / duration, 0), 1))
-                    let end = min(width, max(width * CGFloat(range.upperBound / duration), start))
-                    // 长片的短缓存会被圆点完全盖住。只给当前连续缓存留出可见宽度，定位仍按真实时间。
-                    let ahead = !isScrubbing && start <= playhead && playhead < end
-                    let right = ahead ? min(width, max(end, playhead + thumbRadius + 5)) : end
+                ForEach(ranges, id: \.lowerBound) { range in
+                    let start = width * CGFloat(range.lowerBound / duration)
+                    let end = width * CGFloat(range.upperBound / duration)
                     Capsule().fill(.white.opacity(0.4))
-                        .frame(width: right - start, height: trackHeight)
+                        .frame(width: end - start, height: trackHeight)
+                        .animation(reduceMotion || isScrubbing || engine.isSeeking ? nil : .linear(duration: 0.2), value: range.upperBound)
                         .offset(x: start)
                 }
                 if played > 0 {
@@ -1357,11 +1357,11 @@ private struct Scrubber: View {
             @unknown default: break
             }
         }
-        .accessibilityValue("\(TimeFormat.clock(engine.currentTime)) / \(TimeFormat.clock(engine.duration))，\(cachedRangeDescription)")
+        .accessibilityValue("\(TimeFormat.clock(engine.currentTime)) / \(TimeFormat.clock(engine.duration))，\(cachedRangeDescription(ranges))")
     }
 
-    private var cachedRangeDescription: String {
-        engine.bufferedRanges.isEmpty ? "暂无可快速跳转的缓存" : engine.bufferedRanges.map {
+    private func cachedRangeDescription(_ ranges: [BufferedRange]) -> String {
+        ranges.isEmpty ? "暂无可快速跳转的缓存" : ranges.map {
             "缓存 \(TimeFormat.clock($0.lowerBound)) 至 \(TimeFormat.clock($0.upperBound))"
         }.joined(separator: "，")
     }
