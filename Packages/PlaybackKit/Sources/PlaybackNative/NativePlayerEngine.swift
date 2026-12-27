@@ -10,6 +10,7 @@ import Observation
 import os
 import PlaybackCore
 import QuartzCore
+import Synchronization
 
 /// 保留引擎给出的错误类别，未知情况继续显示原始错误。
 public enum PlaybackFailureReason: Sendable, Equatable {
@@ -121,8 +122,13 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var discChapters: [DiscChapterOption] = []
     public private(set) var videoDescription: String?
     public private(set) var nativeSubtitleDescription: String?
-    public private(set) var currentSubtitleText: String?
-    public private(set) var currentSubtitleImages: [NativeSubtitleImage] = []
+    private var subtitleText: String?
+    private var subtitleImages: [NativeSubtitleImage] = []
+    private nonisolated let videoGeneration = Atomic<UInt64>(0)
+    private var previousPictureGeneration: UInt64?
+    private var waitingForPicture: Bool { isSeeking || previousPictureGeneration != nil }
+    public var currentSubtitleText: String? { waitingForPicture ? nil : subtitleText }
+    public var currentSubtitleImages: [NativeSubtitleImage] { waitingForPicture ? [] : subtitleImages }
     public private(set) var hasStyledSubtitleTrack = false
     public var usesOriginalSubtitleStyle = true {
         didSet {
@@ -551,6 +557,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         discOpening = nil
         loadGeneration &+= 1
         seekGeneration &+= 1
+        previousPictureGeneration = nil
         pendingSkipTarget = nil
         seekTarget = nil
         startTask?.cancel()
@@ -809,8 +816,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             if bitmapRecognitionTrackID == nil { resetBitmapSubtitleRecognition(disable: false) }
             primaryMapping?.cancel()
             nativeCues = []
-            currentSubtitleText = nil
-            currentSubtitleImages = []
+            subtitleText = nil
+            subtitleImages = []
         }
         selectedSubtitleID = id
         if let id { backend.selectSubtitleTrack(index: id) }
@@ -925,8 +932,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         assRenderer = nil
         assTrackID = nil
         assHeader = nil
-        currentSubtitleImages = []
-        currentSubtitleText = nil
+        subtitleImages = []
+        subtitleText = nil
     }
 
     private func configureASSRenderer(force: Bool = false) {
@@ -942,7 +949,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         assTrackID = track.id
         assHeader = header
         assRenderer = ASSRenderQueue(header: header, fonts: backend.fontAttachments) { [weak self] image in
-            self?.currentSubtitleImages = image.map { [$0] } ?? []
+            self?.subtitleImages = image.map { [$0] } ?? []
         }
         assRenderer?.cues = backend.subtitleCues
         renderASS(at: subtitleTime)
@@ -1114,10 +1121,24 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }.store(in: &cancellables)
 
         backend.$duration.sink { [weak self] in self?.duration = $0 }.store(in: &cancellables)
+        // 直接播放的时钟会先跳到目标，旧画面要等新帧送到显示层才被替换。
+        // 每次清空解码队列后只通知主线程一次，不让逐帧回调刷新界面。
+        backend.setSoftwareVideoFrameTimeObserver { [weak self] frame in
+            guard let self, frame.generation > videoGeneration.load(ordering: .relaxed),
+                  videoGeneration.max(frame.generation, ordering: .relaxed).oldValue < frame.generation else { return }
+            Task { @MainActor [weak self] in
+                guard let self, let previousPictureGeneration, frame.generation > previousPictureGeneration else { return }
+                self.previousPictureGeneration = nil
+            }
+        }
+        backend.seekEvents.sink { [weak self] event in
+            guard let self, case .began = event.outcome else { return }
+            previousPictureGeneration = backend.softwarePresentationTimebase == nil ? nil : videoGeneration.load(ordering: .relaxed)
+        }.store(in: &cancellables)
         backend.$isSeeking.removeDuplicates().sink { [weak self] seeking in
             if seeking {
                 self?.assRenderer?.invalidateFrame()
-                if self?.assRenderer != nil { self?.currentSubtitleImages = [] }
+                if self?.assRenderer != nil { self?.subtitleImages = [] }
             }
             self?.isSeeking = seeking
             if !seeking { self?.seekTarget = nil }
@@ -1341,22 +1362,22 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     private func updateSubtitle(at time: Double) {
         guard nativeSubtitlesVisible else {
-            if currentSubtitleText != nil { currentSubtitleText = nil }
-            if !currentSubtitleImages.isEmpty { currentSubtitleImages = [] }
+            if subtitleText != nil { subtitleText = nil }
+            if !subtitleImages.isEmpty { subtitleImages = [] }
             return
         }
         if assRenderer != nil {
-            currentSubtitleText = nil
+            subtitleText = nil
             renderASS(at: time)
             return
         }
         let active = nativeCues.filter { $0.startTime <= time && time < $0.endTime }
         let joined = active.compactMap(\.text).joined(separator: "\n")
         let text = joined.isEmpty ? nil : joined
-        if currentSubtitleText != text { currentSubtitleText = text }
+        if subtitleText != text { subtitleText = text }
         let images = active.compactMap(\.image)
-        if currentSubtitleImages.map(\.id) != images.map(\.id) {
-            currentSubtitleImages = images
+        if subtitleImages.map(\.id) != images.map(\.id) {
+            subtitleImages = images
         }
     }
 

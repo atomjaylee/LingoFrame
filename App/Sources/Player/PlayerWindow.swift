@@ -336,6 +336,7 @@ private struct PlayerScreen: View {
                     Button("恢复默认窗口大小") { PlayerWindowController.shared.resetWidth() }
                 }
             BitmapSubtitleOverlay(engine: session.engine)
+                .transaction { $0.animation = nil }
                 .allowsHitTesting(false)
             StatusOverlay(session: session)
             if let feedback = session.seekFeedback {
@@ -367,6 +368,7 @@ private struct PlayerScreen: View {
                 .allowsHitTesting(false)
             // 控制栏只改变透明度。文字字幕保持同一基线，给进度条和时间提示留出空间。
             PlaybackSubtitleOverlay(engine: session.engine)
+                .transaction { $0.animation = nil }
                 .padding(.horizontal, 64)
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .padding(.bottom, 114)

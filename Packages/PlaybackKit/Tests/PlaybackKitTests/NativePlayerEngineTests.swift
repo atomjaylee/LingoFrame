@@ -379,6 +379,48 @@ struct NativePlayerEngineTests {
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func directSeekHidesDestinationSubtitleUntilThePictureChanges() async throws {
+        let video = try makeTestMKV(duration: 12)
+        let subtitle = video.deletingPathExtension().appendingPathExtension("srt")
+        defer {
+            try? FileManager.default.removeItem(at: video)
+            try? FileManager.default.removeItem(at: subtitle)
+        }
+        try "1\n00:00:00,000 --> 00:00:05,000\nBefore\n\n2\n00:00:06,000 --> 00:00:11,000\nAfter\n"
+            .write(to: subtitle, atomically: true, encoding: .utf8)
+        let server = try serveVideo(video)
+        defer { server.cancel() }
+        try await waitUntil { server.port?.rawValue ?? 0 > 0 }
+        let port = try #require(server.port)
+        let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/sample.mkv"))
+        let engine = try NativePlayerEngine()
+        let window = playbackWindow(for: engine)
+        defer { engine.stop(); window.close() }
+        engine.isMuted = true
+        try await engine.load(url: url, preferDirectVideo: true)
+        engine.addExternalSubtitle(URLRequest(url: subtitle), name: "English", language: "eng")
+        try await waitUntil { engine.currentTime > 0.2 && engine.currentSubtitleText == "Before" }
+        engine.pause()
+        try await waitUntil { engine.state == .paused }
+        // 跳转开始后，进度条可以先到目标时间，字幕不能提前盖在旧画面上。
+        var samples = 0
+        let observer = engine.backend.clock.$currentTime.sink { _ in
+            if engine.isSeeking {
+                samples += 1
+                #expect(engine.currentSubtitleText == nil)
+            }
+        }
+        defer { observer.cancel() }
+        await engine.seek(to: 7, exact: true)
+        try await waitUntil { engine.currentSubtitleText == "After" }
+        #expect(engine.state == .paused)
+        await engine.seek(to: 2, exact: true)
+        try await waitUntil { engine.currentSubtitleText == "Before" }
+        #expect(samples > 0)
+        #expect(engine.state == .paused)
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
     func rapidSkipsAccumulateAndExplicitSeekWins() async throws {
         let video = try makeTestMKV(duration: 16)
         defer { try? FileManager.default.removeItem(at: video) }
