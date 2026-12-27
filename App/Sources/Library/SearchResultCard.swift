@@ -21,7 +21,7 @@ struct SearchResultCard: View {
                     .frame(width: min(layout.content * 0.36, 398))
             }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel(spoken + "，查看详情")
             VStack(alignment: .leading, spacing: 16) {
-                Text(source.item.displayName).font(.system(size: 29, weight: .bold)).lineLimit(2)
+                Text(source.item.displayName).font(Pixon.titleFont(29)).lineLimit(2)
                 HStack(spacing: 12) {
                     Text(source.item.metadata).lineLimit(1)
                     if browse.scope == nil, let server = model.server(parent.serverID) { SourceLink(server: server) }

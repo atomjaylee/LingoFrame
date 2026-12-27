@@ -54,6 +54,10 @@ enum Pixon {
     static let black = ColorToken("#101113").color
     static let videoPanel = ColorToken("#18191c").color
     static let videoMuted = ColorToken("#aaabb0").color
+
+    static func titleFont(_ size: CGFloat) -> Font {
+        .system(size: size, weight: .medium, design: .serif)
+    }
 }
 
 struct PixonButton: ButtonStyle {
@@ -170,7 +174,7 @@ struct SectionTitle: View {
                 }.buttonStyle(ClickablePlainButtonStyle())
             } else { Text(title) }
         }
-        .font(.system(size: size, weight: .semibold))
+        .font(Pixon.titleFont(size))
         .accessibilityAddTraits(.isHeader)
     }
 }
@@ -182,7 +186,7 @@ struct PageHeading<Tools: View>: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(title).font(.system(size: 29, weight: .bold)).accessibilityAddTraits(.isHeader)
+            Text(title).font(Pixon.titleFont(29)).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             tools()
         }

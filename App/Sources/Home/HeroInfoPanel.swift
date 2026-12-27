@@ -47,12 +47,12 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
                 .id(artworkID)
             VStack(alignment: .leading, spacing: 0) {
                 if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
-                    Text(original.uppercased()).font(.system(size: small ? 12 : 13, weight: .semibold))
-                        .tracking(small ? 4.5 : 5.2).foregroundStyle(.white.opacity(0.91))
+                    Text(original).font(.system(size: small ? 16 : 19, design: .serif))
+                        .tracking(0.5).foregroundStyle(.white.opacity(0.8))
                         .lineLimit(1).padding(.leading, 2).padding(.bottom, small ? 8 : 11)
                 }
                 Text(name)
-                    .font(.system(size: titleSize, weight: .bold))
+                    .font(.system(size: titleSize, design: .serif))
                     .tracking(1).lineLimit(1).minimumScaleFactor(0.52)
                     .shadow(color: .black.opacity(0.18), radius: 12)
                     .accessibilityAddTraits(.isHeader)
