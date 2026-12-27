@@ -554,6 +554,7 @@ struct NativePlayerEngineTests {
         next.dismiss()
         #expect(player.selectedSubtitleID == nil)
         #expect(player.selectedAudioID == audio)
+        #expect(player.selectedAudioTrack?.id == audio)
         player.selectAudio(-1)
         #expect(memory.preferredID(in: tracks) == audio)
         try await player.load(url: muxed, autoplay: false, memory: memory, preferredAudioID: memory.preferredID(in: tracks))
@@ -703,6 +704,8 @@ struct NativePlayerEngineTests {
                 && engine.diagnostics().startupMilliseconds != nil
         }
         #expect(engine.presentationSize == CGSize(width: 640, height: 360))
+        #expect(engine.sourceVideoCodec?.lowercased() == "h264")
+        #expect(engine.sourceVideoFormat == .sdr)
         #expect(engine.diagnostics().startupStage == "首帧已显示")
         #expect(engine.diagnostics().startupMilliseconds ?? 0 > 0)
         func videoLayer(in layer: CALayer) -> CALayer? {
@@ -759,6 +762,7 @@ struct NativePlayerEngineTests {
 
         try await engine.load(url: hevc, autoplay: false)
         try await waitUntil { engine.state == .paused && engine.videoDescription?.contains("HEVC") == true }
+        #expect(engine.sourceVideoCodec?.lowercased() == "hevc")
         #expect(window.contentView === host)
         #expect(playerView(in: host) === originalView)
         #expect(videoLayer(in: root) != nil)

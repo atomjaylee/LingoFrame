@@ -42,8 +42,44 @@ private func videoSource(_ attributes: String, container: String = "mkv") throws
     #expect(PlayerVideoInfo(kind: .movie, source: disc, disc: true, bluRay: true).kind == "蓝光原盘")
     let file = PlayerVideoInfo(kind: nil, source: nil, fileExtension: "mp4", size: CGSize(width: 1920, height: 1080))
     #expect(file.kind == "MP4")
-    #expect(file.resolution == "1920 × 1080")
+    #expect(file.resolution == "1080p")
     #expect(file.range == nil)
     let unloaded = PlayerVideoInfo(kind: nil, source: nil)
     #expect(unloaded.kind == nil && unloaded.resolution == nil && unloaded.codec == nil)
+}
+
+@Test func playerLabelsFollowSelectedTrackAndDoNotAssumeAtmosFromChannels() throws {
+    let data = Data("""
+        {"id":"version","defaultAudioStreamIndex":1,"mediaStreams":[
+         {"type":"Video","codec":"hevc","width":3840,"height":1600,"dvProfile":5},
+         {"type":"Audio","index":1,"codec":"truehd","channels":8,"profile":"Dolby TrueHD + Dolby Atmos"},
+         {"type":"Audio","index":2,"codec":"eac3","channels":6},
+         {"type":"Audio","index":3,"codec":"dts","displayTitle":"DTS:X"},
+         {"type":"Audio","index":4,"codec":"aac","channels":2}]}
+        """.utf8)
+    let source = try JSONDecoder().decode(MediaSourceInfo.self, from: data)
+    func info(_ id: Int) -> PlayerVideoInfo {
+        PlayerVideoInfo(kind: .movie, source: source, audioID: id)
+    }
+    #expect(info(1).audio == "Dolby Atmos")
+    #expect(info(1).range == .dolbyVision(profile: "5"))
+    #expect(info(1).compactDescription == "4K · 杜比视界 · 杜比全景声")
+    #expect(info(2).audio == "DD+ 5.1")
+    #expect(info(3).audio == "DTS:X")
+    #expect(info(4).audio == nil)
+    #expect(info(99).audio == nil)
+    #expect(PlayerVideoInfo(kind: .movie, source: source, disc: true, audioID: 1).audio == nil)
+    #expect(PlayerVideoInfo(kind: .movie, source: source, audioID: 2, nativeAudio: "Dolby Atmos").audio == "Dolby Atmos")
+}
+
+@Test func playerUsesLocalVideoAndAudioMetadataWhenServerHasNoLabels() throws {
+    let file = PlayerVideoInfo(kind: nil, source: nil, size: CGSize(width: 3840, height: 1608),
+                               nativeRange: .dolbyVision(profile: nil), nativeAudio: "Dolby Atmos")
+    #expect(file.resolution == "4K")
+    #expect(file.range?.logo?.asset == "DolbyVision")
+    #expect(file.audio == "Dolby Atmos")
+    let hdr = try videoSource(#""videoRange":"HDR10""#)
+    #expect(PlayerVideoInfo(kind: .movie, source: hdr, nativeRange: .hdr10Plus).range == .hdr10Plus)
+    let dv = try videoSource(#""videoRangeType":"DOVIWithHDR10","dvProfile":8"#)
+    #expect(PlayerVideoInfo(kind: .movie, source: dv, nativeRange: .hdr10).range == .dolbyVision(profile: "8.1"))
 }

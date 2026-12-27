@@ -100,8 +100,8 @@ struct SettingsView: View {
     @ViewBuilder private var playback: some View {
         let description = switch videoInfo {
         case .hidden: "只保留片名，隐藏右上角的视频信息。"
-        case .text: "在右上角用文字显示类型、画质和编码。"
-        case .logo: "右上角显示类型和画质。杜比视界和 HDR10+ 使用小 Logo。"
+        case .text: "右上角用文字显示分辨率、画面格式和当前音轨规格。"
+        case .logo: "右上角优先显示 4K、杜比视界、全景声等片源标识。"
         }
         section("画面与播放") {
             row("info.circle", "视频信息", description) {

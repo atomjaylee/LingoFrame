@@ -502,7 +502,7 @@ private struct PlayerTitle: View {
 
     var body: some View {
         GeometryReader { geo in
-            let width = min(228, geo.size.width * 0.24)
+            let width = min(252, geo.size.width * 0.29)
             let inset = display == .hidden ? 76 : width + 12
             ZStack(alignment: .trailing) {
                 ViewThatFits(in: .horizontal) {
@@ -521,7 +521,7 @@ private struct PlayerTitle: View {
                 .help(session.windowTitle)
                 .padding(.horizontal, inset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if display != .hidden {
+                if display != .hidden, session.engine.state.isActive || session.engine.state == .ended {
                     videoInfo.frame(width: width, alignment: .trailing).allowsHitTesting(false)
                 }
             }
@@ -529,27 +529,40 @@ private struct PlayerTitle: View {
         }
     }
 
-    private var videoInfo: some View {
-        let info = PlayerVideoInfo(kind: session.item?.kind, source: session.stream?.mediaSource,
-                                   disc: session.hasDiscMenu, bluRay: session.hasDiscMenu && session.engine.isBluRay,
-                                   fileExtension: session.localURL?.pathExtension, size: session.engine.presentationSize)
-        return ViewThatFits(in: .horizontal) {
-            label(info, includingCodec: true)
-            label(info, includingCodec: false)
+    @ViewBuilder private var videoInfo: some View {
+        let info = PlayerVideoInfo(session: session)
+        if !info.description.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                label(info, compact: false).fixedSize()
+                label(info, compact: true)
+            }
+            .font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
+            .padding(.horizontal, 9).frame(height: 27).playerSurface()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("片源规格，" + info.description)
         }
-        .font(.system(size: 12, weight: .medium))
-        .padding(.horizontal, 9).frame(height: 27).playerSurface()
-        .lineLimit(1).minimumScaleFactor(0.85)
-        .accessibilityElement(children: .combine)
     }
 
-    private func label(_ info: PlayerVideoInfo, includingCodec: Bool) -> some View {
-        let parts = [info.kind, info.resolution, includingCodec ? info.codec : nil].compactMap { $0 }
-        return HStack(spacing: 7) {
-            if !parts.isEmpty { Text(parts.joined(separator: "  ·  ")) }
-            if let range = info.range {
-                if display == .logo { RangeMark(range: range) }
-                else { Text(range.title) }
+    @ViewBuilder private func label(_ info: PlayerVideoInfo, compact: Bool) -> some View {
+        if display == .text {
+            Text(compact ? info.compactDescription : info.description)
+        } else {
+            HStack(spacing: compact ? 6 : 9) {
+                if let resolution = info.resolution {
+                    Text(resolution).fontWeight(.bold)
+                        .foregroundStyle(Pixon.base)
+                        .padding(.horizontal, 5).frame(height: 17)
+                        .background(Pixon.text, in: RoundedRectangle(cornerRadius: 4))
+                }
+                if let range = info.range { RangeMark(range: range) }
+                if let detail = info.audio ?? (info.range == nil ? info.codec : nil) {
+                    if info.resolution != nil || info.range != nil {
+                        Rectangle().fill(Pixon.text.opacity(0.25)).frame(width: 1, height: 12)
+                    }
+                    Text(compact && detail == "Dolby Atmos" ? "Atmos" : detail).fontWeight(.semibold)
+                } else if info.resolution == nil && info.range == nil {
+                    Text(info.kind ?? "")
+                }
             }
         }
     }

@@ -143,6 +143,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     /// 这段等待也会被算作缓冲，界面应当把它当作加载而不是中途断粮。
     public private(set) var isPrerolling = false
     public private(set) var presentationSize: CGSize = .zero
+    // 片源规格独立于屏幕的显示模式和实际输出的声道数。
+    public private(set) var sourceVideoFormat: VideoFormat = .sdr
+    public private(set) var sourceVideoCodec: String?
+    private var sourceAudioTracks: [TrackInfo] = []
+    public var selectedAudioTrack: TrackInfo? { sourceAudioTracks.first { $0.id == selectedAudioID } }
     public private(set) var audioOptions: [TrackOption] = []
     public private(set) var selectedAudioID: Int?
     public private(set) var subtitleOptions: [TrackOption] = []
@@ -1272,17 +1277,22 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         backend.$residentRanges.sink { [weak self] ranges in
             self?.bufferedRanges = ranges.map { BufferedRange(lowerBound: $0.lowerBound, upperBound: $0.upperBound) }
         }.store(in: &cancellables)
+        backend.$sourceVideoFormat.removeDuplicates().sink { [weak self] in
+            self?.sourceVideoFormat = $0
+        }.store(in: &cancellables)
         Publishers.CombineLatest3(backend.$sourceVideoWidth, backend.$sourceVideoHeight,
                                   backend.$sourceVideoCodecName)
             .sink { [weak self] width, height, codec in
                 guard let self else { return }
                 let displayWidth = Double(width) * backend.sourceVideoPixelAspectRatio
                 presentationSize = width > 0 && height > 0 ? CGSize(width: displayWidth, height: Double(height)) : .zero
+                sourceVideoCodec = codec
                 videoDescription = codec.map { "\($0.uppercased()) \(width)×\(height)" }
             }.store(in: &cancellables)
         backend.$audioTracks.sink { [weak self] tracks in
             guard let self else { return }
             if tracks.isEmpty, pendingAudio != nil { return }
+            sourceAudioTracks = tracks
             audioOptions = TrackNames.options(tracks, kind: .audio, streams: backend.selectedDiscTitle?.streams ?? [], labels: menuLabels)
         }.store(in: &cancellables)
         backend.$subtitleTracks.sink { [weak self] tracks in
