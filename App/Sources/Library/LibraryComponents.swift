@@ -47,6 +47,8 @@ enum Pixon {
     static let text = colors.ink.color
     static let muted = colors.inkMuted.color
     static let accent = colors.accentAmber.color
+    static let primaryButton = colors.buttonPrimary.color
+    static let onPrimaryButton = colors.onButtonPrimary.color
     static let tint = colors.accentVioletDim.color
     static let online = colors.statusOnline.color
     static let gold = ColorToken("#ebc58a").color
@@ -88,7 +90,7 @@ struct PixonButton: ButtonStyle {
 
         private var fill: Color {
             switch style.style {
-            case .primary: .white.opacity(over ? 0.9 : 0.98)
+            case .primary: Pixon.primaryButton.opacity(over ? 0.9 : 0.98)
             case .glass: Color(white: over ? 0.23 : 0.15).opacity(over ? 0.92 : 0.72)
             case .filled: over ? Pixon.hover : Pixon.control
             case .plain, .quiet: over ? Pixon.control : .clear
@@ -98,7 +100,7 @@ struct PixonButton: ButtonStyle {
 
         private var ink: Color {
             switch style.style {
-            case .primary: Pixon.black
+            case .primary: Pixon.onPrimaryButton
             case .glass: .white
             case .selected: Pixon.base
             case .quiet: over ? Pixon.text : Pixon.muted

@@ -113,7 +113,7 @@ struct ServerLibrariesView: View {
                 if !choices.isEmpty {
                     FeaturedBanner(choices: choices, server: true, chosen: $featureID)
                 } else {
-                    Pixon.black.frame(height: layout.serverHeight)
+                    Pixon.base.frame(height: layout.serverHeight)
                         .overlay { if server.isRefreshing { ProgressView() } }
                 }
                 VStack(alignment: .leading, spacing: gap) {
@@ -274,7 +274,9 @@ struct ServerHeader: View {
     var scrollToTop: () -> Void = {}
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
+    @Environment(\.colorScheme) private var scheme
     private var barHeight: CGFloat { layout.height <= 820 ? 58 : 69 }
+    private var overDarkImage: Bool { !solid && scheme == .dark }
 
     var body: some View {
         HStack(spacing: 9) {
@@ -285,7 +287,7 @@ struct ServerHeader: View {
             if server.isRefreshing {
                 ProgressView().controlSize(.small).frame(width: 32, height: 32)
             } else {
-                IconAction("arrow.clockwise", "刷新 " + server.name, style: solid ? .filled : .glass, size: 14) { refresh() }
+                IconAction("arrow.clockwise", "刷新 " + server.name, style: overDarkImage ? .glass : .filled, size: 14) { refresh() }
             }
             Menu {
                 Button("刷新媒体库") { refresh() }
@@ -293,34 +295,35 @@ struct ServerHeader: View {
                 Button("管理服务器") { browse.select(.servers) }
             } label: {
                 Image(systemName: "ellipsis").frame(width: 32, height: 32)
-                    .background(solid ? Pixon.control : .black.opacity(0.3), in: Circle())
-                    .overlay(Circle().strokeBorder(solid ? Pixon.line : .white.opacity(0.22)))
+                    .foregroundStyle(overDarkImage ? .white : Pixon.text)
+                    .background(overDarkImage ? .black.opacity(0.3) : Pixon.control, in: Circle())
+                    .overlay(Circle().strokeBorder(overDarkImage ? .white.opacity(0.22) : Pixon.line))
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("服务器选项")
         }
         .overlay {
             if ready {
                 HStack(spacing: 0) {
-                    tab(nil, solid: solid)
-                    ForEach(server.lanes, id: \.self) { tab($0, solid: solid) }
+                    tab(nil)
+                    ForEach(server.lanes, id: \.self) { tab($0) }
                 }
                 .padding(4)
-                .background(solid ? Pixon.control : Color.black.opacity(0.34), in: Capsule())
-                .overlay(Capsule().strokeBorder(solid ? Pixon.line : .white.opacity(0.15)))
+                .background(overDarkImage ? Color.black.opacity(0.34) : Pixon.control, in: Capsule())
+                .overlay(Capsule().strokeBorder(overDarkImage ? .white.opacity(0.15) : Pixon.line))
             }
         }
         .padding(.horizontal, layout.pad)
         .frame(height: barHeight)
-        .foregroundStyle(solid ? Pixon.text : .white)
+        .foregroundStyle(overDarkImage ? .white : Pixon.text)
         .background {
             if solid {
                 Pixon.base.overlay(alignment: .bottom) { Rectangle().fill(Pixon.line).frame(height: 1) }
-            } else {
+            } else if overDarkImage {
                 LinearGradient(colors: [.black.opacity(0.46), .clear], startPoint: .top, endPoint: .bottom)
             }
         }
     }
 
-    private func tab(_ lane: UpdateLane?, solid: Bool) -> some View {
+    private func tab(_ lane: UpdateLane?) -> some View {
         let selected = !insideLibrary && lane == browse.serverLane && !browse.showContinue
         return Button {
             if insideLibrary { browse.back() }
@@ -331,7 +334,7 @@ struct ServerHeader: View {
             Text(lane?.rawValue ?? "概览").lineLimit(1)
                 .font(.system(size: 13, weight: selected ? .semibold : .regular))
                 .padding(.horizontal, layout.compact ? 11 : 17).frame(height: 27)
-                .background(selected ? (solid ? Pixon.hover : .white.opacity(0.22)) : .clear, in: Capsule())
+                .background(selected ? (overDarkImage ? .white.opacity(0.22) : Pixon.hover) : .clear, in: Capsule())
                 .contentShape(Capsule())
         }.buttonStyle(ClickablePlainButtonStyle())
             .accessibilityAddTraits(selected ? .isSelected : [])

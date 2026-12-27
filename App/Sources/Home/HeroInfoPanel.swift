@@ -19,6 +19,7 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     @ViewBuilder var actions: () -> Actions
     @ViewBuilder var pager: () -> Pager
     @Environment(\.libraryLayout) private var layout
+    @Environment(\.colorScheme) private var scheme
 
     private var height: CGFloat {
         switch style {
@@ -42,38 +43,42 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     var body: some View {
         let small = style == .server || layout.height <= 720
         let isDetail = style == .detail
+        let light = !isDetail && scheme == .light
+        let ink: Color = light ? Pixon.text : .white
         ZStack(alignment: .bottomLeading) {
             HeroBackdrop(urls: imageURLs, nextURL: nextURL, detail: isDetail, server: style == .server)
                 .id(artworkID)
             VStack(alignment: .leading, spacing: 0) {
                 if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
                     Text(original).font(.system(size: small ? 16 : 19, design: .serif))
-                        .tracking(0.5).foregroundStyle(.white.opacity(0.8))
+                        .tracking(0.5).foregroundStyle(ink.opacity(0.8))
                         .lineLimit(1).padding(.leading, 2).padding(.bottom, small ? 8 : 11)
                 }
                 Text(name)
                     .font(.system(size: titleSize, design: .serif))
                     .tracking(1).lineLimit(1).minimumScaleFactor(0.52)
-                    .shadow(color: .black.opacity(0.18), radius: 12)
+                    .shadow(color: light ? .clear : .black.opacity(0.18), radius: 12)
                     .accessibilityAddTraits(.isHeader)
                 if summary?.isEmpty == false || quality?.resolution != nil || server != nil {
                     HStack(spacing: 9) {
                         if let server {
-                            SourceLink(server: server).fixedSize()
+                            SourceLink(server: server)
                             if summary?.isEmpty == false || quality?.resolution != nil {
-                                Rectangle().fill(.white.opacity(0.35)).frame(width: 1, height: 15)
+                                Rectangle().fill(ink.opacity(0.35)).frame(width: 1, height: 15)
                             }
                         }
-                        if let summary, !summary.isEmpty { Text(summary).lineLimit(1) }
+                        if let summary, !summary.isEmpty {
+                            Text(summary).lineLimit(1).minimumScaleFactor(0.9)
+                        }
                         if let quality { QualityBadges(summary: quality) }
                     }
                     .font(.system(size: small ? 13 : 14, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.89))
+                    .foregroundStyle(ink.opacity(0.89))
                     .padding(.top, small ? 11 : 17)
                 }
                 if let description, !description.isEmpty {
                     Text(description)
-                        .font(.system(size: 15)).foregroundStyle(.white.opacity(0.86))
+                        .font(.system(size: 15)).foregroundStyle(ink.opacity(0.86))
                         .lineSpacing(6).lineLimit(small ? 2 : 3)
                         .frame(maxWidth: min(layout.width * 0.40, 480), alignment: .leading)
                         .padding(.top, small ? 12 : 16)
@@ -81,18 +86,18 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
                 HStack(spacing: small ? 10 : 12) { actions() }
                     .padding(.top, small ? 19 : 27)
             }
-            .frame(maxWidth: layout.content * (isDetail ? 0.86 : 0.72), alignment: .leading)
+            .frame(maxWidth: layout.content * (isDetail ? 0.86 : light ? 0.50 : 0.72), alignment: .leading)
             .padding(.leading, layout.pad)
             .padding(.bottom, bottom)
         }
         .overlay(alignment: .bottomTrailing) {
             pager().padding(.trailing, layout.pad).padding(.bottom, bottom)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(ink)
         .frame(maxWidth: .infinity)
         .frame(height: height)
-        .background(Pixon.black).clipped()
-        .environment(\.colorScheme, .dark)
+        .background(Pixon.base).clipped()
+        .environment(\.colorScheme, isDetail ? .dark : scheme)
     }
 }
 
@@ -126,7 +131,7 @@ struct HeroPlayButton: View {
                 Image(systemName: opened ? "macwindow" : "play").font(.system(size: 14, weight: .semibold))
                 Text(label)
                 if !position.isEmpty {
-                    Rectangle().fill(.black.opacity(0.2)).frame(width: 1, height: 17)
+                    Rectangle().fill(.foreground.opacity(0.2)).frame(width: 1, height: 17)
                     Text(position).font(.system(size: height < 42 ? 13 : 14, weight: .medium)).monospacedDigit()
                 }
             }
@@ -151,6 +156,7 @@ struct FeaturedBanner: View {
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         if !choices.isEmpty {
@@ -179,7 +185,8 @@ struct FeaturedBanner: View {
                 Button { browse.detail(source, scoped: server) } label: {
                     Label("影片详情", systemImage: "info.circle")
                 }
-                .buttonStyle(PixonButton(.glass, height: height, padding: 20, size: height == 39 ? 14 : 15, radius: height / 2))
+                .buttonStyle(PixonButton(scheme == .light ? .filled : .glass, height: height, padding: 20,
+                                         size: height == 39 ? 14 : 15, radius: height / 2))
             } pager: {
                 if choices.count > 1 {
                     if server { dots(i) }
@@ -207,12 +214,13 @@ struct FeaturedBanner: View {
         chosen = choices[(i + choices.count) % choices.count].id
     }
     private func dots(_ current: Int) -> some View {
-        HStack(spacing: 9) {
-            IconAction("chevron.left", "上一部新片", diameter: 30, style: .glass, size: 13) { select(current - 1) }
+        let style: PixonButton.Style = scheme == .light ? .plain : .glass
+        return HStack(spacing: 9) {
+            IconAction("chevron.left", "上一部新片", diameter: 30, style: style, size: 13) { select(current - 1) }
             HStack(spacing: 0) {
                 ForEach(choices.indices, id: \.self) { i in
                     Button { select(i) } label: {
-                        Capsule().fill(.white.opacity(i == current ? 1 : 0.46))
+                        Capsule().fill(Pixon.text.opacity(i == current ? 1 : 0.46))
                             .frame(width: i == current ? 19 : 6, height: 6)
                             .frame(width: 30, height: 32).contentShape(Rectangle())
                     }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel(choices[i].item.cardTitle)
@@ -220,8 +228,10 @@ struct FeaturedBanner: View {
                         .accessibilityAddTraits(i == current ? .isSelected : [])
                 }
             }
-            IconAction("chevron.right", "下一部新片", diameter: 30, style: .glass, size: 13) { select(current + 1) }
-        }.frame(height: 39)
+            IconAction("chevron.right", "下一部新片", diameter: 30, style: style, size: 13) { select(current + 1) }
+        }
+        .frame(height: 39)
+        .background(scheme == .light ? Pixon.base.opacity(0.85) : .clear, in: Capsule())
     }
     private func thumbnails(_ current: Int) -> some View {
         HStack(spacing: 9) {
@@ -234,7 +244,7 @@ struct FeaturedBanner: View {
                         .frame(width: layout.compact ? 46 : 62)
                         .padding(3)
                         .opacity(i == current ? 1 : 0.65)
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(i == current ? .white : .clear, lineWidth: 1.5))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(i == current ? Pixon.text : .clear, lineWidth: 1.5))
                 }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel("切换至" + entry.item.cardTitle)
                     .help(entry.item.cardTitle)
                     .accessibilityAddTraits(i == current ? .isSelected : [])
@@ -249,6 +259,7 @@ private struct HeroBackdrop: View {
     let detail: Bool
     let server: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     private struct Artwork {
         let url: URL
         let image: CGImage
@@ -269,6 +280,7 @@ private struct HeroBackdrop: View {
     }
 
     var body: some View {
+        let light = scheme == .light
         GeometryReader { geo in
             // 给单服导航留出独立空间，避免窄窗里标签和刷新键压住人眼。
             let top = server ? min(54, geo.size.height * 0.19) : 0
@@ -279,27 +291,34 @@ private struct HeroBackdrop: View {
                     .clipped()
                     .overlay(alignment: .top) {
                         if server {
-                            LinearGradient(colors: [Pixon.black, .clear], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 26)
+                            LinearGradient(colors: [Pixon.base, .clear], startPoint: .top, endPoint: .bottom)
+                                .frame(height: light ? 54 : 26)
                         }
                     }
                     .offset(x: geo.size.width - size.width, y: top)
                     .id(current.url).transition(.opacity)
             }
         }
-        .background(Pixon.black)
+        .background(Pixon.base)
         .overlay {
-            LinearGradient(stops: [
-                .init(color: Pixon.black, location: server ? 0.24 : 0.20),
-                .init(color: Pixon.black.opacity(detail ? 0.82 : 0.64), location: 0.35),
+            // 浅色下把遮罩集中在文字背后，画面中间的人脸保留原色。
+            LinearGradient(stops: light ? [
+                .init(color: Pixon.base, location: 0.22),
+                .init(color: Pixon.base.opacity(0.90), location: 0.36),
+                .init(color: Pixon.base.opacity(0.65), location: 0.48),
+                .init(color: Pixon.base.opacity(0.08), location: 0.60),
+                .init(color: .clear, location: 0.67)
+            ] : [
+                .init(color: Pixon.base, location: server ? 0.24 : 0.20),
+                .init(color: Pixon.base.opacity(detail ? 0.82 : 0.64), location: 0.35),
                 .init(color: .clear, location: detail ? 0.76 : 0.66)
             ], startPoint: .leading, endPoint: .trailing)
         }
         .overlay {
             LinearGradient(stops: [
-                .init(color: Pixon.black, location: 0),
-                .init(color: Pixon.black.opacity(0.41), location: server ? 0.10 : 0.19),
-                .init(color: .clear, location: server ? 0.26 : 0.56)
+                .init(color: Pixon.base, location: 0),
+                .init(color: Pixon.base.opacity(0.41), location: server ? 0.10 : 0.19),
+                .init(color: .clear, location: server ? 0.26 : light ? 0.40 : 0.56)
             ], startPoint: .bottom, endPoint: .top)
         }
         .accessibilityHidden(true)
