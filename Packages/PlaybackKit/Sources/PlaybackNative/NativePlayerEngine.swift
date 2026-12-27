@@ -131,7 +131,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var currentTime: Double = 0
     public private(set) var duration: Double = 0
     public private(set) var bufferedRanges: [BufferedRange] = []
-    public private(set) var isSeeking = false
+    private var backendSeeking = false
+    /// 直解的时钟到达目标后，暂停画面可能还在等新帧。此时仍向用户显示定位状态。
+    public var isSeeking: Bool {
+        backendSeeking || (followsDirectFrames && state.isActive && previousPictureGeneration != nil)
+    }
     private var backendBuffering = false
     private var waitingForFrame = false
     public var isBuffering: Bool { backendBuffering || (state == .playing && waitingForFrame) }
@@ -155,7 +159,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var followsDirectFrames = false
     @ObservationIgnored private var frameHold: Task<Void, Never>?
     private var previousPictureGeneration: UInt64?
-    private var waitingForPicture: Bool { isSeeking || previousPictureGeneration != nil }
+    private var waitingForPicture: Bool { backendSeeking || previousPictureGeneration != nil }
     public var currentSubtitleText: String? { waitingForPicture ? nil : subtitleText }
     public var currentSubtitleImages: [NativeSubtitleImage] { waitingForPicture ? [] : subtitleImages }
     public private(set) var hasStyledSubtitleTrack = false
@@ -516,7 +520,19 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             self.frameHold = nil
             state = .paused
         }
+        let pendingPicture = followsDirectFrames && state == .playing ? previousPictureGeneration : nil
+        let generation = seekGeneration
+        let position = resumePosition
         backend.pause()
+        // 跳转时钟已落地、目标帧尚未送显时暂停，直解线程可能停在旧画面。
+        // 仅在同一次定位仍未出图时补一次暂停定位，不启动播放，也不抢后续操作。
+        guard let pendingPicture else { return }
+        Task { [weak self] in
+            try await Task.sleep(for: .milliseconds(300))
+            guard let self, self.seekGeneration == generation, state == .paused,
+                  !backendSeeking, previousPictureGeneration == pendingPicture else { return }
+            await seek(to: position, exact: true)
+        }
     }
 
     /// 断流时底层有时仍让时钟前进。仅在内核没有自己停表、也没有可播放数据时暂缓，
@@ -1224,6 +1240,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             Task { @MainActor [weak self] in
                 guard let self, let previousPictureGeneration, frame.generation > previousPictureGeneration else { return }
                 self.previousPictureGeneration = nil
+                self.updateASSTimer()
             }
         }
         backend.seekEvents.sink { [weak self] event in
@@ -1237,7 +1254,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 self?.assRenderer?.invalidateFrame()
                 if self?.assRenderer != nil { self?.subtitleImages = [] }
             }
-            self?.isSeeking = seeking
+            self?.backendSeeking = seeking
             if !seeking { self?.seekTarget = nil }
             self?.updateASSTimer()
         }.store(in: &cancellables)

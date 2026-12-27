@@ -733,7 +733,7 @@ private struct StatusOverlay: View {
                         Button("重试") { Task { await session.retry() } }.buttonStyle(RexPrimaryButtonStyle())
                     }
                 } else {
-                    DelayedLoadingOverlay(label: engine.isSeeking ? "正在跳转…" : buffering ? "正在缓冲…" : "正在加载…",
+                    DelayedLoadingOverlay(label: engine.isSeeking ? "正在定位…" : buffering ? "正在缓冲…" : "正在加载…",
                                           bufferingPosition: buffering ? engine.currentTime : nil)
                 }
             }
@@ -1323,7 +1323,7 @@ private struct Scrubber: View {
             .overlay(alignment: .leading) {
                 if let position = isScrubbing ? played : hoverPosition {
                     let time = position * duration
-                    let cached = engine.bufferedRanges.contains { $0.lowerBound <= time && time < $0.upperBound }
+                    let cached = !engine.isSeeking && engine.bufferedRanges.contains { $0.lowerBound <= time && time < $0.upperBound }
                     let tipWidth: CGFloat = cached ? 128 : 78
                     Text(TimeFormat.clock(time) + (cached ? " · 已缓存" : ""))
                         .font(.system(size: 12, weight: .semibold)).monospacedDigit()

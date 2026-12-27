@@ -414,6 +414,35 @@ struct NativePlayerEngineTests {
     }
 
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
+    func pauseImmediatelyAfterDirectSeekPresentsTheTargetAndRespectsNewerSeek() async throws {
+        let video = try makeTestMKV(duration: 12)
+        defer { try? FileManager.default.removeItem(at: video) }
+        let server = try serveVideo(video)
+        defer { server.cancel() }
+        try await waitUntil { (server.port?.rawValue ?? 0) > 0 }
+        let port = try #require(server.port)
+        let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/sample.mkv"))
+        let engine = try NativePlayerEngine()
+        let window = playbackWindow(for: engine)
+        defer { engine.stop(); window.close() }
+        engine.isMuted = true
+        try await engine.load(url: url, preferDirectVideo: true)
+        try await waitUntil { engine.state == .playing && engine.currentTime > 0.15 }
+        await engine.seek(to: 7.3, exact: true)
+        engine.pause()
+        try await waitUntil(timeout: 4) { engine.state == .paused && !engine.isSeeking && abs(engine.currentTime - 7.3) < 0.25 }
+        engine.play()
+        try await waitUntil { engine.state == .playing }
+        await engine.seek(to: 3.5, exact: true)
+        engine.pause()
+        await engine.seek(to: 9, exact: true)
+        try await waitUntil(timeout: 4) { engine.state == .paused && !engine.isSeeking && abs(engine.currentTime - 9) < 0.2 }
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(abs(engine.currentTime - 9) < 0.2)
+        #expect(engine.state == .paused)
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)))
     func directSeekHidesDestinationSubtitleUntilThePictureChanges() async throws {
         let video = try makeTestMKV(duration: 12)
         let subtitle = video.deletingPathExtension().appendingPathExtension("srt")
@@ -448,9 +477,11 @@ struct NativePlayerEngineTests {
         defer { observer.cancel() }
         await engine.seek(to: 7, exact: true)
         try await waitUntil { engine.currentSubtitleText == "After" }
+        #expect(!engine.isSeeking)
         #expect(engine.state == .paused)
         await engine.seek(to: 2, exact: true)
         try await waitUntil { engine.currentSubtitleText == "Before" }
+        #expect(!engine.isSeeking)
         #expect(samples > 0)
         #expect(engine.state == .paused)
     }
