@@ -342,7 +342,12 @@ private struct HeroBackdrop: View {
         let preferred = server ? min((size.height - height) * 0.10, size.height - height * 0.60)
                                : (size.height - height) * (detail ? 0.29 : 0.17)
         let y = focus.map {
-            if server { return min(preferred, offset(0.48, $0.y, length: height, container: size.height)) }
+            if server {
+                // 合照中较高的脸也要离开导航暗带；远景仍在可见范围内优先抬高主体。
+                let top = offset(0.35, $0.y, length: height, container: size.height)
+                let bottom = offset(0.48, $0.y, length: height, container: size.height)
+                return min(bottom, max(top, preferred))
+            }
             let detected = offset(Self.target.y, $0.y, length: height, container: size.height)
             return min(preferred + 14, max(preferred - 14, detected))
         } ?? preferred
