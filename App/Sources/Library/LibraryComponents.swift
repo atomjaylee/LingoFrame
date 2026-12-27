@@ -364,6 +364,12 @@ struct MediaMenu: View {
 }
 
 extension EmbyItem {
+    /// 把同名影片和不同分集放在控件本身的名称里，单独浏览按钮时也能分辨。
+    func spokenTitle(server: String?) -> String {
+        [cardTitle, productionYear.map { "\($0) 年" }, sequenceText, server]
+            .compactMap { $0 }.joined(separator: "，")
+    }
+
     var posterSubtitle: String {
         [productionYear.map(String.init), genres?.first ?? kindLabel].compactMap { $0 }.joined(separator: "  ·  ")
     }

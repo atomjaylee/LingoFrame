@@ -172,6 +172,7 @@ struct ResumeTile: View {
         let item = source.item
         let server = model.server(source.serverID)
         let offline = server?.state == .offline
+        let spoken = item.spokenTitle(server: server?.name)
         let url = item.kind == .episode ? server?.client.imageURL(for: item, type: .primary, maxWidth: 660) : nil
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -183,7 +184,8 @@ struct ResumeTile: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(ClickablePlainButtonStyle())
-            .accessibilityLabel(offline ? item.cardTitle + "，来源离线，查看连接选项" : "播放" + item.cardTitle)
+            .accessibilityLabel(offline ? spoken + "，来源离线，查看连接选项" : "播放" + spoken)
+            .accessibilityValue(item.watchPosition ?? "")
             .onHover { hovering = $0 }
             .overlay(alignment: .topLeading) {
                 if let server, showSource { SourceLink(server: server, compact: true).padding(10) }
@@ -195,12 +197,13 @@ struct ResumeTile: View {
                 }
                 .buttonStyle(ClickablePlainButtonStyle())
                 .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                .accessibilityLabel(offline ? spoken + "，查看连接选项" : spoken + "，查看详情")
                 Spacer(minLength: 0)
                 Menu { MediaMenu(source: source) } label: {
                     Image(systemName: "ellipsis").font(.system(size: 14, weight: .medium))
                         .frame(width: 25, height: 25).contentShape(Rectangle())
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .foregroundStyle(Pixon.muted).accessibilityLabel(item.cardTitle + "更多操作")
+                    .foregroundStyle(Pixon.muted).accessibilityLabel(spoken + "，更多操作")
             }
             .frame(height: 25).padding(.top, showSource ? 8 : 6)
             Text([offline ? "离线" : nil, item.sequenceText, item.remainingLabel].compactMap { $0 }.joined(separator: " · "))

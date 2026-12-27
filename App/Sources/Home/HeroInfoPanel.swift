@@ -129,7 +129,8 @@ struct HeroPlayButton: View {
             }.minimumScaleFactor(0.8)
         }
         .buttonStyle(PixonButton(.primary, height: height, padding: 21, size: height < 42 ? 14 : 15, radius: height / 2))
-        .accessibilityLabel([label, position].filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityLabel(label + item.spokenTitle(server: model.server(source.serverID)?.name))
+        .accessibilityValue(watched ?? "")
     }
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
