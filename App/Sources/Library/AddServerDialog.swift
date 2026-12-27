@@ -144,8 +144,11 @@ private struct EmbyConnectForm: View {
                 Spacer()
                 Button("取消", action: cancel).buttonStyle(PixonButton()).keyboardShortcut(.cancelAction)
                 let submit = browse.reconnectingID == nil ? "登录并添加" : "重新登录"
-                Button(ready ? submit : (message?.isError == true ? "重试" : "检查连接")) {
+                Button {
                     if ready { save() } else { test() }
+                } label: {
+                    Text(ready ? submit : (message?.isError == true ? "重试" : "检查连接"))
+                        .frame(minWidth: 70)
                 }
                 .buttonStyle(PixonButton(.selected))
                 .keyboardShortcut(.defaultAction)
