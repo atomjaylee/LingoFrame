@@ -251,7 +251,8 @@ private struct PlayerScreen: View {
         .background(WindowAccessor { window = $0 })
         .onChange(of: window) { _, window in
             guard let window else { return }
-            window.isMovableByWindowBackground = true
+            // 整窗背景拖动会和滑块同时响应。拖窗只交给下方的画面层。
+            window.isMovableByWindowBackground = false
             // 标题栏跟播放画面一样用深色。
             window.appearance = NSAppearance(named: .darkAqua)
             keyMonitor.start(window: window) { chord in
@@ -320,6 +321,9 @@ private struct PlayerScreen: View {
             // 单击只唤出控制栏，双击播放/暂停；按钮自己处理点击。
             Color.clear
                 .contentShape(Rectangle())
+                .gesture(WindowDragGesture(), isEnabled: !showsEpisodes)
+                .allowsWindowActivationEvents()
+                .padding(.bottom, ControlBar.reservedHeight)
                 .gesture(TapGesture(count: 2).onEnded {
                     poke()
                     if let command = model.bindings.command(for: Gesture(.doubleClick), on: .video) {
@@ -371,7 +375,7 @@ private struct PlayerScreen: View {
                 .transaction { $0.animation = nil }
                 .padding(.horizontal, 64)
                 .frame(maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 114)
+                .padding(.bottom, ControlBar.reservedHeight)
             VStack(spacing: 0) {
                 HStack {
                     CloseButton(window: window)
@@ -948,6 +952,9 @@ private struct CloseButton: View {
 
 /// 经典双行控制器：上排进度，下排音量、居中播放和右侧设置。
 private struct ControlBar: View {
+    // 两排控件、时间气泡和留白都不参与拖窗，控制栏淡入淡出时边界保持不变。
+    static let reservedHeight: CGFloat = 114
+
     let session: PlaybackSession
     @Binding var isScrubbing: Bool
     @Binding var showsEpisodes: Bool
@@ -959,7 +966,7 @@ private struct ControlBar: View {
 
     var body: some View {
         let isEpisode = session.item?.kind == .episode
-        VStack(spacing: 12) {
+        VStack(spacing: 6) {
             HStack(spacing: 14) {
                 TimeText(engine: engine, showsDuration: false)
                 Scrubber(session: session, isScrubbing: $isScrubbing)
@@ -1253,8 +1260,9 @@ private struct ThinSlider: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in value = min(max(g.location.x / geo.size.width, 0), 1) })
+            .allowsWindowActivationEvents()
         }
-        .frame(height: 18)
+        .frame(height: 30)
     }
 }
 
@@ -1364,7 +1372,8 @@ private struct Scrubber: View {
                     }
                 })
         }
-        .frame(height: 18)
+        .frame(height: 30)
+        .allowsWindowActivationEvents()
         .onDisappear {
             seekTask?.cancel()
             isScrubbing = false
