@@ -33,7 +33,9 @@ struct MainShell: View {
                         NavigationStack(path: $browse.path) {
                             content
                                 .navigationDestination(for: Route.self) { route in
-                                    destination(route).toolbar(.hidden, for: .windowToolbar)
+                                    destination(route)
+                                        .navigationBarBackButtonHidden()
+                                        .toolbar(.hidden, for: .windowToolbar)
                                 }
                                 .toolbar(.hidden, for: .windowToolbar)
                         }
