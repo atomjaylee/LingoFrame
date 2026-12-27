@@ -147,6 +147,41 @@ struct NativePlayerEngineTests {
                 underlyingDomain: NSURLErrorDomain, underlyingCode: URLError.timedOut.rawValue)) == .network)
     }
 
+    @Test func directVideoProgressDoesNotRunAheadWhileSourceIsSilent() {
+        var frames = DirectVideoFrames()
+        #expect(frames.sample(clock: 156, now: 0).position == 156)
+        let first = frames.record(158.792, generation: 1, now: 1)
+        #expect(first)
+        #expect(frames.sample(clock: 158.5, now: 1.1).position == 158.5)
+        #expect(!frames.sample(clock: 159, now: 1.2).waiting)
+        let stalled = frames.sample(clock: 171.765, now: 14)
+        #expect(stalled.position == 158.792)
+        #expect(stalled.waiting)
+        let sameQueue = frames.record(159.75, generation: 1, now: 15)
+        #expect(!sameQueue)
+        let catchingUp = frames.sample(clock: 171.765, now: 15.1)
+        #expect(catchingUp.position == 159.75)
+        #expect(!catchingUp.waiting)
+        _ = frames.record(172, generation: 1, now: 16)
+        #expect(frames.sample(clock: 171.765, now: 16.1).position == 171.765)
+    }
+
+    @Test func newDirectVideoIgnoresLateFramesFromPriorSeek() {
+        var frames = DirectVideoFrames()
+        _ = frames.record(430, generation: 3, now: 1)
+        frames.invalidate()
+        _ = frames.record(431, generation: 3, now: 2)
+        #expect(frames.sample(clock: 800, now: 3).position == 800)
+        let newQueue = frames.record(12, generation: 4, now: 4)
+        #expect(newQueue)
+        _ = frames.record(814, generation: 3, now: 4.1)
+        #expect(frames.sample(clock: 22, now: 9).position == 12)
+        _ = frames.record(900, generation: 5, now: 10)
+        #expect(frames.sample(clock: 899, now: 10.1).position == 899)
+        _ = frames.record(.nan, generation: 5, now: 10.2)
+        #expect(frames.sample(clock: 910, now: 11).position == 900)
+    }
+
     @Test func directDecoderDoesNotClaimSoftwareWhenHardwareMayBeActive() {
         let direct = NativePlayerEngine.decoderDescription(path: .software, codec: "h264",
                                                           decoder: "libavcodec H264 (SW)", hardwarePreferred: true)

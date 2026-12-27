@@ -720,23 +720,24 @@ private struct StatusOverlay: View {
             }
         } else if state != .ended && (state == .idle || engine.isWaitingForMedia) {
             let stalled = session.waitingForRemoteMedia
+            let buffering = engine.isBuffering && !engine.isSeeking && !engine.isPrerolling
             ZStack {
                 if stalled, let waitNotice {
                     card {
                         if waitNotice == .timedOut {
                             Text("等待片源超时，仍在尝试连接…").themedFont(.body)
                         } else {
-                            Text(engine.isSeeking ? "跳转时间较长，正在等待片源…" : "网络不稳定，正在重连…")
+                            Text(engine.isSeeking ? "跳转时间较长，正在等待片源…" : "播放暂时中断，正在等待片源…")
                                 .themedFont(.body)
                         }
                         Button("重试") { Task { await session.retry() } }.buttonStyle(RexPrimaryButtonStyle())
                     }
                 } else {
-                    DelayedLoadingOverlay(label: engine.isSeeking ? "正在跳转…"
-                                                : engine.isBuffering && !engine.isPrerolling ? "正在缓冲…" : "正在加载…")
+                    DelayedLoadingOverlay(label: engine.isSeeking ? "正在跳转…" : buffering ? "正在缓冲…" : "正在加载…",
+                                          bufferingPosition: buffering ? engine.currentTime : nil)
                 }
             }
-            .task(id: stalled) {
+            .task(id: stalled ? engine.currentTime : nil) {
                 waitNotice = nil
                 guard stalled else { return }
                 do {
@@ -860,6 +861,7 @@ private struct NextEpisodePrompt: View {
 /// 缓存内的瞬时跳转不闪圈；真正等待网络或解码时才显示，并在恢复后立即移除。
 private struct DelayedLoadingOverlay: View {
     let label: String
+    var bufferingPosition: Double?
     @State private var visible = false
 
     var body: some View {
@@ -875,9 +877,10 @@ private struct DelayedLoadingOverlay: View {
         .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
         .opacity(visible ? 1 : 0)
         .animation(.easeOut(duration: 0.14), value: visible)
-        .task {
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
+        .task(id: bufferingPosition) {
+            // 送显恢复后内核仍可能标记为缓冲。只在画面确实停住时提示，起播和跳转仍及时反馈。
+            visible = false
+            do { try await Task.sleep(for: .milliseconds(bufferingPosition == nil ? 120 : 500)) } catch { return }
             visible = true
         }
     }

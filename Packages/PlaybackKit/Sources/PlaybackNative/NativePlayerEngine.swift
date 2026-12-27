@@ -80,6 +80,31 @@ public struct DiscChapterOption: Identifiable, Equatable, Sendable {
     public let start: Double
 }
 
+/// 直解视频使用源时间戳送显。断流时播放时钟可能空转，但画面不可能超过最后送出的帧。
+struct DirectVideoFrames: Sendable {
+    private(set) var generation: UInt64 = 0
+    private var latest: Double?
+    private var lastArrival = 0.0
+
+    mutating func invalidate() { latest = nil }
+
+    /// 返回是否进入新一代队列。清空后不再接收上一次播放迟到的帧。
+    mutating func record(_ time: Double, generation: UInt64, now: Double) -> Bool {
+        guard time.isFinite, generation >= self.generation else { return false }
+        let changed = generation > self.generation
+        guard changed || latest != nil || generation == 0 else { return false }
+        self.generation = generation
+        latest = max(0, time)
+        lastArrival = now
+        return changed
+    }
+
+    func sample(clock: Double, now: Double) -> (position: Double, waiting: Bool) {
+        guard let latest, clock > latest + 0.08 else { return (clock, false) }
+        return (latest, now - lastArrival >= 0.5 && clock - latest >= 0.4)
+    }
+}
+
 @MainActor
 @Observable
 public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlayer, @unchecked Sendable {
@@ -107,7 +132,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var duration: Double = 0
     public private(set) var bufferedRanges: [BufferedRange] = []
     public private(set) var isSeeking = false
-    public private(set) var isBuffering = false
+    private var backendBuffering = false
+    private var waitingForFrame = false
+    public var isBuffering: Bool { backendBuffering || (state == .playing && waitingForFrame) }
     /// 起播后 AVPlayer 还没真正走起来的预滚阶段。引擎此时已把状态记为播放中，
     /// 这段等待也会被算作缓冲，界面应当把它当作加载而不是中途断粮。
     public private(set) var isPrerolling = false
@@ -124,7 +151,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var nativeSubtitleDescription: String?
     private var subtitleText: String?
     private var subtitleImages: [NativeSubtitleImage] = []
-    private nonisolated let videoGeneration = Atomic<UInt64>(0)
+    private nonisolated let videoFrames = Mutex(DirectVideoFrames())
+    @ObservationIgnored private var followsDirectFrames = false
+    @ObservationIgnored private var frameHold: Task<Void, Never>?
     private var previousPictureGeneration: UInt64?
     private var waitingForPicture: Bool { isSeeking || previousPictureGeneration != nil }
     public var currentSubtitleText: String? { waitingForPicture ? nil : subtitleText }
@@ -314,6 +343,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         // 引擎会让外部片长盖过光盘目录里的片长，切换标题后也一直沿用，所以原盘不传。
         let isDisc = folder != nil || DiscRangeReader.handles(url)
         let direct = preferDirectVideo && remotePlayback && !isDisc
+        followsDirectFrames = direct && !forReviewClip
         let route = discReader.map { $0.source.videoRoute ?? .software } ?? .native
         var options = LoadOptions(
             httpHeaders: source.httpHeaders,
@@ -475,16 +505,49 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     public func play() {
+        frameHold?.cancel()
+        frameHold = nil
         pausedAudioPosition = nil
         backend.play()
     }
-    public func pause() { backend.pause() }
+    public func pause() {
+        if let frameHold {
+            frameHold.cancel()
+            self.frameHold = nil
+            state = .paused
+        }
+        backend.pause()
+    }
+
+    /// 断流时底层有时仍让时钟前进。仅在内核没有自己停表、也没有可播放数据时暂缓，
+    /// 避免恢复后赶播。用户暂停、手动定位和切片都优先于自动恢复。
+    private func holdForMissingVideo() {
+        guard frameHold == nil, state == .playing, !backendBuffering, !isPrerolling,
+              duration > currentTime + 1, !hasData(aheadOf: currentTime) else { return }
+        let frozen = currentTime
+        frameHold = Task { [weak self] in
+            // 某些片源不公布缓存范围，不能一直停在这里等它。
+            for _ in 0..<75 {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                guard let self else { return }
+                if currentTime > frozen + 0.1 || hasData(aheadOf: frozen) { break }
+            }
+            guard let self, !Task.isCancelled else { return }
+            frameHold = nil
+            if state == .playing { backend.play() }
+        }
+        backend.pause()
+    }
+
+    private func hasData(aheadOf position: Double) -> Bool {
+        bufferedRanges.contains { $0.lowerBound <= position && $0.upperBound >= position + 0.75 }
+    }
 
     /// 句末停只固定字幕的取样时刻，不回退视频或改变续播位置。
     public func pauseAtSentenceEnd(_ end: Double) {
-        let offset = externalSubtitleSelected ? 0 : backend.sourceTime - currentTime
+        let offset = externalSubtitleSelected || followsDirectFrames ? 0 : backend.sourceTime - currentTime
         pausedSubtitleTime = max(0, end - 0.001) + offset
-        backend.pause()
+        pause()
         updateSubtitle(at: subtitleTime)
     }
 
@@ -566,6 +629,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         discOpening = nil
         loadGeneration &+= 1
         seekGeneration &+= 1
+        followsDirectFrames = false
+        frameHold?.cancel()
+        frameHold = nil
+        videoFrames.withLock { $0.invalidate() }
+        waitingForFrame = false
         previousPictureGeneration = nil
         pausedSubtitleTime = nil
         pendingSkipTarget = nil
@@ -645,6 +713,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     public func seek(to seconds: Double, exact: Bool = false) async {
         guard !Task.isCancelled else { return }
+        if frameHold != nil { play() }
         pausedAudioPosition = nil
         pendingSkipTarget = nil
         startTask?.cancel()
@@ -920,7 +989,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         return backend.subtitleTracks.first { $0.id == selectedSubtitleID }?.isExternal == true
     }
 
-    private var subtitleTime: Double { pausedSubtitleTime ?? (externalSubtitleSelected ? currentTime : backend.sourceTime) }
+    private var subtitleTime: Double {
+        pausedSubtitleTime ?? (externalSubtitleSelected || followsDirectFrames ? currentTime : backend.sourceTime)
+    }
 
     public func setNativeSubtitlesVisible(_ visible: Bool) {
         if visible != nativeSubtitlesVisible { assRenderer?.invalidateFrame() }
@@ -1085,7 +1156,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                     pausedSubtitleTime = nil
                     updateSubtitle(at: subtitleTime)
                 }
-            case .paused: state = .paused
+            case .paused:
+                if frameHold == nil { state = .paused }
             case .seeking: break
             case .ended: state = .ended
             case .error(let message): state = .failed(message); lastError = message
@@ -1122,15 +1194,22 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
         backend.clock.$currentTime.sink { [weak self] value in
             guard let self else { return }
-            currentTime = pausedAudioPosition ?? value
+            let sample = followsDirectFrames && !waitingForPicture && (state == .playing || state == .paused)
+                ? videoFrames.withLock { $0.sample(clock: value, now: CACurrentMediaTime()) } : nil
+            currentTime = pausedAudioPosition ?? sample?.position ?? value
+            if waitingForFrame != (sample?.waiting == true) {
+                waitingForFrame = sample?.waiting == true
+                if waitingForFrame { holdForMissingVideo() }
+                updateASSTimer()
+            }
             advanceLearningSubtitleChannel()
-            if externalSubtitleSelected {
+            if externalSubtitleSelected || followsDirectFrames {
                 subtitleClockSampleTime = CACurrentMediaTime()
-                updateSubtitle(at: value)
+                updateSubtitle(at: currentTime)
             }
         }.store(in: &cancellables)
         backend.clock.$sourceTime.sink { [weak self] time in
-            guard let self, !externalSubtitleSelected else { return }
+            guard let self, !externalSubtitleSelected, !followsDirectFrames else { return }
             subtitleClockSampleTime = CACurrentMediaTime()
             updateSubtitle(at: time)
         }.store(in: &cancellables)
@@ -1139,8 +1218,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         // 直接播放的时钟会先跳到目标，旧画面要等新帧送到显示层才被替换。
         // 每次清空解码队列后只通知主线程一次，不让逐帧回调刷新界面。
         backend.setSoftwareVideoFrameTimeObserver { [weak self] frame in
-            guard let self, frame.generation > videoGeneration.load(ordering: .relaxed),
-                  videoGeneration.max(frame.generation, ordering: .relaxed).oldValue < frame.generation else { return }
+            guard let self, videoFrames.withLock({
+                $0.record(frame.presentation.seconds, generation: frame.generation, now: CACurrentMediaTime())
+            }) else { return }
             Task { @MainActor [weak self] in
                 guard let self, let previousPictureGeneration, frame.generation > previousPictureGeneration else { return }
                 self.previousPictureGeneration = nil
@@ -1149,7 +1229,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         backend.seekEvents.sink { [weak self] event in
             guard let self, case .began = event.outcome else { return }
             pausedSubtitleTime = nil
-            previousPictureGeneration = backend.softwarePresentationTimebase == nil ? nil : videoGeneration.load(ordering: .relaxed)
+            waitingForFrame = false
+            previousPictureGeneration = backend.softwarePresentationTimebase == nil ? nil : videoFrames.withLock { $0.generation }
         }.store(in: &cancellables)
         backend.$isSeeking.removeDuplicates().sink { [weak self] seeking in
             if seeking {
@@ -1160,7 +1241,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             if !seeking { self?.seekTarget = nil }
             self?.updateASSTimer()
         }.store(in: &cancellables)
-        backend.$isBuffering.removeDuplicates().sink { [weak self] in self?.isBuffering = $0; self?.updateASSTimer() }.store(in: &cancellables)
+        backend.$isBuffering.removeDuplicates().sink { [weak self] in self?.backendBuffering = $0; self?.updateASSTimer() }.store(in: &cancellables)
         backend.$playbackPhase.map { $0 == .loading }.removeDuplicates()
             .sink { [weak self] in self?.isPrerolling = $0 }.store(in: &cancellables)
         backend.$residentRanges.sink { [weak self] ranges in
