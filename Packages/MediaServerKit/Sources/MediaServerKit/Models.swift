@@ -175,7 +175,8 @@ public struct EmbyItem: Identifiable, Hashable, Codable, Sendable {
     }
 
     public var resumePositionSeconds: Double? {
-        guard let pos = userData?.playbackPositionTicks, pos > 0 else { return nil }
+        // 部分服务器标记已看完后仍返回片尾位置，“重新播放”应从头开始。
+        guard !isPlayed, let pos = userData?.playbackPositionTicks, pos > 0 else { return nil }
         return Ticks.seconds(pos)
     }
 

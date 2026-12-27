@@ -9,6 +9,18 @@ private func account(host: String) -> EmbyAccount {
                 userID: "u1", userName: "atom", accessToken: "secret-token")
 }
 
+@Test func completedEpisodeIgnoresARecordedEndPositionWithoutErasingIt() {
+    var item = EmbyItem(id: "episode", name: "Episode", type: "Episode")
+    item.runTimeTicks = Ticks.from(seconds: 25)
+    item.userData = UserItemData(playbackPositionTicks: Ticks.from(seconds: 23.4), played: true)
+    #expect(item.resumePositionSeconds == nil)
+    #expect(item.userData?.playbackPositionTicks == Ticks.from(seconds: 23.4))
+    item.userData?.played = false
+    #expect(item.resumePositionSeconds == 23.4)
+    item.userData?.played = nil
+    #expect(item.resumePositionSeconds == 23.4)
+}
+
 @Test func searchRequestsMoviesAndSeriesWithoutEpisodes() async throws {
     let session = StubProtocol.session(host: "search-types.test") { request, _ in
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
