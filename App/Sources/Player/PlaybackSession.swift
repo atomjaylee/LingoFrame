@@ -434,7 +434,11 @@ final class PlaybackSession {
 
     private func refreshEpisodes(for item: EmbyItem, generation: UInt64) {
         guard let client, item.kind == .episode, let seriesID = item.seriesId else { return }
+        // 换集时先让服务器写完上一集的进度。只等待列表，当前集仍立即起播。
+        let previousReport = Self.pendingReport
         episodesTask = Task { [weak self] in
+            await previousReport?.value
+            guard !Task.isCancelled else { return }
             let loaded = try? await client.episodes(of: seriesID, season: item.seasonId)
             guard let self, !Task.isCancelled, generation == loadGeneration else { return }
             if let loaded, loaded.contains(where: { $0.id == item.id }) { siblings = loaded }

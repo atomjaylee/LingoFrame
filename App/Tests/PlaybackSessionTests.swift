@@ -20,6 +20,7 @@ private final class TestServer: Sendable {
     let clipRequests = Mutex(0)
     let playbackRequests = Mutex(0)
     let sendsSession = Mutex(false)
+    let episodeLists = Mutex<[Bool]>([])
     private let video: Data
 
     init() throws {
@@ -85,6 +86,10 @@ private final class TestServer: Sendable {
             if action == "Stopped", let body = request.components(separatedBy: "\r\n\r\n").last,
                let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] {
                 stoppedPosition.withLock { $0 = fields["PositionTicks"] as? Int64 }
+                if fields["ItemId"] as? String == "first-episode" {
+                    Thread.sleep(forTimeInterval: 0.45)
+                    reports.withLock { $0.append("FirstEpisodeSaved") }
+                }
             }
             let retry = reports.withLock { log in
                 defer { log.append(action) }
@@ -103,6 +108,13 @@ private final class TestServer: Sendable {
             reply("200 OK", Data("1\n00:00:00,000 --> 00:00:01,000\nRun.\n\n2\n00:00:01,000 --> 00:00:05,500\nKeep going.".utf8))
         } else if path.hasSuffix("/PlaybackInfo") {
             reply("200 OK", Data(#"{"PlaySessionId":"play","MediaSources":[{"Id":"source","Container":"mkv","SupportsDirectPlay":true}]}"#.utf8))
+        } else if path.hasSuffix("/Shows/show/Episodes") {
+            let saved = reports.withLock { $0.contains("FirstEpisodeSaved") }
+            episodeLists.withLock { $0.append(saved) }
+            reply("200 OK", Data(#"{"Items":[{"Id":"first-episode","Type":"Episode","SeriesId":"show","SeasonId":"s1","UserData":{"Played":\#(saved)}},{"Id":"second-episode","Type":"Episode","SeriesId":"show","SeasonId":"s1"}]}"#.utf8))
+        } else if path.hasSuffix("/Items/first-episode") || path.hasSuffix("/Items/second-episode") {
+            let id = path.split(separator: "/").last!
+            reply("200 OK", Data(#"{"Id":"\#(id)","Type":"Episode","SeriesId":"show","SeasonId":"s1","RunTimeTicks":60000000}"#.utf8))
         } else if path.hasSuffix("/Items/next") {
             reply("200 OK", Data(#"{"Id":"next","Type":"Movie","RunTimeTicks":60000000}"#.utf8))
         } else if path.contains("/Items/") {
@@ -360,6 +372,20 @@ struct PlaybackSessionTests {
             session.close()
             await PlaybackSession.pendingReport?.value
             #expect(server.reports.withLock { $0 } == ["Playing", "Stopped"])
+        }
+    }
+
+    @Test func episodePickerWaitsForPreviousEpisodeProgress() async throws {
+        try await withMovie { session, server in
+            await session.play(itemID: "first-episode", resume: false)
+            try await wait { session.engine.state == .playing && session.siblings.count == 2 }
+            await PlaybackSession.pendingReport?.value
+            #expect(session.siblings.first?.isPlayed == false)
+            await session.play(itemID: "second-episode", resume: false)
+            try await wait { server.episodeLists.withLock { $0.count == 2 } }
+            await PlaybackSession.pendingReport?.value
+            try #require(server.episodeLists.withLock { $0 } == [false, true])
+            try await wait { session.previousItem?.isPlayed == true }
         }
     }
 
