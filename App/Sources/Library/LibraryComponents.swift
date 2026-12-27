@@ -214,16 +214,17 @@ struct SourceLink: View {
         Button { browse.select(.server(server.id)) } label: {
             HStack(spacing: 5) {
                 if !compact { EmbySymbol(size: 14) }
-                Text(server.name).lineLimit(1)
+                Text(server.name).lineLimit(1).truncationMode(.middle)
                 if !compact { Image(systemName: "chevron.right").font(.system(size: 10)) }
             }
             .font(.system(size: compact ? 11 : 13, weight: .medium))
-            .foregroundStyle(compact ? Color.white : Color.primary)
-            .padding(.horizontal, compact ? 8 : 0).padding(.vertical, compact ? 4 : 3)
-            .background(compact ? Color.black.opacity(0.58) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .foregroundStyle(compact ? Pixon.muted : Color.primary)
+            .padding(.horizontal, compact ? 7 : 0).padding(.vertical, 3)
+            .background(compact ? Pixon.control : .clear, in: RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(ClickablePlainButtonStyle())
         .accessibilityLabel("进入 \(server.name)")
+        .help("进入 \(server.name)")
     }
 }
 

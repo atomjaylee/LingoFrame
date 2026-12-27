@@ -107,7 +107,7 @@ struct PosterRow: View {
     }
 }
 
-/// 左右翻页与触控板共用同一条滚动区域。点图续播、点片名进入详情。
+/// 左右翻页与触控板共用同一条滚动区域。只有横图中央的播放键直接续播。
 struct ResumeStrip: View {
     var items: [LibraryMatch]
     var showSource: Bool
@@ -155,6 +155,7 @@ struct ResumeTile: View {
     let source: LibraryMatch
     var showSource: Bool
     @State private var hovering = false
+    @FocusState private var playFocused: Bool
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
@@ -174,33 +175,51 @@ struct ResumeTile: View {
         let offline = server?.state == .offline
         let spoken = item.spokenTitle(server: server?.name)
         let url = item.kind == .episode ? server?.client.imageURL(for: item, type: .primary, maxWidth: 660) : nil
+        let detailLabel = spoken + (offline ? "，来源离线，查看连接选项" : "，查看详情")
+        let showDetail = {
+            if offline { browse.showUnavailable = source.serverID }
+            else { browse.detail(source) }
+        }
         VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if offline { browse.showUnavailable = source.serverID }
-                else { source.play(in: model, openWindow: openWindow) }
-            } label: {
+            Button(action: showDetail) {
                 MediaArtwork(url: url ?? source.image(in: model),
                              fallbackURL: source.image(in: model, poster: url == nil),
-                             ratio: ratio, hovered: hovering, showPlay: !offline)
+                             ratio: ratio, hovered: hovering)
                     .overlay(alignment: .bottom) { WatchBar(item: item) }
                     .contentShape(Rectangle())
             }
             .buttonStyle(ClickablePlainButtonStyle())
-            .accessibilityLabel(offline ? spoken + "，来源离线，查看连接选项" : "播放" + spoken)
+            .accessibilityLabel(detailLabel)
             .accessibilityValue(item.watchPosition ?? "")
-            .onHover { hovering = $0 }
-            .overlay(alignment: .topLeading) {
-                if let server, showSource { SourceLink(server: server, compact: true).padding(10) }
-            }
-            HStack(spacing: 4) {
-                Button(item.cardTitle) {
-                    if offline { browse.showUnavailable = source.serverID }
-                    else { browse.detail(source) }
+            .overlay {
+                if !offline && item.isPlayable {
+                    Button { source.play(in: model, openWindow: openWindow) } label: {
+                        Image(systemName: "play.fill").font(.system(size: 17))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(.black.opacity(0.58), in: Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1.5))
+                            .opacity(hovering || playFocused ? 1 : 0)
+                            .hoverTransition(value: hovering)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(ClickablePlainButtonStyle())
+                    .focused($playFocused)
+                    .accessibilityLabel("播放" + spoken)
+                    .accessibilityValue(item.watchPosition ?? "")
                 }
-                .buttonStyle(ClickablePlainButtonStyle())
-                .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                .accessibilityLabel(offline ? spoken + "，查看连接选项" : spoken + "，查看详情")
+            }
+            .onHover { hovering = $0 }
+            HStack(spacing: 4) {
+                Button(item.cardTitle, action: showDetail)
+                    .buttonStyle(ClickablePlainButtonStyle())
+                    .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    .accessibilityHidden(true) // 横图已经提供同一部作品的详情入口。
                 Spacer(minLength: 0)
+                if let server, showSource {
+                    SourceLink(server: server, compact: true)
+                        .frame(maxWidth: layout.itemWidth(layout.landscapeCount) * 0.3, alignment: .trailing)
+                }
                 Menu { MediaMenu(source: source) } label: {
                     Image(systemName: "ellipsis").font(.system(size: 14, weight: .medium))
                         .frame(width: 25, height: 25).contentShape(Rectangle())
