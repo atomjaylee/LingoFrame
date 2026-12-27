@@ -93,8 +93,8 @@ struct ServerLibrariesView: View {
                  other == nil ? "已保留观看记录。请检查网络或在管理服务器中核对连接。" : "已保留观看记录。可以重试，或切换到在线的服务器。")
                 .foregroundStyle(Pixon.muted)
             HStack(spacing: 12) {
-                Button(server.loginExpired ? "重新添加" : "重新连接") {
-                    if server.loginExpired { browse.showAdd = true } else { refresh(server) }
+                Button(server.loginExpired ? "重新登录" : "重新连接") {
+                    if server.loginExpired { browse.reconnect(server) } else { refresh(server) }
                 }.buttonStyle(PixonButton(.selected, height: 40, radius: 20))
                 if let other {
                     Button("切到 \(other.name)") { browse.select(.server(other.id)) }.buttonStyle(PixonButton(height: 40, radius: 20))

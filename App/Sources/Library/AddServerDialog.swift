@@ -23,13 +23,14 @@ struct AddServerDialog: View {
 private struct EmbyConnectForm: View {
     let close: () -> Void
     @Environment(AppModel.self) private var model
+    @Environment(LibraryBrowser.self) private var browse
 
     @State private var pasted = ""
-    @AppStorage("login.lastHost") private var host = ""
-    @AppStorage("login.lastPort") private var port = ""
-    @AppStorage("login.lastPath") private var path = ""
-    @AppStorage("login.lastHTTPS") private var https = false
-    @AppStorage("login.lastUser") private var username = ""
+    @State private var host = ""
+    @State private var port = ""
+    @State private var path = ""
+    @State private var https = false
+    @State private var username = ""
     @State private var password = ""
     @State private var showsPassword = false
     @State private var probed: (url: URL, info: ServerInfo)?
@@ -56,7 +57,7 @@ private struct EmbyConnectForm: View {
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 11) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 39, height: 39)
-                Text("连接 Emby").font(.system(size: 21, weight: .semibold))
+                Text(browse.reconnectingID == nil ? "连接 Emby" : "重新登录 Emby").font(.system(size: 21, weight: .semibold))
                 Spacer()
                 IconAction("xmark", "关闭", size: 14, action: cancel)
             }
@@ -142,7 +143,8 @@ private struct EmbyConnectForm: View {
             HStack(spacing: 11) {
                 Spacer()
                 Button("取消", action: cancel).buttonStyle(PixonButton()).keyboardShortcut(.cancelAction)
-                Button(ready ? "登录并添加" : (message?.isError == true ? "重试" : "检查连接")) {
+                let submit = browse.reconnectingID == nil ? "登录并添加" : "重新登录"
+                Button(ready ? submit : (message?.isError == true ? "重试" : "检查连接")) {
                     if ready { save() } else { test() }
                 }
                 .buttonStyle(PixonButton(.selected))
@@ -151,7 +153,19 @@ private struct EmbyConnectForm: View {
             }
         }
         .padding(23)
-        .onAppear { focus = host.isEmpty ? .host : (username.isEmpty ? .username : .password) }
+        .onAppear {
+            // 新增始终从空表单开始，只有明确选择重新登录时才回填对应服务器。
+            if let account = model.server(browse.reconnectingID)?.account {
+                let url = account.serverURL
+                host = url.host() ?? ""
+                port = url.port.map(String.init) ?? ""
+                path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                https = url.scheme == "https"
+                username = account.userName
+                sourceName = account.serverName ?? ""
+            }
+            focus = host.isEmpty ? .host : (username.isEmpty ? .username : .password)
+        }
         .onChange(of: address) { if message?.address != address { message = nil } }
         .onDisappear { operation?.cancel() }
     }

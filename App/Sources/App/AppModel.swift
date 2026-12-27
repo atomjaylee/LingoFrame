@@ -66,7 +66,7 @@ final class ServerConnection: Identifiable {
         } catch EmbyError.unauthorized {
             state = .offline
             loginExpired = true
-            errorMessage = "登录已过期，请重新添加此账号"
+            errorMessage = "登录已过期，请重新登录此账号"
             return false
         } catch {
             state = .offline
@@ -291,8 +291,11 @@ final class AppModel {
 
     func addServer(_ account: EmbyAccount) {
         let connection = ServerConnection(account: account, identity: identity, libraryStore: libraryStore)
-        servers.removeAll { $0.id == connection.id }
-        servers.append(connection)
+        if let index = servers.firstIndex(where: { $0.id == connection.id }) {
+            servers[index] = connection
+        } else {
+            servers.append(connection)
+        }
         persistAccounts()
         // 登录成功即显示侧栏入口，大库刷新无需阻塞表单。
         Task { await connection.refresh() }

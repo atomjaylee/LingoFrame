@@ -32,7 +32,10 @@ final class LibraryBrowser {
     var path: [Route] = []
     var searchScope: String?
     var searchTerm = ""
-    var showAdd = false
+    var showAdd = false {
+        didSet { if !showAdd { reconnectingID = nil } }
+    }
+    private(set) var reconnectingID: String?
     var showExamples = false
     var showUnavailable: String?
     var serverLane: UpdateLane?
@@ -87,6 +90,11 @@ final class LibraryBrowser {
             searchTerm = ""
             push(.search)
         }
+    }
+
+    func reconnect(_ server: ServerConnection) {
+        reconnectingID = server.id
+        showAdd = true
     }
 
     func back() {

@@ -84,7 +84,7 @@ struct ServerManager: View {
             Spacer(minLength: 2)
             if server.isRefreshing { ProgressView().controlSize(.small) }
             else if server.loginExpired {
-                Button("重新添加") { browse.showAdd = true }
+                Button("重新登录") { browse.reconnect(server) }
                     .buttonStyle(PixonButton(height: 32, padding: 10, size: 13)).help("用原来的服务器地址和账号重新登录")
             } else if server.state == .offline {
                 Button("重新连接") { Task { await server.refresh() } }
