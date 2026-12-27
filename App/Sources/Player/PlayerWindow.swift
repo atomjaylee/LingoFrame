@@ -1289,11 +1289,13 @@ private struct Scrubber: View {
             let trackHeight: CGFloat = hoverPosition != nil || isScrubbing ? 6 : 4
             let thumbRadius: CGFloat = 8
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.18)).frame(height: trackHeight)
+                // 不透出影片底色，亮场和暗场都能区分已播放、已缓存和未读区域。
+                Capsule().fill(Color(white: 0.20)).frame(height: trackHeight)
+                    .shadow(color: .black.opacity(0.35), radius: 1)
                 ForEach(ranges, id: \.lowerBound) { range in
                     let start = width * CGFloat(range.lowerBound / duration)
                     let end = width * CGFloat(range.upperBound / duration)
-                    Capsule().fill(.white.opacity(0.4))
+                    Capsule().fill(Color(white: 0.55))
                         .frame(width: end - start, height: trackHeight)
                         .animation(reduceMotion || isScrubbing || engine.isSeeking ? nil : .linear(duration: 0.2), value: range.upperBound)
                         .offset(x: start)
@@ -1310,11 +1312,14 @@ private struct Scrubber: View {
             .contentShape(Rectangle())
             .overlay(alignment: .leading) {
                 if let position = isScrubbing ? played : hoverPosition {
-                    Text(TimeFormat.clock(position * duration))
+                    let time = position * duration
+                    let cached = engine.bufferedRanges.contains { $0.lowerBound <= time && time < $0.upperBound }
+                    let tipWidth: CGFloat = cached ? 128 : 78
+                    Text(TimeFormat.clock(time) + (cached ? " · 已缓存" : ""))
                         .font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                        .frame(width: 78, height: 22)
+                        .frame(width: tipWidth, height: 22)
                         .background(.black.opacity(0.8), in: Capsule())
-                        .offset(x: max(0, min(geo.size.width - 78, position * geo.size.width - 39)), y: -18)
+                        .offset(x: max(0, min(width - tipWidth, position * width - tipWidth / 2)), y: -18)
                         .allowsHitTesting(false)
                 }
             }
