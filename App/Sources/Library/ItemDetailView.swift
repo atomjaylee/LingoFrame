@@ -40,6 +40,7 @@ private struct EditionDetail: View {
     @State private var focusEpisode: EmbyItem?
     @State private var episodesFailed = false
     @State private var errorMessage: String?
+    @State private var scrolled = false
     @State private var showVersions = false
     @State private var showSources = false
     @State private var sourceID: String?
@@ -59,7 +60,11 @@ private struct EditionDetail: View {
         return episodes.first { !$0.isPlayed } ?? episodes.first
     }
     private var preheatItem: EmbyItem? {
-        if let emby, emby.isPlayable { return emby }
+        if let emby, emby.isPlayable {
+            // 片目可能还没有刚才的观看记录，先沿用同一来源的续播点，避免按钮加载后突然变宽。
+            if full == nil, let current, current.id == match?.id { return current.item }
+            return emby
+        }
         return isSeries ? nextEpisode : nil
     }
     private var latest: EmbyItem? {
@@ -83,7 +88,15 @@ private struct EditionDetail: View {
         }
         .scrollIndicators(.never)
         .background(Pixon.base)
-        .overlay(alignment: .topLeading) { trail }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 8 } action: {
+            _, value in scrolled = value
+        }
+        .overlay(alignment: .topLeading) {
+            trail
+                .padding(.bottom, 15)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(scrolled ? Pixon.base : .clear)
+        }
         .overlay(alignment: .bottom) {
             if let errorMessage { ErrorBanner(message: errorMessage) { self.errorMessage = nil } }
         }
@@ -121,7 +134,7 @@ private struct EditionDetail: View {
     private var trail: some View {
         HStack(spacing: 13) {
             Button { browse.back() } label: { Label(backTitle, systemImage: "chevron.left") }
-                .buttonStyle(PixonButton(.glass, height: 34, padding: 13, size: 14, radius: 18))
+                .buttonStyle(PixonButton(scrolled ? .filled : .glass, height: 34, padding: 13, size: 14, radius: 18))
                 .accessibilityLabel("返回" + backTitle)
             if target.scoped, let server, let match {
                 HStack(spacing: 6) {
@@ -131,8 +144,9 @@ private struct EditionDetail: View {
                         Text("/").foregroundStyle(.white.opacity(0.52))
                         Text(name)
                     }
-                }.font(.system(size: 14, weight: .medium)).foregroundStyle(.white).shadow(radius: 5)
-                    .padding(.horizontal, 9).padding(.vertical, 6).background(.black.opacity(0.36), in: Capsule())
+                }.font(.system(size: 14, weight: .medium)).foregroundStyle(scrolled ? Pixon.text : .white)
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .background(scrolled ? Pixon.control : .black.opacity(0.36), in: Capsule())
             }
         }.padding(.leading, layout.pad).padding(.top, 19)
     }
