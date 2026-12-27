@@ -62,7 +62,8 @@ private struct TranscriptFloatingPanel: View {
             panel.standardWindowButton(button)?.isHidden = true
         }
         panel.isOpaque = true
-        panel.backgroundColor = NSColor(white: 0.075, alpha: 1)
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.backgroundColor = Theme.standard.colors.bgBase.nsColor
         panel.hasShadow = true
         panel.isMovableByWindowBackground = false
         panel.contentMinSize = NSSize(width: 320, height: 660)
@@ -130,7 +131,6 @@ private struct InfoRow: View {
 struct EpisodesPanel: View {
     var onClose: (() -> Void)? = nil
     @Environment(PlaybackSession.self) private var session: PlaybackSession?
-    @Environment(\.theme) private var theme
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
@@ -140,27 +140,21 @@ struct EpisodesPanel: View {
                     .font(.system(size: 16, weight: .semibold))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                Button {
+                IconAction("xmark", "关闭选集", diameter: 28, size: 13) {
                     if let onClose { onClose() }
                     else { dismissWindow(id: WorkspaceWindows.floatingPanel, value: PanelIDs.episodes) }
-                } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).clickablePointer()
-                .accessibilityLabel("关闭选集")
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
+            .overlay(alignment: .bottom) { Rectangle().fill(Pixon.line).frame(height: 1) }
             if let session {
                 if session.siblings.isEmpty {
                     ContentUnavailableView("不是剧集", systemImage: "film")
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(spacing: 2) {
+                            LazyVStack(spacing: 3) {
                                 ForEach(session.siblings) { ep in row(ep, session: session).id(ep.id) }
                             }
                             .padding(.horizontal, 8)
@@ -184,22 +178,24 @@ struct EpisodesPanel: View {
         } label: {
             HStack(spacing: 10) {
                 EpisodeArtwork(episode: ep, client: session.client, isCurrent: isCurrent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(ep.episodeCode ?? "").themedFont(.caption).foregroundStyle(theme.colors.inkMuted.color)
-                    Text(ep.displayName).themedFont(.subhead, weight: isCurrent ? .semibold : .regular).lineLimit(1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(ep.episodeCode ?? "").monospacedDigit().themedFont(.caption)
+                        .foregroundStyle(isCurrent ? Pixon.accent : Pixon.muted)
+                    Text(ep.displayName).themedFont(.subhead, weight: isCurrent ? .semibold : .regular)
+                        .foregroundStyle(Pixon.text).lineLimit(1)
                 }
                 Spacer()
                 if let p = ep.progress, p > 0, !ep.isPlayed {
-                    Text("\(Int(p * 100))%").themedFont(.caption).foregroundStyle(theme.colors.inkMuted.color)
+                    Text("\(Int(p * 100))%").monospacedDigit().themedFont(.caption).foregroundStyle(Pixon.muted)
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(isCurrent ? theme.colors.surfaceSelected.color : .clear,
-                        in: RoundedRectangle(cornerRadius: theme.metrics.radiusMd, style: .continuous))
+            .padding(.vertical, 7)
+            .background(isCurrent ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(ClickablePlainButtonStyle())
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .help(ep.displayName)
     }
 }

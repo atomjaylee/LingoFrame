@@ -82,12 +82,12 @@ private struct SubtitleWord: View {
 
     var body: some View {
         Text(word)
-            .underline(saved, color: .orange.opacity(0.75))
-            .foregroundStyle(isSelected ? .black : color)
+            .underline(saved, color: Pixon.accent)
+            .foregroundStyle(isSelected ? Pixon.onPrimaryButton : color)
             .padding(.horizontal, 1)
             .background {
-                if isSelected { RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.white) }
-                else if isHovered { RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.white.opacity(0.18)) }
+                if isSelected { RoundedRectangle(cornerRadius: 4).fill(Pixon.primaryButton) }
+                else if isHovered { RoundedRectangle(cornerRadius: 4).fill(Pixon.hover) }
             }
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
@@ -176,30 +176,26 @@ struct LookupCard: View {
             HStack(spacing: 8) {
                 Text(lookup.word).font(.system(size: 20, weight: .semibold))
                 Spacer()
-                Button {
+                IconAction("speaker.wave.2", "朗读", diameter: 30) {
                     let utterance = AVSpeechUtterance(string: lookup.word)
                     utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
                     if speaker == nil { speaker = AVSpeechSynthesizer() }
                     speaker?.stopSpeaking(at: .immediate)
                     speaker?.speak(utterance)
-                } label: { Image(systemName: "speaker.wave.2.fill") }
-                    .buttonStyle(RexIconButtonStyle(diameter: 36))
-                    .accessibilityLabel("朗读")
-                Button(action: close) { Image(systemName: "xmark") }
-                    .buttonStyle(RexIconButtonStyle(diameter: 36))
-                    .accessibilityLabel("关闭词典")
+                }
+                IconAction("xmark", "关闭词典", diameter: 30, size: 13, action: close)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(lookup.sentence).font(.system(size: 15, weight: .medium))
                         if let translation, !translation.isEmpty {
-                            Text(translation).font(.system(size: 13)).foregroundStyle(.secondary)
+                            Text(translation).font(.system(size: 13)).foregroundStyle(Pixon.muted)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
-                    .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 8))
                     DictionaryMeaning(word: lookup.word, sentence: lookup.sentence)
                 }
                 .textSelection(.enabled)
@@ -211,18 +207,17 @@ struct LookupCard: View {
                 HStack {
                     let saved = model.study.hasWord(lookup.word)
                     Button(saved ? "已加入生词本" : "加入生词本", action: save)
-                        .buttonStyle(RexChipStyle(isSelected: true))
+                        .buttonStyle(PixonButton(.primary, height: 32, size: 13))
                         .disabled(saved)
                     Spacer()
-                    Button("返回字幕", action: close).buttonStyle(RexChipStyle(isSelected: false))
+                    Button("返回字幕", action: close).buttonStyle(PixonButton(height: 32, size: 13))
                 }
             }
         }
         .padding(16)
         .frame(width: 360)
-        .background(Color(red: 0.27, green: 0.31, blue: 0.34).opacity(0.94), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 1))
-        .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
+        .foregroundStyle(Pixon.text)
+        .background(Pixon.base)
         .onTapGesture {}
         .onDisappear { speaker?.stopSpeaking(at: .immediate) }
     }
@@ -244,7 +239,7 @@ struct DictionaryMeaning: View {
                 HStack {
                     Text("系统词典").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                     if base != word.lowercased() {
-                        Text("原形 " + base).font(.subheadline.bold()).foregroundStyle(.orange)
+                        Text("原形 " + base).font(.subheadline.weight(.medium)).foregroundStyle(Pixon.accent)
                     }
                     Spacer()
                     if let entry, entry.summary != entry.full || entry.full.count > 36 {
@@ -330,10 +325,9 @@ struct LearningPanel: View {
             }
             StudyControls(session: session) { followRequest += 1 }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Pixon.text)
+        .background(Pixon.base)
         .environment(\.colorScheme, .dark)
-        .background(Color(white: 0.075).opacity(0.97))
-        .background(.ultraThinMaterial)
         .modifier(SubtitleTranslation(session: session))
         .onAppear { session.setLearningPanelVisible(true) }
         .onDisappear {
@@ -359,12 +353,12 @@ struct LearningPanel: View {
     private var header: some View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
-                Text("字幕").font(.system(size: 15, weight: .semibold))
+                Text("字幕与学习").font(.system(size: 15, weight: .semibold))
                 if let currentLine {
                     Text("第 \(currentLine + 1) 句 / 共 \(session.primaryCues.count) 句")
                         .font(.system(size: 12, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(Pixon.muted).lineLimit(1).minimumScaleFactor(0.85)
                 }
                 Spacer(minLength: 8)
             }
@@ -373,19 +367,11 @@ struct LearningPanel: View {
             .gesture(WindowDragGesture())
             .allowsWindowActivationEvents()
             subtitleMenu
-            Button(action: hide) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 26, height: 26)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).clickablePointer()
-            .foregroundStyle(.secondary)
-            .accessibilityLabel("关闭面板")
+            IconAction("xmark", "关闭面板", diameter: 28, size: 13, action: hide)
         }
         .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .frame(height: 50)
+        .overlay(alignment: .bottom) { Rectangle().fill(Pixon.line).frame(height: 1) }
     }
 
     private var subtitleMenu: some View {
@@ -414,7 +400,8 @@ struct LearningPanel: View {
         } label: {
             Image(systemName: "gearshape")
                 .font(.system(size: 14))
-                .frame(width: 26, height: 26)
+                .foregroundStyle(Pixon.muted)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden)
@@ -464,7 +451,7 @@ private struct StudyControls: View {
                         .frame(width: unit)
                 }
             }
-            .frame(height: 38)
+            .frame(height: 35)
             .disabled(!hasLines)
             HStack(spacing: 6) {
                 Menu {
@@ -513,7 +500,7 @@ private struct StudyControls: View {
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .padding(.bottom, 12)
-        .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
+        .overlay(alignment: .top) { Rectangle().fill(Pixon.line).frame(height: 1) }
     }
 
     private func step(_ icon: String, _ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
@@ -521,17 +508,13 @@ private struct StudyControls: View {
             followCurrent()
             action()
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 12, weight: .semibold))
-                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 11, weight: .medium))
+                Text(title).fixedSize()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .foregroundStyle(.white)
-            .background(.white.opacity(prominent ? 0.18 : 0.08),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain).clickablePointer()
+        .buttonStyle(PixonButton(prominent ? .primary : .filled, height: 35, padding: 0, size: 12))
         .help(title == "上一句" ? "本句开始超过 1.2 秒时先回句首，再按一次回到上一句" : title == "重播本句" ? "重播本句（R）" : title)
     }
 
@@ -540,10 +523,9 @@ private struct StudyControls: View {
             Image(systemName: icon)
             Text(title).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
         }
-        .frame(maxWidth: .infinity, minHeight: 28)
-        .foregroundStyle(active ? Color.orange : .white.opacity(0.8))
-        .background((active ? Color.orange : .white).opacity(active ? 0.15 : 0.06),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 30)
+        .foregroundStyle(active ? Pixon.accent : Pixon.text.opacity(0.85))
+        .background(active ? Pixon.tint : Pixon.control, in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())
         .clickablePointer()
     }
@@ -607,7 +589,7 @@ private struct TranscriptList: View {
                                 row(i, cues[i]).id(i)
                             }
                         }
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 8)
                     }
                     .scrollIndicators(.never)
                     .onScrollPhaseChange { _, phase in
@@ -627,13 +609,13 @@ private struct TranscriptList: View {
                                     Label("回到当前句", systemImage: "scope")
                                         .font(.system(size: 12, weight: .semibold))
                                         .padding(.horizontal, 12).padding(.vertical, 4)
-                                        .background(.white.opacity(0.12), in: Capsule())
+                                        .background(Pixon.hover, in: RoundedRectangle(cornerRadius: 7))
                                 }
                                 .buttonStyle(.plain).clickablePointer()
                             } else {
                                 Text(session.subtitleMode == .blurPrimary ? "悬停查看原句  ·  ⌥ 点击单词收藏" : "点时间跳转  ·  点词查义  ·  ⌥ 点词收藏")
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Pixon.muted)
                             }
                         }
                         .frame(height: 30)
@@ -681,17 +663,16 @@ private struct TranscriptList: View {
         let translation = session.subtitleMode == .bilingual ? session.translation(for: cue) : nil
         let concealed = session.subtitleMode == .blurPrimary && revealed != cue && lookup?.line != i
         let isPast = currentLine.map { i < $0 } ?? false
-        let amber = Color(red: 1, green: 0.68, blue: 0.03)
-        let color = Color.white.opacity(isCurrent ? 1 : isPast ? 0.5 : 0.88)
+        let color = isPast ? Pixon.muted : Pixon.text.opacity(isCurrent ? 1 : 0.88)
         // 单词是流式排版，没有可靠的首行基线，时间改用顶对齐再微调。
         return HStack(alignment: .top, spacing: 6) {
             Text(TimeFormat.clock(cue.range.start.seconds))
                 .font(.system(size: 11, weight: .medium)).monospacedDigit()
-                .foregroundStyle(isCurrent ? amber : .white.opacity(0.4))
-                .frame(width: 40, alignment: .leading)
+                .foregroundStyle(isCurrent ? Pixon.accent : Pixon.muted)
+                .lineLimit(1).minimumScaleFactor(0.82).frame(width: 43, alignment: .leading)
                 .help("跳到这一句")
                 .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 FlowLayout(spacing: 2, lineSpacing: 3, alignment: .leading) {
                     ForEach(Array(SubtitleText.words(cue.text).enumerated()), id: \.offset) { index, word in
                         let bare = SubtitleText.bare(word)
@@ -714,8 +695,8 @@ private struct TranscriptList: View {
                 .allowsHitTesting(!concealed)
                 if session.subtitleMode == .bilingual, let translation {
                     Text(translation.replacingOccurrences(of: "\n", with: " "))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .font(.system(size: 12))
+                        .foregroundStyle(isCurrent ? Pixon.text.opacity(0.85) : Pixon.muted)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -728,7 +709,7 @@ private struct TranscriptList: View {
                     noteFeedback = session.hud
                 } label: {
                     Image(systemName: saved ? "bookmark.fill" : "bookmark")
-                        .foregroundStyle(saved ? amber : .white.opacity(0.45))
+                        .foregroundStyle(saved ? Pixon.accent : Pixon.muted)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -738,10 +719,10 @@ private struct TranscriptList: View {
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            if isCurrent { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.white.opacity(0.12)) }
+            if isCurrent { RoundedRectangle(cornerRadius: 8).fill(Pixon.hover) }
         }
         .contentShape(Rectangle())
         .onHover { inside in
@@ -775,7 +756,7 @@ struct EpisodeArtwork: View {
                 if isCurrent || episode.isPlayed {
                     Image(systemName: isCurrent ? "speaker.wave.2.fill" : "checkmark.circle.fill")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(isCurrent ? Color(red: 1, green: 0.68, blue: 0.03) : .white)
+                        .foregroundStyle(isCurrent ? Pixon.accent : .white)
                         .padding(3)
                         .background(.black.opacity(0.65), in: Circle())
                         .padding(3)

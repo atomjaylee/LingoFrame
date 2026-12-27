@@ -239,8 +239,9 @@ private struct PlayerScreen: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                stage
-                episodesDrawer
+                GeometryReader { geometry in
+                    stage(drawerWidth: min(360, geometry.size.width / 2))
+                }
             }
         }
         .background(Color.black)
@@ -316,8 +317,10 @@ private struct PlayerScreen: View {
         }
     }
 
-    private var stage: some View {
-        ZStack {
+    private func stage(drawerWidth: CGFloat) -> some View {
+        let drawerInset = showsEpisodes ? drawerWidth : 0
+        let showControls = controlsVisible && !showsEpisodes
+        return ZStack {
             // 单击只唤出控制栏，双击播放/暂停；按钮自己处理点击。
             Color.clear
                 .contentShape(Rectangle())
@@ -350,32 +353,36 @@ private struct PlayerScreen: View {
             }
             if let hud = session.hud {
                 Text(hud)
-                    .font(.system(size: 15, weight: .semibold))
-                    .padding(.horizontal, 16)
-                    .frame(height: 40)
-                    .rexGlass(cornerRadius: 20)
+                    .font(.system(size: 14, weight: .medium))
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .playerSurface()
                     .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.trailing, drawerInset)
                     .padding(.top, 64)
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
-            LinearGradient(colors: [.clear, .black.opacity(0.18), .black.opacity(0.72)],
+            LinearGradient(colors: [.clear, .black.opacity(0.28)],
                            startPoint: .top, endPoint: .bottom)
-                .frame(height: 220)
+                .frame(height: 160)
                 .frame(maxHeight: .infinity, alignment: .bottom)
-                .opacity(controlsVisible ? 1 : 0)
+                .opacity(showControls ? 1 : 0)
                 .allowsHitTesting(false)
-            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 96)
+            LinearGradient(colors: [.black.opacity(0.62), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 84)
                 .frame(maxHeight: .infinity, alignment: .top)
-                .opacity(controlsVisible ? 1 : 0)
+                .opacity(showControls ? 1 : 0)
                 .allowsHitTesting(false)
-            // 控制栏只改变透明度。文字字幕保持同一基线，给进度条和时间提示留出空间。
+            episodesDrawer(width: drawerWidth)
+            // 打开选集只给文字字幕让出侧栏宽度，原画、位图字幕和文字基线保持不变。
             PlaybackSubtitleOverlay(engine: session.engine)
                 .transaction { $0.animation = nil }
-                .padding(.horizontal, 64)
-                .frame(maxHeight: .infinity, alignment: .bottom)
+                .padding(.horizontal, showsEpisodes ? 16 : 64)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.trailing, drawerInset)
                 .padding(.bottom, ControlBar.reservedHeight)
+                .allowsHitTesting(false)
             VStack(spacing: 0) {
                 HStack {
                     CloseButton(window: window)
@@ -385,7 +392,6 @@ private struct PlayerScreen: View {
                 .overlay { PlayerTitle(session: session) }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
-                .opacity(controlsVisible ? 1 : 0)
                 Spacer(minLength: 0)
                 ControlBar(session: session, isScrubbing: $isScrubbing, showsEpisodes: $showsEpisodes, window: window)
                     .onHover {
@@ -393,9 +399,11 @@ private struct PlayerScreen: View {
                         if $0 { hideTask?.cancel() } else { scheduleHide(after: 0.7) }
                     }
                     .padding(.bottom, 10)
-                    .opacity(controlsVisible ? 1 : 0)
             }
-            .allowsHitTesting(controlsVisible)
+            .opacity(showControls ? 1 : 0)
+            .allowsHitTesting(showControls)
+            .accessibilityHidden(showsEpisodes)
+            // 倒计时放在选集遮罩上方，打开选集时仍能直接取消接播。
             if let next = session.nextItem, session.errorMessage == nil {
                 NextEpisodePrompt(session: session, next: next, isScrubbing: isScrubbing)
                     .id(next.id)
@@ -405,13 +413,13 @@ private struct PlayerScreen: View {
                     }
                     .onDisappear { overNextEpisode = false }
                     // 避开底部字幕和时间预览，取消后留下的手动接播按钮也在同一位置。
-                    .padding(.trailing, 24)
+                    .padding(.trailing, drawerInset + 24)
                     .padding(.top, 58)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
         }
         .foregroundStyle(.white)
-        .animation(.easeOut(duration: 0.16), value: controlsVisible)
+        .animation(.easeOut(duration: 0.16), value: showControls)
         .animation(.easeOut(duration: 0.15), value: session.hud)
         .animation(.easeOut(duration: 0.15), value: session.seekFeedback)
         .contentShape(Rectangle())
@@ -430,26 +438,23 @@ private struct PlayerScreen: View {
         }
     }
 
-    private var episodesDrawer: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .trailing) {
-                if showsEpisodes, session.item?.kind == .episode {
-                    Color.black.opacity(0.28)
-                        .onTapGesture { showsEpisodes = false }
-                        .transition(.opacity)
-                    EpisodesPanel(onClose: { showsEpisodes = false })
-                        .frame(width: min(360, geometry.size.width / 2))
-                        .frame(maxHeight: .infinity)
-                        .background(Color(white: 0.075).opacity(0.94))
-                        .background(.ultraThinMaterial)
-                        .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(0.12)).frame(width: 1) }
-                        .shadow(color: .black.opacity(0.3), radius: 20, x: -8)
-                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-                }
+    private func episodesDrawer(width: CGFloat) -> some View {
+        ZStack(alignment: .trailing) {
+            if showsEpisodes, session.item?.kind == .episode {
+                Color.black.opacity(0.28)
+                    .onTapGesture { showsEpisodes = false }
+                    .transition(.opacity)
+                EpisodesPanel(onClose: { showsEpisodes = false })
+                    .frame(width: width)
+                    .frame(maxHeight: .infinity)
+                    .background(Pixon.base)
+                    .overlay(alignment: .leading) { Rectangle().fill(Pixon.line).frame(width: 1) }
+                    .shadow(color: .black.opacity(0.20), radius: 12, x: -4)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .trailing)
-            .clipped()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .clipped()
         .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.34, dampingFraction: 0.92), value: showsEpisodes)
         .allowsHitTesting(showsEpisodes && session.item?.kind == .episode)
     }
@@ -477,6 +482,17 @@ private struct PlayerScreen: View {
     }
 }
 
+private extension View {
+    /// 只给控件铺底，亮场下仍可辨读，描边不拦截进度条拖动。
+    func playerSurface(radius: CGFloat = 8) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return foregroundStyle(Pixon.text)
+            .background {
+                shape.fill(Pixon.base.opacity(0.90)).strokeBorder(Pixon.line).allowsHitTesting(false)
+            }
+    }
+}
+
 /// 片名以整个窗口为中心，右上角的格式信息独立布局，加载完成和切换格式都不会挤动片名。
 private struct PlayerTitle: View {
     let session: PlaybackSession
@@ -498,7 +514,7 @@ private struct PlayerTitle: View {
                         Text(session.windowTitle).truncationMode(.middle)
                     }
                 }
-                .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                .font(.system(size: 14, weight: .medium)).lineLimit(1)
                 .accessibilityLabel(session.windowTitle)
                 .help(session.windowTitle)
                 .padding(.horizontal, inset)
@@ -519,14 +535,15 @@ private struct PlayerTitle: View {
             label(info, includingCodec: true)
             label(info, includingCodec: false)
         }
-        .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.86))
+        .font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 9).frame(height: 27).playerSurface()
         .lineLimit(1).minimumScaleFactor(0.85)
         .accessibilityElement(children: .combine)
     }
 
     private func label(_ info: PlayerVideoInfo, includingCodec: Bool) -> some View {
         let parts = [info.kind, info.resolution, includingCodec ? info.codec : nil].compactMap { $0 }
-        return HStack(spacing: 10) {
+        return HStack(spacing: 7) {
             if !parts.isEmpty { Text(parts.joined(separator: "  ·  ")) }
             if let range = info.range {
                 if display == .logo { RangeMark(range: range) }
@@ -676,12 +693,8 @@ private struct SeekFeedbackOverlay: View {
                 Text(feedback.direction == .forward ? "前进 \(feedback.seconds) 秒" : "后退 \(feedback.seconds) 秒")
                     .font(.system(size: 14, weight: .semibold))
             }
-            .frame(width: 128, height: 88)
-            .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(.white.opacity(0.14), lineWidth: 1))
-            .shadow(color: .black.opacity(0.32), radius: 12, y: 5)
+            .frame(width: 116, height: 80)
+            .playerSurface(radius: 12)
             .position(x: geometry.size.width * (feedback.direction == .forward ? 0.72 : 0.28),
                       y: geometry.size.height * 0.48)
         }
@@ -713,13 +726,13 @@ private struct StatusOverlay: View {
                     .themedFont(.body).foregroundStyle(theme.colors.inkMuted.color)
                     .multilineTextAlignment(.center).frame(maxWidth: 420)
                 Button { Task { await session.retry() } } label: { Text("重试").frame(minWidth: 160) }
-                    .buttonStyle(RexPrimaryButtonStyle())
+                    .buttonStyle(PixonButton(.primary))
                     .padding(.top, theme.metrics.space(2))
                 if let next = session.nextItem {
                     Button { Task { await session.play(itemID: next.id, resume: false) } } label: {
                         Label("播放下一集", systemImage: "forward.end.fill").frame(minWidth: 160)
                     }
-                    .buttonStyle(RexTextButtonStyle())
+                    .buttonStyle(PixonButton(.plain))
                 }
             }
         } else if state != .ended && (state == .idle || engine.isWaitingForMedia) {
@@ -734,7 +747,7 @@ private struct StatusOverlay: View {
                             Text(engine.isSeeking ? "跳转时间较长，正在等待片源…" : "播放暂时中断，正在等待片源…")
                                 .themedFont(.body)
                         }
-                        Button("重试") { Task { await session.retry() } }.buttonStyle(RexPrimaryButtonStyle())
+                        Button("重试") { Task { await session.retry() } }.buttonStyle(PixonButton(.primary))
                     }
                 } else {
                     DelayedLoadingOverlay(label: engine.isSeeking ? "正在定位…" : buffering ? "正在缓冲…" : "正在加载…",
@@ -756,8 +769,8 @@ private struct StatusOverlay: View {
         } else if state == .ended, session.nextItem == nil {
             card {
                 Text("播放完毕").themedFont(.title2)
-                Button { Task { await session.replay() } } label: { PrimaryButtonLabel("重新播放", systemImage: "arrow.counterclockwise") }
-                    .buttonStyle(RexPrimaryButtonStyle())
+                Button { Task { await session.replay() } } label: { Label("重新播放", systemImage: "arrow.counterclockwise") }
+                    .buttonStyle(PixonButton(.primary))
                     .padding(.top, theme.metrics.space(2))
             }
         }
@@ -765,11 +778,8 @@ private struct StatusOverlay: View {
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(spacing: theme.metrics.space(2)) { content() }
-            .foregroundStyle(theme.colors.ink.color)
-            .padding(theme.metrics.space(8))
-            .background(theme.colors.popoverFill.color, in: RoundedRectangle(cornerRadius: theme.metrics.radiusXl, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: theme.metrics.radiusXl, style: .continuous)
-                .strokeBorder(theme.colors.glassStroke.color, lineWidth: 1))
+            .padding(24)
+            .playerSurface(radius: 12)
     }
 }
 
@@ -861,10 +871,7 @@ private struct NextEpisodePrompt: View {
             }
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 10))
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.16), lineWidth: 1).allowsHitTesting(false))
+        .playerSurface()
         .clickablePointer()
     }
 }
@@ -933,11 +940,8 @@ private struct CloseButton: View {
             .padding(.leading, 8)
             .padding(.trailing, 10)
             .frame(height: 27)
-            .background(.black.opacity(hovering ? 0.24 : 0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(.white.opacity(hovering ? 0.22 : 0.13), lineWidth: 1))
-            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+            .background(hovering ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .playerSurface()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).clickablePointer()
@@ -966,7 +970,7 @@ private struct ControlBar: View {
 
     var body: some View {
         let isEpisode = session.item?.kind == .episode
-        VStack(spacing: 6) {
+        VStack(spacing: 2) {
             HStack(spacing: 14) {
                 TimeText(engine: engine, showsDuration: false)
                 Scrubber(session: session, isScrubbing: $isScrubbing)
@@ -1007,7 +1011,7 @@ private struct ControlBar: View {
                             .opacity(session.previousItem == nil ? 0.35 : 1)
                         }
                         icon("gobackward.10", size: 20, label: "后退 10 秒（⇧←）") { session.seek(by: -10) }
-                        PlayerControlButton(image: Image(systemName: engine.state == .playing ? "pause.fill" : "play.fill"), size: 22,
+                        PlayerControlButton(image: Image(systemName: engine.state == .playing ? "pause.fill" : "play.fill"), size: 17,
                                             label: engine.state == .playing ? "暂停（空格）" : "播放（空格）",
                                             prominent: true) { session.togglePlay() }
                         icon("goforward.10", size: 20, label: "前进 10 秒（⇧→）") { session.seek(by: 10) }
@@ -1048,10 +1052,11 @@ private struct ControlBar: View {
             }
             .frame(height: 44)
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 32)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 7)
+        .playerSurface(radius: 12)
+        .padding(.horizontal, 16)
     }
 
     private func icon(_ name: String, size: Double, label: String, action: @escaping () -> Void) -> some View {
@@ -1059,7 +1064,7 @@ private struct ControlBar: View {
     }
 
     private var separator: some View {
-        Rectangle().fill(.white.opacity(0.24)).frame(width: 1, height: 18)
+        Rectangle().fill(Pixon.line).frame(width: 1, height: 16)
     }
 
     private func speedMenu(compact: Bool) -> some View {
@@ -1072,7 +1077,7 @@ private struct ControlBar: View {
             }
             .font(.system(size: 12, weight: .medium))
             .frame(width: compact ? 46 : 64, height: 34)
-            .background(.white.opacity(speedHovered ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .background(speedHovered ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden).fixedSize()
@@ -1190,7 +1195,7 @@ private struct ControlBar: View {
                 .pickerStyle(.inline)
             }
         } label: {
-            HoverControlIcon(systemName: "captions.bubble.fill", size: 16)
+            HoverControlIcon(systemName: "captions.bubble", size: 16)
         }
         .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden).fixedSize()
         .help("当前字幕：" + (engine.subtitleOptions.first { $0.id == currentSubtitleID }?.title ?? "关闭"))
@@ -1204,7 +1209,6 @@ private struct PlayerControlButton: View {
     let size: Double
     let label: String
     var prominent = false
-    var foreground: Color = .white
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.isEnabled) private var isEnabled
@@ -1212,12 +1216,17 @@ private struct PlayerControlButton: View {
     var body: some View {
         Button(action: action) {
             image
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(foreground)
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(prominent ? Pixon.onPrimaryButton : Pixon.text)
                 .frame(width: prominent ? 42 : 34, height: prominent ? 42 : 34)
-                .background(.white.opacity(hovering ? 0.2 : prominent ? 0.12 : 0), in: Circle())
-                .contentShape(Circle())
-                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                .background {
+                    if prominent {
+                        Circle().fill(Pixon.primaryButton.opacity(hovering ? 0.85 : 1)).padding(2)
+                    } else if hovering {
+                        RoundedRectangle(cornerRadius: 7).fill(Pixon.hover)
+                    }
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain).clickablePointer()
         .onHover { hovering = $0 && isEnabled }
@@ -1235,16 +1244,17 @@ private struct HoverControlIcon: View {
 
     var body: some View {
         Image(systemName: systemName)
-            .font(.system(size: size, weight: .semibold))
+            .font(.system(size: size, weight: .medium))
             .frame(width: 34, height: 34)
-            .background(.white.opacity(hovering ? 0.2 : 0), in: Circle())
-            .contentShape(Circle())
+            .foregroundStyle(Pixon.text)
+            .background(hovering ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
             .onHover { hovering = $0 }
             .hoverTransition(value: hovering)
     }
 }
 
-/// 细滑块：4 点高的轨道 + 16 点白色圆点，用于音量。
+/// 音量滑块的可拖动区域保持 30 点高。
 private struct ThinSlider: View {
     @Binding var value: Double
 
@@ -1252,10 +1262,10 @@ private struct ThinSlider: View {
         GeometryReader { geo in
             let v = min(max(value, 0), 1)
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.28)).frame(height: 4)
-                Capsule().fill(.white).frame(width: max(4, geo.size.width * v), height: 4)
-                Circle().fill(.white).frame(width: 16, height: 16).shadow(color: .black.opacity(0.4), radius: 1.5, y: 1)
-                    .offset(x: geo.size.width * v - 8)
+                Capsule().fill(.white.opacity(0.22)).frame(height: 3)
+                Capsule().fill(Pixon.text).frame(width: max(3, geo.size.width * v), height: 3)
+                Circle().fill(Pixon.text).frame(width: 12, height: 12)
+                    .offset(x: geo.size.width * v - 6)
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -1304,12 +1314,12 @@ private struct Scrubber: View {
             let width = max(1, geo.size.width)
             let played = min(max((isScrubbing ? dragValue : engine.currentTime) / duration, 0), 1)
             let playhead = width * CGFloat(played)
-            let trackHeight: CGFloat = hoverPosition != nil || isScrubbing ? 6 : 4
-            let thumbRadius: CGFloat = 8
+            let expanded = hoverPosition != nil || isScrubbing
+            let trackHeight: CGFloat = expanded ? 5 : 3
+            let thumbRadius: CGFloat = expanded ? 7 : 5.5
             ZStack(alignment: .leading) {
                 // 不透出影片底色，亮场和暗场都能区分已播放、已缓存和未读区域。
-                Capsule().fill(Color(white: 0.20)).frame(height: trackHeight)
-                    .shadow(color: .black.opacity(0.35), radius: 1)
+                Capsule().fill(Color(white: 0.30)).frame(height: trackHeight)
                 ForEach(ranges, id: \.lowerBound) { range in
                     let start = width * CGFloat(range.lowerBound / duration)
                     let end = width * CGFloat(range.upperBound / duration)
@@ -1322,7 +1332,7 @@ private struct Scrubber: View {
                     Capsule().fill(theme.colors.accentAmber.color)
                         .frame(width: max(trackHeight, playhead), height: trackHeight)
                 }
-                Circle().fill(.white).frame(width: thumbRadius * 2, height: thumbRadius * 2)
+                Circle().fill(Pixon.text).frame(width: thumbRadius * 2, height: thumbRadius * 2)
                     .shadow(color: .black.opacity(0.4), radius: 1.5, y: 1)
                     .offset(x: playhead - thumbRadius)
             }
@@ -1336,7 +1346,7 @@ private struct Scrubber: View {
                     Text(TimeFormat.clock(time) + (cached ? " · 已缓存" : ""))
                         .font(.system(size: 12, weight: .semibold)).monospacedDigit()
                         .frame(width: tipWidth, height: 22)
-                        .background(.black.opacity(0.8), in: Capsule())
+                        .playerSurface(radius: 6)
                         .offset(x: max(0, min(width - tipWidth, position * width - tipWidth / 2)), y: -18)
                         .allowsHitTesting(false)
                 }
@@ -1404,7 +1414,7 @@ private struct TimeText: View {
 
     var body: some View {
         Text(TimeFormat.clock(showsDuration ? engine.duration : engine.currentTime))
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 12, weight: .medium))
             .monospacedDigit()
             .frame(width: 60, alignment: showsDuration ? .trailing : .leading)
     }
