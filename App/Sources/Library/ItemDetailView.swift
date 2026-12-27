@@ -163,7 +163,8 @@ private struct EditionDetail: View {
         let genres = (emby?.genres ?? info?.genres ?? []).prefix(2).joined(separator: " · ")
         let metadata = [year, length, genres].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "   ·   ")
         return HeroInfoPanel(style: .detail, name: title, original: info?.originalTitle ?? emby?.originalTitle,
-                             summary: metadata, description: info?.overview ?? emby?.overview, imageURLs: images,
+                             summary: metadata, description: info?.overview ?? emby?.overview,
+                             artworkID: match?.id ?? title, imageURLs: images,
                              server: target.scoped || editions.count > 1 ? nil : server,
                              quality: MediaSummary(source: firstSource)) {
             heroActions

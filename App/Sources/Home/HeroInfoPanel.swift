@@ -11,6 +11,7 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     var original: String?
     var summary: String?
     var description: String?
+    let artworkID: String
     var imageURLs: [URL] = []
     var nextURL: URL?
     var server: ServerConnection?
@@ -43,6 +44,7 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
         let isDetail = style == .detail
         ZStack(alignment: .bottomLeading) {
             HeroBackdrop(urls: imageURLs, nextURL: nextURL, detail: isDetail, server: style == .server)
+                .id(artworkID)
             VStack(alignment: .leading, spacing: 0) {
                 if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
                     Text(original.uppercased()).font(.system(size: small ? 12 : 13, weight: .semibold))
@@ -170,7 +172,7 @@ struct FeaturedBanner: View {
                 .filter { !$0.isEmpty }.joined(separator: "  ·  ")
             HeroInfoPanel(style: server ? .server : .home, name: title.item.cardTitle,
                           original: meta.originalTitle ?? tmdb?.originalTitle,
-                          summary: summary, imageURLs: images,
+                          summary: summary, artworkID: title.id, imageURLs: images,
                           nextURL: choices.count > 1 ? browse.index.parent(of: next).image(in: model, width: 2560) : nil,
                           server: server ? nil : model.server(source.serverID), quality: quality) {
                 if source.item.isPlayable { HeroPlayButton(source: source, height: height, featured: true) }
@@ -254,9 +256,9 @@ private struct HeroBackdrop: View {
     @State private var artwork: Artwork?
     private static let target = CGPoint(x: 0.5, y: 0.32)
 
-    /// 片名一变就停用旧片的画面。已预载的图可直接出现在新片名的第一帧。
+    /// 换片或换服会创建新的视图。同一部片等待更好的横图时，保留已经显示的海报。
     private var current: Artwork? {
-        if let artwork, urls.contains(artwork.url) { return artwork }
+        if let artwork { return artwork }
         guard let url = urls.first, let image = ImagePipeline.shared.cachedBackdrop(for: url) else { return nil }
         if server {
             guard let focus = BackdropFocus.server.cachedPoint(for: url) else { return nil }
@@ -301,6 +303,7 @@ private struct HeroBackdrop: View {
         }
         .accessibilityHidden(true)
         .task(id: urls.map(Optional.some) + [nextURL]) {
+            guard !urls.isEmpty else { return }
             for candidate in urls {
                 let loaded = try? await ImagePipeline.shared.backdrop(for: candidate, next: nextURL)
                 guard !Task.isCancelled else { return }
