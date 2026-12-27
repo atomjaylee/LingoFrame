@@ -682,7 +682,7 @@ private struct TranscriptList: View {
         let concealed = session.subtitleMode == .blurPrimary && revealed != cue && lookup?.line != i
         let isPast = currentLine.map { i < $0 } ?? false
         let amber = Color(red: 1, green: 0.68, blue: 0.03)
-        let color = Color.white.opacity(isPast ? 0.5 : 1)
+        let color = Color.white.opacity(isCurrent ? 1 : isPast ? 0.5 : 0.88)
         // 单词是流式排版，没有可靠的首行基线，时间改用顶对齐再微调。
         return HStack(alignment: .top, spacing: 6) {
             Text(TimeFormat.clock(cue.range.start.seconds))
@@ -707,7 +707,8 @@ private struct TranscriptList: View {
                         }
                     }
                 }
-                .font(.system(size: 15, weight: isCurrent ? .bold : .medium))
+                // 切句只改颜色和底色。字重变化会重排英文，让下一句先跳一行再滚动。
+                .font(.system(size: 15, weight: .medium))
                 .redacted(reason: concealed ? .placeholder : [])
                 .accessibilityHidden(concealed)
                 .allowsHitTesting(!concealed)
