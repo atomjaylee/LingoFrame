@@ -112,12 +112,13 @@ struct QualityBadges: View {
 struct HeroPlayButton: View {
     let source: LibraryMatch
     var height: CGFloat = 44
+    var featured = false
     var body: some View {
         let item = source.item
         let opened = model.activeSession?.isWatching(serverID: source.serverID, itemID: item.id) == true
         let watched = opened ? TimeFormat.clock(model.playbackEngine.currentTime) : item.watchPosition
         let label = opened ? "返回播放器" : item.isPlayed ? "重新播放" : watched != nil ? "继续播放" : "播放"
-        let position = [item.sequenceText, watched].compactMap { $0 }.joined(separator: " · ")
+        let position = [featured ? nil : item.sequenceText, watched].compactMap { $0 }.joined(separator: " · ")
         Button { source.play(in: model, openWindow: openWindow) } label: {
             HStack(spacing: 10) {
                 Image(systemName: opened ? "macwindow" : "play").font(.system(size: 14, weight: .semibold))
@@ -126,7 +127,9 @@ struct HeroPlayButton: View {
                     Rectangle().fill(.black.opacity(0.2)).frame(width: 1, height: 17)
                     Text(position).font(.system(size: height < 42 ? 13 : 14, weight: .medium)).monospacedDigit()
                 }
-            }.minimumScaleFactor(0.8)
+            }
+            .minimumScaleFactor(0.8)
+            .frame(width: featured ? 152 : nil)
         }
         .buttonStyle(PixonButton(.primary, height: height, padding: 21, size: height < 42 ? 14 : 15, radius: height / 2))
         .accessibilityLabel(label + item.spokenTitle(server: model.server(source.serverID)?.name))
@@ -162,12 +165,15 @@ struct FeaturedBanner: View {
             let next = choices[(i + 1) % choices.count]
             let height: CGFloat = server ? (layout.compact ? 36 : 39) : 44
             let quality = MediaSummary(source: item.mediaSources?.first)
+            // 推荐位切换电影和剧集时，季集号跟片名走，详情和收藏的点击位置保持不动。
+            let summary = [source.item.sequenceText, meta.metadata].compactMap { $0 }
+                .filter { !$0.isEmpty }.joined(separator: "  ·  ")
             HeroInfoPanel(style: server ? .server : .home, name: title.item.cardTitle,
                           original: meta.originalTitle ?? tmdb?.originalTitle,
-                          summary: meta.metadata, imageURLs: images,
+                          summary: summary, imageURLs: images,
                           nextURL: choices.count > 1 ? browse.index.parent(of: next).image(in: model, width: 2560) : nil,
                           server: server ? nil : model.server(source.serverID), quality: quality) {
-                if source.item.isPlayable { HeroPlayButton(source: source, height: height) }
+                if source.item.isPlayable { HeroPlayButton(source: source, height: height, featured: true) }
                 Button { browse.detail(source, scoped: server) } label: {
                     Label("影片详情", systemImage: "info.circle")
                 }
