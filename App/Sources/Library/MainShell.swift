@@ -339,7 +339,7 @@ private struct Sidebar: View {
                     Image(nsImage: NSApp.applicationIconImage)
                         .resizable().scaledToFit().frame(width: condensed ? 36 : 42, height: condensed ? 36 : 42)
                     if !collapsed {
-                        Text("Pixon").font(.system(size: 24, weight: .bold)).tracking(-0.9)
+                        Text("Pixon").font(.system(size: 22, weight: .bold)).tracking(-0.7)
                     }
                 }
             }.buttonStyle(ClickablePlainButtonStyle())
@@ -350,11 +350,11 @@ private struct Sidebar: View {
 
             let searchLabel = browse.scope.flatMap { model.server($0)?.name }.map { "搜索 " + $0 } ?? "搜索全部"
             Button { browse.search() } label: {
-                HStack(spacing: 9) {
+                HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").font(.system(size: 14))
                     if !collapsed {
                         Text(searchLabel).font(.system(size: 13)).lineLimit(1)
-                        Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Text("⌘ K").font(.system(size: 11))
                     }
                 }
@@ -455,16 +455,16 @@ private struct Sidebar: View {
 
     private func rowContent(_ title: String, icon: String = "", selected: Bool, count: Int = 0,
                             server: ServerConnection? = nil) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             if let server {
-                ServerIcon(server: server)
+                ServerIcon(server: server, size: collapsed ? 25 : 22)
                     .overlay(alignment: .bottomTrailing) {
                         if collapsed { connectionMark(server).padding(2).background(Pixon.sidebar, in: Circle()).offset(x: 4, y: 4) }
                     }
-            } else { Image(systemName: icon).font(.system(size: 16)).frame(width: 20) }
+            } else { Image(systemName: icon).font(.system(size: collapsed ? 16 : 15)).frame(width: 22) }
             if !collapsed {
-                Text(title).font(.system(size: 15, weight: selected ? .semibold : .regular)).lineLimit(1)
-                Spacer(minLength: 0)
+                Text(title).font(.system(size: 14, weight: selected ? .semibold : .regular)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if count > 0 { Text("\(count)").font(.system(size: 12)).foregroundStyle(Pixon.muted) }
                 if let server {
                     if server.state == .offline {
@@ -475,7 +475,7 @@ private struct Sidebar: View {
                 }
             }
         }
-        .padding(.horizontal, collapsed ? 0 : server == nil ? 14 : 11)
+        .padding(.horizontal, collapsed ? 0 : 14)
         .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
         .frame(height: rowHeight + (server != nil ? 3 : 0))
         .background(selected ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 9))
