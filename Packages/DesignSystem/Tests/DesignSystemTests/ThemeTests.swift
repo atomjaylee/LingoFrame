@@ -15,9 +15,12 @@ import Testing
 @Test func pixonTokensMatchTheApprovedDesktopPalette() {
     let t = Theme.standard
     #expect(t.appearance == .dark)
-    #expect(t.colors.bgBase == ColorToken(light: "#fafaf9", dark: "#101113"))
+    #expect(t.colors.bgBase == ColorToken(light: "#fafaf9", dark: "#222126"))
+    #expect(t.colors.bgGlow == t.colors.bgBase)
+    #expect(t.colors.surfaceRaised.dark == t.colors.bgBase.dark)
+    #expect(t.colors.surfaceCard.dark == "#2b2a2f")
+    #expect(t.colors.ink.dark == "#e6e5eb")
     #expect(t.colors.accentAmber == ColorToken(light: "#865416", dark: "#ebc58a"))
-    #expect(t.colors.surfaceRaised == ColorToken(light: "#efefed", dark: "#18191c"))
     #expect(t.metrics.sidebarWidth == 216 && t.metrics.floatingInset == 0)
     #expect(t.metrics.space(4) == 16 && t.metrics.space(6) == 24)
     #expect(t.typography.mediaTitle.weight == 300 && t.typography.statHero.size == 44)
