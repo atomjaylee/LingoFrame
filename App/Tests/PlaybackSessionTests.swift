@@ -462,6 +462,39 @@ struct PlaybackSessionTests {
         }
     }
 
+    @Test func touchingCuesKeepTheFinishedSentenceForReplay() async throws {
+        try await withMovie { session, server in
+            server.subtitles.withLock { $0 = true }
+            session.setLearningPanelVisible(true)
+            await session.play(itemID: "movie", resume: false)
+            let port = try #require(server.listener.port)
+            let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/Subtitles/31/Stream.srt"))
+            session.engine.addExternalSubtitle(URLRequest(url: url), name: "English", language: "eng")
+            try await wait { !session.engine.subtitleOptions.isEmpty }
+            let track = try #require(session.engine.subtitleOptions.first)
+            session.engine.selectSubtitle(track.id)
+            try await wait { session.currentLine == 0 && session.engine.state == .playing }
+            session.pauseAfterSentence = true
+            try await wait { session.engine.state == .paused }
+            try await Task.sleep(for: .milliseconds(220))
+            #expect(session.engine.currentTime >= 1)
+            #expect(session.activeLine == 0)
+            #expect(session.currentLine == 0)
+            #expect(session.engine.currentSubtitleText == "Run.")
+            session.replaySentence()
+            try await wait { session.engine.state == .playing && !session.engine.isSeeking }
+            #expect(session.engine.currentTime < 1)
+            try await wait { session.engine.state == .paused }
+            #expect(session.activeLine == 0)
+            session.togglePlay()
+            try await wait { session.engine.state == .playing && session.activeLine == 1 }
+            try await wait { session.engine.currentSubtitleText == "Keep going." }
+            session.engine.pause()
+            try await Task.sleep(for: .milliseconds(220))
+            #expect(session.activeLine == 1)
+        }
+    }
+
     @Test func learningModeRestoresAcrossSessions() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

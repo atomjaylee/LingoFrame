@@ -238,6 +238,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     @ObservationIgnored private var assRenderSize: CGSize = .zero
     @ObservationIgnored private var assTimer: AnyCancellable?
     @ObservationIgnored private var subtitleClockSampleTime = CACurrentMediaTime()
+    @ObservationIgnored private var pausedSubtitleTime: Double?
     @ObservationIgnored private var segmentGeneration: UInt64 = 0
     @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var seekGeneration: UInt64 = 0
@@ -479,6 +480,14 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
     public func pause() { backend.pause() }
 
+    /// 句末停只固定字幕的取样时刻，不回退视频或改变续播位置。
+    public func pauseAtSentenceEnd(_ end: Double) {
+        let offset = externalSubtitleSelected ? 0 : backend.sourceTime - currentTime
+        pausedSubtitleTime = max(0, end - 0.001) + offset
+        backend.pause()
+        updateSubtitle(at: subtitleTime)
+    }
+
     /// 起播和跳转后各催一次。缓冲够用且系统仅在防卡顿时才播放，后续卡顿交还系统处理。
     private func startWhenBuffered(openingVideo: Bool = false, cachedClick: Bool = false) {
         startTask?.cancel()
@@ -558,6 +567,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         loadGeneration &+= 1
         seekGeneration &+= 1
         previousPictureGeneration = nil
+        pausedSubtitleTime = nil
         pendingSkipTarget = nil
         seekTarget = nil
         startTask?.cancel()
@@ -813,6 +823,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
 
     private func applySubtitle(_ id: Int?) {
         if id != selectedSubtitleID {
+            pausedSubtitleTime = nil
             if bitmapRecognitionTrackID == nil { resetBitmapSubtitleRecognition(disable: false) }
             primaryMapping?.cancel()
             nativeCues = []
@@ -909,7 +920,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         return backend.subtitleTracks.first { $0.id == selectedSubtitleID }?.isExternal == true
     }
 
-    private var subtitleTime: Double { externalSubtitleSelected ? currentTime : backend.sourceTime }
+    private var subtitleTime: Double { pausedSubtitleTime ?? (externalSubtitleSelected ? currentTime : backend.sourceTime) }
 
     public func setNativeSubtitlesVisible(_ visible: Bool) {
         if visible != nativeSubtitlesVisible { assRenderer?.invalidateFrame() }
@@ -1070,6 +1081,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             case .playing:
                 pausedAudioPosition = nil
                 state = .playing
+                if pausedSubtitleTime != nil {
+                    pausedSubtitleTime = nil
+                    updateSubtitle(at: subtitleTime)
+                }
             case .paused: state = .paused
             case .seeking: break
             case .ended: state = .ended
@@ -1133,6 +1148,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }
         backend.seekEvents.sink { [weak self] event in
             guard let self, case .began = event.outcome else { return }
+            pausedSubtitleTime = nil
             previousPictureGeneration = backend.softwarePresentationTimebase == nil ? nil : videoGeneration.load(ordering: .relaxed)
         }.store(in: &cancellables)
         backend.$isSeeking.removeDuplicates().sink { [weak self] seeking in
@@ -1361,6 +1377,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     private func updateSubtitle(at time: Double) {
+        let time = pausedSubtitleTime ?? time
         guard nativeSubtitlesVisible else {
             if subtitleText != nil { subtitleText = nil }
             if !subtitleImages.isEmpty { subtitleImages = [] }

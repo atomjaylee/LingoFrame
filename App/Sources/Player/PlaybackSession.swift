@@ -931,18 +931,22 @@ final class PlaybackSession {
                     // 句间空档里 currentLine 会保留上一句，不清掉的话下一拍又从第 1 遍开始循环。
                     self.currentLine = nil
                 }
+                var heldLine = self.isLearningActive && self.engine.state == .paused ? self.pausedAfterLine : nil
                 if self.isLearningActive, !self.loopEnabled, self.pauseAfterSentence, let line = self.currentLine,
                    self.primaryCues.indices.contains(line), self.pausedAfterLine != line,
                    self.engine.state == .playing, t >= self.primaryCues[line].range.end {
                     self.pausedAfterLine = line
-                    self.engine.pause()
+                    heldLine = line
+                    self.engine.pauseAtSentenceEnd(self.primaryCues[line].range.end.seconds)
                 }
-                let index = self.primaryCues.index(at: t) ?? (looping ? self.currentLine : nil)
+                // 两句紧挨时暂停点已在下一句，仍要让“重播本句”指向刚听完的那句。
+                let index = heldLine ?? self.primaryCues.index(at: t) ?? (looping ? self.currentLine : nil)
                 if index != self.currentLine {
                     #if DEBUG
                     NSLog("当前句 %@ 时间 %.1f", index.map(String.init) ?? "-", t.seconds)
                     #endif
                     self.currentLine = index
+                    self.pausedAfterLine = nil
                     if !looping { self.loopPass = 1 }
                 }
                 let active = index
@@ -1035,6 +1039,10 @@ final class PlaybackSession {
 
     func nextSentence() {
         guard !primaryCues.isEmpty else { return seek(by: 5) }
+        if let pausedAfterLine, engine.state == .paused {
+            jump(toLine: min(pausedAfterLine + 1, primaryCues.count - 1))
+            return
+        }
         let t = now
         let next = primaryCues.firstIndex { $0.range.start > t } ?? primaryCues.count - 1
         jump(toLine: next)
