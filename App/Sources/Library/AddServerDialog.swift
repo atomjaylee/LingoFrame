@@ -96,7 +96,7 @@ private struct EmbyConnectForm: View {
                 }
                 Divider()
                 field("服务器地址", active: focus == .host || focus == .port) {
-                    TextField("域名、IP 或完整网址", text: $host).focused($focus, equals: .host)
+                    TextField("域名或 IP，粘贴完整网址可自动拆分", text: $host).focused($focus, equals: .host)
                         .onChange(of: host) { splitIfURL() }
                     Text(":").foregroundStyle(Pixon.muted)
                     TextField("端口", text: $port).focused($focus, equals: .port).frame(width: 50)
@@ -134,7 +134,9 @@ private struct EmbyConnectForm: View {
                 } else if let message {
                     Image(systemName: message.isError ? "exclamationmark.circle" : "checkmark.circle")
                         .foregroundStyle(message.isError ? Color.red : Pixon.online)
-                    Text(message.text).lineLimit(2)
+                    Text(ready && username.isEmpty && !message.isError
+                         ? "已连上服务器，请填写账号后登录。" : message.text)
+                        .lineLimit(2)
                 } else { Text("检查连接后，使用 Emby 账号登录。") }
             }.font(.system(size: 13)).foregroundStyle(Pixon.muted).frame(minHeight: 24)
             HStack(spacing: 11) {
@@ -223,6 +225,11 @@ private struct EmbyConnectForm: View {
 
     private func test() {
         guard !host.isEmpty, !isBusy else { return }
+        guard port.isEmpty || (UInt16(port) ?? 0) > 0 else {
+            message = ("端口请填 1 到 65535 之间的整数，也可以留空。", true, address)
+            focus = .port
+            return
+        }
         let checked = address
         run {
             let result = try await model.connector.probe(checked)
