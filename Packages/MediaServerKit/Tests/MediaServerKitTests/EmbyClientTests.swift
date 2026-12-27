@@ -144,6 +144,19 @@ private func account(host: String) -> EmbyAccount {
     }
 }
 
+@Test(arguments: [429, 503])
+func probeKeepsTemporaryFailuresWhenFallbackPathIsMissing(_ status: Int) async {
+    let host = "busy-\(status).test"
+    let session = StubProtocol.session(host: host) { request, _ in
+        request.url!.path.hasPrefix("/emby/")
+            ? .json("Not found", status: 404)
+            : .json("<html>Temporary failure</html>", status: status)
+    }
+    await #expect(throws: EmbyError.http(status: status, message: "服务暂时不可用，请稍后重试")) {
+        try await EmbyConnector(identity: identity, session: session).probe(host)
+    }
+}
+
 @Test func loginSendsCredentialsAndHeaders() async throws {
     let session = StubProtocol.session(host: "login.test") { request, body in
         guard request.url!.path == "/Users/AuthenticateByName", request.httpMethod == "POST",

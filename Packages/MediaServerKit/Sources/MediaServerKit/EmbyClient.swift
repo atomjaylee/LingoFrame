@@ -47,6 +47,7 @@ public struct EmbyConnector: Sendable {
         var candidates = [base]
         if !base.path.lowercased().hasSuffix("/emby") { candidates.append(base.appendingPathComponent("emby")) }
         var lastError: Error = EmbyError.notAnEmbyServer
+        var unavailable: EmbyError?
         for candidate in candidates {
             do {
                 let info: ServerInfo = try await Transport(baseURL: candidate, identity: identity, token: nil, session: session)
@@ -55,9 +56,16 @@ public struct EmbyConnector: Sendable {
                 return (candidate, info)
             } catch let error as EmbyError {
                 if case .network = error { throw error }
+                if case .http(let status, _) = error, status == 429 || (500...599).contains(status) {
+                    let busy = EmbyError.http(status: status, message: "服务暂时不可用，请稍后重试")
+                    if status == 429 { throw busy }
+                    unavailable = busy
+                }
                 lastError = error
             }
         }
+        // 备用路径不存在，不能据此断定刚才返回临时错误的地址填错了。
+        if let unavailable { throw unavailable }
         if case .decoding = lastError as? EmbyError { throw EmbyError.notAnEmbyServer }
         if case .http = lastError as? EmbyError { throw EmbyError.notAnEmbyServer }
         throw lastError
