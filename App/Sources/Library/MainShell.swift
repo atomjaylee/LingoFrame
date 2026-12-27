@@ -593,7 +593,8 @@ extension EmbyItem {
 
     var runtimeText: String? {
         guard let ticks = runTimeTicks, ticks > 0 else { return nil }
-        let minutes = Int(Ticks.seconds(ticks) / 60)
+        // 和剩余时长一样向上取整，避免短片的剩余分钟数比总时长还长。
+        let minutes = Int(ceil(Ticks.seconds(ticks) / 60))
         return minutes >= 60 ? "\(minutes / 60) 小时 \(minutes % 60) 分" : "\(minutes) 分钟"
     }
 
