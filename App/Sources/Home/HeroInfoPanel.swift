@@ -167,7 +167,7 @@ struct FeaturedBanner: View {
             let next = choices[(i + 1) % choices.count]
             let height: CGFloat = server ? (layout.compact ? 36 : 39) : 44
             let quality = MediaSummary(source: item.mediaSources?.first ?? source.item.mediaSources?.first)
-            // 推荐位切换电影和剧集时，季集号跟片名走，详情和收藏的点击位置保持不动。
+            // 推荐位切换电影和剧集时，季集号跟片名走，详情按钮的位置保持不动。
             let summary = [source.item.sequenceText, meta.metadata].compactMap { $0 }
                 .filter { !$0.isEmpty }.joined(separator: "  ·  ")
             HeroInfoPanel(style: server ? .server : .home, name: title.item.cardTitle,
@@ -180,7 +180,6 @@ struct FeaturedBanner: View {
                     Label("影片详情", systemImage: "info.circle")
                 }
                 .buttonStyle(PixonButton(.glass, height: height, padding: 20, size: height == 39 ? 14 : 15, radius: height / 2))
-                SaveButton(match: title, size: height)
             } pager: {
                 if choices.count > 1 {
                     if server { dots(i) }

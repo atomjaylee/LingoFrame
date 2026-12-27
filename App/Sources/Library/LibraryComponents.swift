@@ -343,14 +343,19 @@ struct MediaPoster: View {
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(ClickablePlainButtonStyle())
-        .overlay(alignment: .topTrailing) {
-            if pinned || over {
-                SaveButton(match: source, size: 31).padding(9)
-            }
-        }
         .onHover { over = $0 }
-        .contextMenu { MediaMenu(source: source) }
-        .accessibilityAction(named: browse.isSaved(source) ? "移出稍后看" : "加入稍后看") { browse.toggleSaved(source) }
+        .contextMenu {
+            MediaMenu(source: source)
+            removeFromLater
+        }
+        .accessibilityActions { removeFromLater }
+    }
+
+    // 片单里保留移除操作，来源离线时也能整理已保存的影片。
+    @ViewBuilder private var removeFromLater: some View {
+        if pinned {
+            Button("移出稍后看") { browse.toggleSaved(source) }
+        }
     }
 }
 
@@ -366,7 +371,6 @@ struct MediaMenu: View {
             Button("播放") { source.play(in: model, openWindow: openWindow) }
             Button("从头播放") { source.play(in: model, openWindow: openWindow, resume: false) }
         }
-        Button(browse.isSaved(source) ? "移出稍后看" : "加入稍后看") { browse.toggleSaved(source) }
     }
 }
 
