@@ -12,7 +12,6 @@ struct ServerLibrariesView: View {
     @State private var expanded = false
     @State private var featureID: String?
     @State private var firstLibrary: String?
-    @State private var hoveredLibraryID: String?
     @State private var overviewPosition = ScrollPosition(edge: .top)
     @State private var selectedLibrary: String?
     @State private var localResume: [LibraryMatch]?
@@ -149,10 +148,6 @@ struct ServerLibrariesView: View {
         return VStack(spacing: layout.height <= 820 ? 9 : 13) {
             HStack(spacing: 6) {
                 SectionTitle("我的媒体", size: layout.height <= 820 ? 18 : 20)
-                if let hoveredLibraryID, let name = server.shelfName(hoveredLibraryID) {
-                    Text(name).font(.system(size: 13)).foregroundStyle(Pixon.muted)
-                        .lineLimit(1).padding(.leading, 6).accessibilityHidden(true)
-                }
                 Spacer()
                 if libraries.count > count {
                     Button(expanded ? "收起" : "全部 \(libraries.count) 个库") { expanded.toggle(); firstLibrary = nil }
@@ -177,7 +172,7 @@ struct ServerLibrariesView: View {
                 }.scrollIndicators(.never)
                     .scrollPosition(id: $firstLibrary, anchor: .leading)
                     .scrollTargetBehavior(.viewAligned)
-                    .frame(height: height)
+                    .frame(height: height + 22)
             }
         }
     }
@@ -193,20 +188,22 @@ struct ServerLibrariesView: View {
         Button {
             browse.push(.library(serverID: serverID, library: library))
         } label: {
-            LibraryCover(name: library.displayName, urls: library.libraryCoverURLs(using: server.client))
-                .frame(width: width, height: height)
-                .background(Pixon.panel)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.10)))
-                .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 5) {
+                LibraryCover(urls: library.libraryCoverURLs(using: server.client))
+                    .frame(width: width, height: height)
+                    .background(Pixon.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.10)))
+                Text(library.displayName)
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Pixon.text)
+                    .lineLimit(1).frame(width: width, height: 17, alignment: .leading)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(ClickablePlainButtonStyle())
         .accessibilityLabel(library.displayName)
         .help(library.displayName)
-        .onHover { over in
-            if over { hoveredLibraryID = library.id }
-            else if hoveredLibraryID == library.id { hoveredLibraryID = nil }
-        }
+        .help(library.displayName)
     }
 
     @ViewBuilder private func laneOverview(_ lane: UpdateLane, server: ServerConnection) -> some View {
@@ -240,9 +237,8 @@ struct ServerLibrariesView: View {
     }
 }
 
-/// Emby 库封面可能已经排好库名。原图完整显示，只有加载中或缺图时才用文字占位。
+/// Emby 的自定义封面完整显示，库名单独放在图下，避免遮住原图文字。
 private struct LibraryCover: View {
-    let name: String
     let urls: [URL]
     @State private var artwork: DecodedImage?
 
@@ -251,8 +247,7 @@ private struct LibraryCover: View {
             if let artwork {
                 Image(decorative: artwork.cgImage, scale: 1).resizable().scaledToFit()
             } else {
-                Text(name).font(.system(size: 15, weight: .semibold)).lineLimit(2)
-                    .multilineTextAlignment(.center).padding(.horizontal, 8)
+                Image(systemName: "folder").font(.title).foregroundStyle(Pixon.muted)
             }
         }
         .task(id: urls) {
