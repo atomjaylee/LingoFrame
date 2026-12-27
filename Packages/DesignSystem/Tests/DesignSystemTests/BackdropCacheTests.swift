@@ -3,6 +3,15 @@ import Foundation
 import Testing
 @testable import DesignSystem
 
+@MainActor @Test func remoteImageTriesTheFallbackOnlyOnce() {
+    let wide = URL(filePath: "/wide.jpg")
+    let poster = URL(filePath: "/poster.jpg")
+    #expect(RemoteImage(url: wide, fallbackURL: poster).urls == [wide, poster])
+    #expect(RemoteImage(url: nil, fallbackURL: poster).urls == [poster])
+    #expect(RemoteImage(url: wide, fallbackURL: wide).urls == [wide])
+    #expect(RemoteImage(url: nil).urls.isEmpty)
+}
+
 @Test func carouselRetainsOnlyCurrentAndNextDespiteLateLoads() throws {
     let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
                                          bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),

@@ -246,7 +246,7 @@ private final class CGImageBox: @unchecked Sendable {
 
 /// 远程图片。maxPixelSize 应该等于显示尺寸 × 屏幕缩放倍数。
 public struct RemoteImage: View {
-    private let url: URL?
+    let urls: [URL]
     private let maxPixelSize: Int
     private let contentMode: ContentMode
     private let showsPlaceholder: Bool
@@ -255,7 +255,12 @@ public struct RemoteImage: View {
 
     /// contentMode 为 .fit 且不显示占位底色时，适合透明的片名 Logo。
     public init(url: URL?, maxPixelSize: Int = 600, contentMode: ContentMode = .fill, showsPlaceholder: Bool = true) {
-        self.url = url
+        self.init(url: url, fallbackURL: nil, maxPixelSize: maxPixelSize, contentMode: contentMode, showsPlaceholder: showsPlaceholder)
+    }
+
+    /// 有地址不代表图片还在。主图缺失或解码失败后才请求备用图。
+    public init(url: URL?, fallbackURL: URL?, maxPixelSize: Int = 600, contentMode: ContentMode = .fill, showsPlaceholder: Bool = true) {
+        urls = [url, fallbackURL == url ? nil : fallbackURL].compactMap { $0 }
         self.maxPixelSize = maxPixelSize
         self.contentMode = contentMode
         self.showsPlaceholder = showsPlaceholder
@@ -275,21 +280,25 @@ public struct RemoteImage: View {
         // 内存命中时第一帧就有图，返回列表时海报不会闪一下占位色。
         // 不能放到 init 或 body 里取，离屏的卡片会跟着又留住一份。
         .onAppear {
-            guard slot.image == nil, let url else { return }
+            guard slot.image == nil, let url = urls.first else { return }
             slot.image = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: maxPixelSize)
         }
         // 离屏就放掉图片，留多少由管线缓存的上限决定。
         .onDisappear { slot.image = nil }
-        .task(id: url) {
-            guard let url else { slot.image = nil; return }
+        .task(id: urls) {
+            guard let url = urls.first else { slot.image = nil; return }
             if let cached = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: maxPixelSize) {
                 slot.image = cached
                 return
             }
             slot.image = nil
-            let loaded = try? await ImagePipeline.shared.image(for: url, maxPixelSize: maxPixelSize)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) { slot.image = loaded }
+            for candidate in urls {
+                guard !Task.isCancelled else { return }
+                guard let loaded = try? await ImagePipeline.shared.image(for: candidate, maxPixelSize: maxPixelSize) else { continue }
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) { slot.image = loaded }
+                return
+            }
         }
     }
 }

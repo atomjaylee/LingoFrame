@@ -242,6 +242,8 @@ struct WatchBar: View {
 /// 图像只负责展示。悬停不触发播放请求。
 struct MediaArtwork: View {
     let url: URL?
+    var fallbackURL: URL?
+    var placeholderNumber: Int?
     var ratio: CGFloat = 16 / 9
     var radius: CGFloat = 11
     var pixels = 640
@@ -253,11 +255,16 @@ struct MediaArtwork: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Color.clear.aspectRatio(ratio, contentMode: .fit)
             .overlay {
-                if let url {
-                    RemoteImage(url: url, maxPixelSize: pixels)
+                if let placeholderNumber {
+                    Pixon.control.overlay {
+                        Text(String(placeholderNumber)).font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                if url != nil || fallbackURL != nil {
+                    RemoteImage(url: url, fallbackURL: fallbackURL, maxPixelSize: pixels, showsPlaceholder: placeholderNumber == nil)
                         .scaleEffect(hovered && !reduceMotion ? 1.035 : 1)
                         .animation(.easeOut(duration: 0.16), value: hovered)
-                } else {
+                } else if placeholderNumber == nil {
                     Pixon.control.overlay(Image(systemName: "film").font(.title).foregroundStyle(Pixon.muted))
                 }
             }

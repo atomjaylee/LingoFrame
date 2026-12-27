@@ -229,7 +229,9 @@ struct FeaturedBanner: View {
             ForEach(choices.indices, id: \.self) { i in
                 let entry = browse.index.parent(of: choices[i])
                 Button { select(i) } label: {
-                    MediaArtwork(url: entry.image(in: model, width: 300), ratio: 1.72, radius: 5, pixels: 200)
+                    MediaArtwork(url: entry.image(in: model, width: 300),
+                                 fallbackURL: entry.image(in: model, poster: true, width: 300),
+                                 placeholderNumber: i + 1, ratio: 1.72, radius: 5, pixels: 200)
                         .frame(width: layout.compact ? 46 : 62)
                         .padding(3)
                         .opacity(i == current ? 1 : 0.65)

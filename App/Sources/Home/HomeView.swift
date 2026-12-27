@@ -179,7 +179,9 @@ struct ResumeTile: View {
                 if offline { browse.showUnavailable = source.serverID }
                 else { source.play(in: model, openWindow: openWindow) }
             } label: {
-                MediaArtwork(url: url ?? source.image(in: model), ratio: ratio, hovered: hovering, showPlay: !offline)
+                MediaArtwork(url: url ?? source.image(in: model),
+                             fallbackURL: source.image(in: model, poster: url == nil),
+                             ratio: ratio, hovered: hovering, showPlay: !offline)
                     .overlay(alignment: .bottom) { WatchBar(item: item) }
                     .contentShape(Rectangle())
             }
