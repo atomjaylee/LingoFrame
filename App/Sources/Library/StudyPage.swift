@@ -64,13 +64,12 @@ struct StudyPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PageHeading(title: "学习空间") { EmptyView() }
-            header.padding(.horizontal, layout.pad).padding(.bottom, 26)
+            header
             if let message = study.errorMessage {
                 Label(message, systemImage: "exclamationmark.triangle").padding(.horizontal, layout.pad)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 20) {
                     switch page {
                     case .courses: courses
                     case .words, .sentences: notebook
@@ -125,23 +124,18 @@ struct StudyPage: View {
 
     private var header: some View {
         let due = study.reviewPlan(on: today).due.count
-        return HStack(spacing: 28) {
-            ForEach([StudySection.courses, .words, .calendar, .discover], id: \.self) { tab in
-                let active = page == tab || (tab == .words && page == .sentences)
-                Button { show(tab) } label: {
-                    Text(tab == .words ? "笔记" : tab.rawValue)
-                        .font(.system(size: 15, weight: active ? .semibold : .medium))
-                        .foregroundStyle(active ? Pixon.text : Pixon.muted)
-                        .frame(height: 42)
-                        .overlay(alignment: .bottom) { Capsule().fill(active ? Pixon.accent : .clear).frame(height: 2) }
-                }
-            }
-            Spacer()
+        return PageHeading(title: "学习空间") {
             if page != .courses && due > 0 {
-                Button("开始复习  \(due)") { browse.push(.review) }.buttonStyle(PixonButton(.selected))
+                Button("开始复习  \(due)") { browse.push(.review) }
+                    .buttonStyle(PixonButton(.primary, height: 32, size: 13))
             }
         }
-        .overlay(alignment: .bottom) { Rectangle().fill(Pixon.line).frame(height: 1) }
+        .overlay {
+            PixonSegments(values: [StudySection.courses, .words, .calendar, .discover],
+                          selection: Binding(get: { page.isNotebook ? .words : page }, set: { show($0) })) {
+                $0 == .words ? "笔记" : $0.rawValue
+            }
+        }
     }
 
     private func play(_ source: StudySource, _ position: Double?) {
@@ -165,30 +159,33 @@ struct StudyPage: View {
             cover(featured, large: true)
         } else {
             VStack(alignment: .leading, spacing: 14) {
-                Text("选一部影片开始学习").font(.system(size: 26, weight: .bold))
+                Text("选一部影片开始学习").font(Pixon.titleFont(21))
                 Text("在影片详情的更多操作中加入在学，或在播放时打开逐句学习。").foregroundStyle(Pixon.muted)
                 HStack(spacing: 12) {
                     Button("按难度选片") { show(.discover) }.buttonStyle(PixonButton(.selected))
                     Button("搜索片库", action: searchLibrary).buttonStyle(PixonButton())
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
-                .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 14))
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
+                .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 10))
         }
         let plan = study.reviewPlan(on: today)
-        HStack(spacing: 15) {
-            Image(systemName: "square.stack.3d.up").font(.title2).foregroundStyle(Pixon.accent)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("今日复习").font(.system(size: 17, weight: .semibold))
+        HStack(spacing: 12) {
+            Image(systemName: "square.stack.3d.up").font(.system(size: 17)).foregroundStyle(Pixon.muted)
+                .frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("今日复习").font(Pixon.titleFont(15))
                 Text(study.reviewError ?? (plan.due.isEmpty ? (plan.completed > 0 ? "今天已复习 \(plan.completed) 个词" : "今天暂无待复习的生词") :
                     "用电影原声复习 \(plan.due.count) 个单词")).foregroundStyle(Pixon.muted)
             }
             Spacer()
             if !plan.due.isEmpty {
                 Button { browse.push(.review) } label: { Label("开始复习", systemImage: "arrow.right") }
-                    .buttonStyle(PixonButton())
+                    .buttonStyle(PixonButton(.filled, height: 32, size: 13))
             }
         }
-        .padding(.bottom, 23).padding(.horizontal, 2).overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, 14).padding(.vertical, 13)
+        .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Pixon.line).allowsHitTesting(false))
         if !study.sentences.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 SectionTitle("最近收藏") { show(.sentences) }
@@ -228,7 +225,7 @@ struct StudyPage: View {
                     IconAction("xmark.circle.fill", "清空", diameter: 22) { query.wrappedValue = "" }
                 }
             }.foregroundStyle(Pixon.muted).padding(.horizontal, 12).frame(width: 206, height: 33)
-                .background(Pixon.control, in: RoundedRectangle(cornerRadius: 9))
+                .background(Pixon.control, in: RoundedRectangle(cornerRadius: 8))
         }
         let term = query.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let results = notes.filter { note in
@@ -237,7 +234,7 @@ struct StudyPage: View {
                     .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(term) })
             }
         if let note = results.first(where: { $0.id == selection.wrappedValue }) ?? results.first {
-            HStack(alignment: .top, spacing: layout.compact ? 20 : 40) {
+            HStack(alignment: .top, spacing: layout.compact ? 16 : 26) {
                 ScrollView {
                     LazyVStack(spacing: 4) {
                         if page == .words {
@@ -252,7 +249,7 @@ struct StudyPage: View {
                             ForEach(results) { row($0, active: note.id) }
                         }
                     }
-                }.frame(width: max(315, layout.content * (layout.compact ? 0.49 : 0.52)), height: max(360, layout.height - 255))
+                }.frame(width: max(315, layout.content * 0.46), height: max(360, layout.height - 170))
                 noteDetail(note).id(note.id).frame(maxWidth: .infinity, alignment: .leading)
             }
         } else if notes.isEmpty {
@@ -272,23 +269,22 @@ struct StudyPage: View {
     private func row(_ note: StudyNote, active: UUID) -> some View {
         let selected = active == note.id
         return HStack(spacing: 11) {
-            IconAction("play", "回放原句", diameter: 31, style: .filled, size: 12) { clip = note }
+            IconAction("play.fill", "回放原句", diameter: 30, style: .filled, size: 11) { clip = note }
             Button { selection.wrappedValue = note.id } label: {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(note.word ?? note.cue.text).font(.system(size: 15, weight: .semibold)).lineLimit(2)
-                        .foregroundStyle(selected ? Pixon.accent : Pixon.text)
+                    Text(note.word ?? note.cue.text).font(.system(size: 15, weight: .medium)).lineLimit(2)
+                        .foregroundStyle(Pixon.text)
                     Text(note.word != nil ? note.cue.text : note.translation ?? note.source.title)
                         .font(.system(size: 13)).lineLimit(1).foregroundStyle(Pixon.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
+            }.accessibilityAddTraits(selected ? .isSelected : [])
             Button { play(note.source, note.cue.range.start.seconds) } label: {
                 HStack(spacing: 4) {
                     Text(TimeFormat.clock(note.cue.range.start.seconds)).monospacedDigit()
                     Image(systemName: "arrow.up.right").font(.caption)
                 }.foregroundStyle(Pixon.muted).font(.system(size: 12))
             }.help("回到原片的这一句").accessibilityLabel("回到原片的这一句")
-        }.padding(13).background(selected ? Pixon.tint : Color.clear, in: RoundedRectangle(cornerRadius: 11))
-            .overlay(alignment: .bottom) { if !selected { Divider() } }
+        }.padding(12).background(selected ? Pixon.hover : Color.clear, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func noteDetail(_ note: StudyNote) -> some View {
@@ -298,7 +294,7 @@ struct StudyPage: View {
                     Text([model.server(note.source.serverID)?.name, note.source.title, TimeFormat.clock(note.cue.range.start.seconds)]
                         .compactMap { $0 }.joined(separator: "  ·  ")).font(.system(size: 13)).foregroundStyle(Pixon.muted)
                     HStack(spacing: 8) {
-                        Text(note.word ?? "收藏台词").font(.system(size: 26, weight: .bold))
+                        Text(note.word ?? "收藏台词").font(Pixon.titleFont(22))
                         if let word = note.word {
                             IconAction("speaker.wave.2", "朗读 " + word) {
                                 if speaker == nil { speaker = AVSpeechSynthesizer() }
@@ -316,10 +312,10 @@ struct StudyPage: View {
             if let word = note.word {
                 DictionaryMeaning(word: word, sentence: note.cue.text)
             }
-            Button { clip = note } label: { StudyArtwork(source: note.source) }
+            Button { clip = note } label: { StudyArtwork(source: note.source, ratio: 2.35) }
                 .accessibilityLabel("回放原句").help("仅回放这一句")
-            Text(note.cue.text).font(.system(size: 19, weight: .medium)).textSelection(.enabled)
-            if let translation = note.translation { Text(translation).font(.system(size: 15)).foregroundStyle(Pixon.muted) }
+            Text(note.cue.text).font(.system(size: 17, weight: .medium)).lineSpacing(3).textSelection(.enabled)
+            if let translation = note.translation { Text(translation).font(.system(size: 14)).foregroundStyle(Pixon.muted) }
             HStack {
                 Button { play(note.source, note.cue.range.start.seconds) } label: { Label("回到原片", systemImage: "arrow.up.right") }
                     .buttonStyle(PixonButton())
@@ -328,7 +324,7 @@ struct StudyPage: View {
                         .buttonStyle(PixonButton(note.mastered ? .selected : .quiet))
                 }
             }
-        }.padding(.leading, layout.compact ? 20 : 38)
+        }.padding(.leading, layout.compact ? 16 : 26)
             .overlay(alignment: .leading) { Rectangle().fill(Pixon.line).frame(width: 1) }
     }
 }
@@ -341,8 +337,8 @@ struct NoteLine: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        HStack(spacing: 16) {
-            IconAction("play", "回放原句", style: .filled, size: 12, action: replay)
+        HStack(spacing: 12) {
+            IconAction("play.fill", "回放原句", style: .filled, size: 11, action: replay)
             VStack(alignment: .leading, spacing: 5) {
                 Text(note.cue.text).font(.system(size: 15, weight: .medium)).lineLimit(2)
                 if let translation = note.translation { Text(translation).foregroundStyle(Pixon.muted).lineLimit(1) }
@@ -370,8 +366,12 @@ private struct StudyArtwork: View {
     @Environment(AppModel.self) private var model
     @State private var url: URL?
     var body: some View {
-        MediaArtwork(url: url, ratio: ratio, radius: 11, pixels: 1120)
-            .overlay { Image(systemName: "play.circle").font(.system(size: 44)).foregroundStyle(.white).shadow(radius: 6) }
+        MediaArtwork(url: url, ratio: ratio, pixels: 1120)
+            .overlay {
+                Image(systemName: "play.fill").font(.system(size: 16)).foregroundStyle(.white)
+                    .frame(width: 40, height: 40).background(.black.opacity(0.58), in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.75)))
+            }
             .task(id: source.id) {
                 url = nil
                 guard let client = model.server(source.serverID)?.client,
@@ -474,9 +474,9 @@ struct DailyReview: View {
         VStack(spacing: 14) {
             HStack {
                 IconAction("chevron.left", "返回") { browse.back() }
-                SectionTitle("原句复习", size: 27)
+                SectionTitle("原句复习", size: 23)
                 Spacer()
-            }.padding(.horizontal, layout.pad).frame(height: 84)
+            }.padding(.horizontal, layout.pad).frame(height: layout.width <= 1200 ? 66 : 78)
             ScrollView {
                 if let note {
                     VStack(spacing: 18) {
@@ -491,7 +491,7 @@ struct DailyReview: View {
                         Button { clip = note } label: { StudyArtwork(source: note.source, ratio: 2.44) }
                             .buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel("回放原句")
                         Text(revealed ? note.cue.text : (note.reviewPrompt ?? "回想这个词的意思"))
-                            .font(.system(size: 23, weight: .semibold)).multilineTextAlignment(.center)
+                            .font(Pixon.titleFont(21)).multilineTextAlignment(.center)
                         if let translation = note.translation { Text(translation).font(.system(size: 15)).foregroundStyle(Pixon.muted) }
                         if let error = model.study.reviewError { Text(error).foregroundStyle(.red) }
                         if revealed {
@@ -516,7 +516,7 @@ struct DailyReview: View {
                             MediaArtwork(url: next.image(in: model, width: 1280), ratio: 3.2, pixels: 1280)
                             Text(next.item.cardTitle).foregroundStyle(Pixon.muted)
                         }
-                        Text("本轮复习完成").font(.system(size: 28, weight: .bold))
+                        Text("本轮复习完成").font(Pixon.titleFont(23))
                         Text("已复习 \(count) 个词" + (next?.item.watchPosition.map { "，正片仍停在 " + $0 } ?? ""))
                             .foregroundStyle(Pixon.muted)
                         HStack(spacing: 15) {
@@ -580,10 +580,10 @@ private struct DiscoverPage: View {
                             else { browse.search(); browse.searchTerm = entry.title }
                         } label: {
                             HStack(spacing: 18) {
-                                Text(entry.level).foregroundStyle(Pixon.accent)
-                                    .frame(width: 42, height: 32).background(Pixon.tint, in: RoundedRectangle(cornerRadius: 8))
+                                Text(entry.level).foregroundStyle(Pixon.text)
+                                    .frame(width: 40, height: 30).background(Pixon.control, in: RoundedRectangle(cornerRadius: 7))
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(entry.title).font(.system(size: 16, weight: .semibold))
+                                    Text(entry.title).font(.system(size: 15, weight: .medium))
                                     Text(entry.reason).foregroundStyle(Pixon.muted)
                                 }
                                 Spacer()
@@ -653,7 +653,7 @@ private struct StudyCover: View {
     let play: () -> Void
     let remove: () -> Void
     @State private var hovered = false
-    @Environment(\.theme) private var theme
+    @Environment(\.libraryLayout) private var layout
 
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
@@ -667,67 +667,63 @@ private struct StudyCover: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: large ? theme.metrics.radiusLg : theme.metrics.radiusMd, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: large ? 12 : 8, style: .continuous)
         let artwork = state.artwork[course.id]
         let known = browse.index.match(serverID: course.source.serverID, itemID: course.source.itemID)
+        let url = artwork?.url ?? known?.image(in: model, width: 1920)
+        let ink: Color = large ? Pixon.text : .white
         Button(action: play) {
             ZStack(alignment: large ? .leading : .bottomLeading) {
-                Color(white: 0.105)
-                if let url = artwork?.url ?? known?.image(in: model, width: 1920) {
-                    GeometryReader { geo in
-                        RemoteImage(url: url, maxPixelSize: large ? 1920 : 720, showsPlaceholder: false)
-                            .frame(width: geo.size.width * (large ? 0.78 : 1), height: geo.size.height)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                }
                 if large {
-                    LinearGradient(stops: [.init(color: Color(white: 0.105), location: 0.23),
-                                           .init(color: .black.opacity(0.42), location: 0.55),
-                                           .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
+                    HeroBackdrop(urls: [url].compactMap { $0 }, nextURL: nil, detail: false, server: false)
+                } else {
+                    Pixon.black.overlay {
+                        RemoteImage(url: url, maxPixelSize: 720, showsPlaceholder: false)
+                    }
+                    LinearGradient(colors: [.clear, .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
                 }
-                LinearGradient(colors: [.clear, .black.opacity(large ? 0.42 : 0.86)], startPoint: .top, endPoint: .bottom)
-                VStack(alignment: .leading, spacing: large ? 14 : 6) {
+                VStack(alignment: .leading, spacing: large ? 10 : 6) {
                     let position = large ? course.position.map { "上次学到 " + TimeFormat.clock($0) } : nil
                     Text([server?.name ?? "未连接服务器", position].compactMap { $0 }.joined(separator: "  ·  "))
-                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.8))
-                    Text(course.source.title).font(.system(size: large ? 30 : 16, weight: .bold))
+                        .font(.system(size: 13)).foregroundStyle(ink.opacity(0.78)).lineLimit(1)
+                    Text(course.source.title).font(Pixon.titleFont(large ? 28 : 15))
                         .lineLimit(2).minimumScaleFactor(0.8)
                     if let phrase {
-                        Text(phrase).lineLimit(1).font(.system(size: 16)).foregroundStyle(.white.opacity(0.9))
+                        Text(phrase).lineLimit(1).font(.system(size: 15)).foregroundStyle(ink.opacity(0.88))
                     } else if !large, let seconds = course.position {
                         let duration = artwork?.duration
                         HStack(spacing: 10) {
                             if let duration, duration > 0 {
-                                ProgressCapsule(value: seconds / duration, height: 4).frame(width: large ? 130 : 70)
+                                ProgressCapsule(value: seconds / duration, height: 3).frame(width: 70)
                             }
                             Text(TimeFormat.clock(seconds) + (duration.map { " / " + TimeFormat.clock($0) } ?? ""))
                                 .monospacedDigit().foregroundStyle(.white.opacity(0.85))
                         }.font(.system(size: 12, weight: .medium))
                     }
                     if large {
-                        Label(action, systemImage: "play.fill").font(.system(size: 15, weight: .semibold))
-                            .padding(.horizontal, 23).frame(height: 42)
-                            .foregroundStyle(.black).background(.white.opacity(hovered ? 0.84 : 1), in: Capsule())
-                            .padding(.top, 8)
+                        Label(action, systemImage: "play.fill").font(.system(size: 14, weight: .semibold))
+                            .padding(.horizontal, 16).frame(height: 36)
+                            .foregroundStyle(Pixon.onPrimaryButton)
+                            .background(Pixon.primaryButton.opacity(hovered ? 0.9 : 1), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(.top, 6)
                     }
                 }
-                .foregroundStyle(.white)
-                .padding(large ? 32 : 16)
-                .padding(.trailing, large ? 56 : 0)
+                .foregroundStyle(ink)
+                .frame(maxWidth: large ? layout.content * 0.46 : .infinity, alignment: .leading)
+                .padding(large ? 24 : 14)
             }
-            .frame(height: large ? 270 : 152)
+            .frame(height: large ? min(290, max(226, layout.height * 0.29)) : 152)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(hovered ? 0.4 : 0.1)))
+            .overlay(shape.strokeBorder(hovered ? Pixon.text.opacity(0.35) : Pixon.line))
             .contentShape(shape)
         }
         .buttonStyle(ClickablePlainButtonStyle())
-        .environment(\.colorScheme, .dark)
         .accessibilityLabel(action + " " + course.source.title)
         .onHover { hovered = $0 }.hoverTransition(value: hovered)
         .overlay(alignment: .topTrailing) {
             Menu { Button("移出在学", action: remove) } label: {
-                Image(systemName: "ellipsis").frame(width: 32, height: 32)
-                    .foregroundStyle(.white).background(.black.opacity(0.52), in: Circle())
+                Image(systemName: "ellipsis").frame(width: 30, height: 30)
+                    .foregroundStyle(Pixon.text).background(Pixon.base.opacity(0.86), in: RoundedRectangle(cornerRadius: 7))
             }
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).clickablePointer()
             .accessibilityLabel("在学选项").padding(12)
@@ -784,18 +780,16 @@ private struct StudyCalendar: View {
     private func monthGrid(_ days: [Date], _ active: Set<Date>, _ total: Int) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Text(month, format: .dateTime.year().month(.wide)).font(.title2.bold())
+                Text(month, format: .dateTime.year().month(.wide)).font(Pixon.titleFont(17))
                 Spacer()
-                Button { move(-1) } label: { Image(systemName: "chevron.left") }
-                    .accessibilityLabel("上个月")
-                Button { move(1) } label: { Image(systemName: "chevron.right") }
-                    .accessibilityLabel("下个月")
+                IconAction("chevron.left", "上个月", size: 13) { move(-1) }
+                IconAction("chevron.right", "下个月", size: 13) { move(1) }
                     .disabled(calendar.isDate(month, equalTo: .now, toGranularity: .month))
-            }.buttonStyle(RexIconButtonStyle(diameter: 32))
-            Text("学习 \(active.count) 天  ·  \(studyDuration(total))").foregroundStyle(.secondary)
+            }
+            Text("学习 \(active.count) 天  ·  \(studyDuration(total))").foregroundStyle(Pixon.muted)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 6) {
                 ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { name in
-                    Text(name).font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 5)
+                    Text(name).font(.subheadline).foregroundStyle(Pixon.muted).padding(.bottom, 4)
                 }
                 ForEach(0..<((calendar.component(.weekday, from: month) + 5) % 7), id: \.self) { _ in Color.clear }
                 ForEach(days, id: \.self) { day in
@@ -809,9 +803,9 @@ private struct StudyCalendar: View {
         let day = study.days[selection]
         let sources = day?.sources ?? []
         return VStack(alignment: .leading, spacing: 14) {
-            Text(selection, format: .dateTime.month().day().weekday()).font(.title2.bold())
+            Text(selection, format: .dateTime.month().day().weekday()).font(Pixon.titleFont(17)).frame(height: 32)
             Text("\(studyDuration(day?.seconds ?? 0))  ·  \(words.count) 个生词  ·  \(sentences.count) 句收藏")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Pixon.muted)
             Divider()
             if day == nil && words.isEmpty && sentences.isEmpty {
                 Text("当天没有学习记录").foregroundStyle(.secondary).padding(.top, 6)
@@ -859,10 +853,10 @@ private struct StudyCalendar: View {
                 Text(duration > 0 ? studyDuration(duration) : active ? "已收藏" : " ")
                     .font(.system(size: 11)).foregroundStyle(Pixon.accent).lineLimit(1).minimumScaleFactor(0.76)
             }
-            .frame(maxWidth: .infinity, minHeight: layout.compact ? 56 : 72)
+            .frame(maxWidth: .infinity, minHeight: layout.compact ? 50 : 64)
             .foregroundStyle(selected ? Pixon.accent : Pixon.text)
-            .background(selected ? Pixon.tint : Pixon.control, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Pixon.accent : .clear))
+            .background(selected ? Pixon.tint : Pixon.control.opacity(active ? 1 : 0.6), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Pixon.accent.opacity(0.75) : .clear))
             .contentShape(Rectangle())
         }
         .disabled(date > Date.now).opacity(date > Date.now ? 0.55 : 1)

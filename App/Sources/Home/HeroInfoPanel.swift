@@ -249,7 +249,7 @@ struct FeaturedBanner: View {
     }
 }
 
-private struct HeroBackdrop: View {
+struct HeroBackdrop: View {
     let urls: [URL]
     let nextURL: URL?
     let detail: Bool
