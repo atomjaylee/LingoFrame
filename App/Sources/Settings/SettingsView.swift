@@ -113,7 +113,7 @@ struct SettingsView: View {
             }
         }
         Divider()
-        row("internaldrive", "磁盘缓存上限", "视频和蓝光原盘共用这部分空间。") {
+        row("internaldrive", "磁盘缓存上限", "视频与原盘共用。灰条显示已缓存的时段，码率越高，能缓存的时间越短。") {
             Picker("磁盘缓存上限", selection: $playbackCacheLimit) {
                 ForEach(PlaybackCacheLimit.allCases, id: \.self) { limit in
                     let size = limit.rawValue < 1024 ? "\(limit.rawValue) MB" : "\(limit.rawValue / 1024) GB"
