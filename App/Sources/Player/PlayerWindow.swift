@@ -817,6 +817,12 @@ private struct NextEpisodePrompt: View {
         }
     }
 
+    private func cancel() {
+        guard !cancelled, !advancing else { return }
+        cancelled = true
+        session.flash("已取消本次连播")
+    }
+
     private func button(seconds: Int) -> some View {
         HStack(spacing: 0) {
             Button(action: advance) {
@@ -838,22 +844,23 @@ private struct NextEpisodePrompt: View {
             .help(["立即播放", next.episodeCode, next.name].compactMap { $0 }.joined(separator: " "))
             if !cancelled {
                 Rectangle().fill(.white.opacity(0.24)).frame(width: 1, height: 14)
-                Button {
-                    cancelled = true
-                    session.flash("已取消本次连播")
-                } label: {
+                Button(action: cancel) {
                     Text("取消").font(.system(size: 12, weight: .medium))
                         .frame(width: 48, height: 36).contentShape(Rectangle())
                 }
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onEnded { gesture in
+                    if CGRect(x: 0, y: 0, width: 48, height: 36).contains(gesture.location) { cancel() }
+                })
+                .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("取消自动连播")
-                .help("取消自动连播")
+                .help("取消本次连播（Esc）")
             }
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 10))
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.16), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.16), lineWidth: 1).allowsHitTesting(false))
         .clickablePointer()
     }
 }
