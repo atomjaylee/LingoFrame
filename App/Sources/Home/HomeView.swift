@@ -213,7 +213,7 @@ struct ResumeTile: View {
             HStack(spacing: 4) {
                 Button(item.cardTitle, action: showDetail)
                     .buttonStyle(ClickablePlainButtonStyle())
-                    .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    .font(.system(size: 14, weight: .medium)).lineLimit(1)
                     .accessibilityHidden(true) // 横图已经提供同一部作品的详情入口。
                 Spacer(minLength: 0)
                 if let server, showSource {
@@ -226,7 +226,7 @@ struct ResumeTile: View {
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .foregroundStyle(Pixon.muted).accessibilityLabel(spoken + "，更多操作")
             }
-            .frame(height: 25).padding(.top, showSource ? 8 : 6)
+            .frame(height: 25).padding(.top, 6)
             Text([offline ? "离线" : nil, item.sequenceText, item.remainingLabel].compactMap { $0 }.joined(separator: " · "))
                 .font(.system(size: 13)).foregroundStyle(Pixon.muted).lineLimit(1).padding(.top, 2)
         }.contextMenu { MediaMenu(source: source) }
@@ -252,8 +252,8 @@ struct UpdateTile: View {
             }.accessibilityLabel(item.cardTitle + "详情")
             VStack(alignment: .leading, spacing: 6) {
                 Button(item.seriesName ?? show.item.displayName) { browse.detail(source) }
-                    .font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                Text(item.updatedText).font(.system(size: 13)).foregroundStyle(Pixon.accent).lineLimit(1).minimumScaleFactor(0.8)
+                    .font(.system(size: 15, weight: .medium)).lineLimit(1)
+                Text(item.updatedText).font(.system(size: 13)).foregroundStyle(Pixon.muted).lineLimit(1).minimumScaleFactor(0.8)
                 if let server = model.server(source.serverID), showSource {
                     SourceLink(server: server).foregroundStyle(Pixon.muted)
                 } else if let date = EmbyItem.timestamp(update.created) {

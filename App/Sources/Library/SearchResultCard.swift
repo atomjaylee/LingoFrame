@@ -21,14 +21,14 @@ struct SearchResultCard: View {
                     .frame(width: min(layout.content * 0.36, 398))
             }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel(spoken + "，查看详情")
             VStack(alignment: .leading, spacing: 16) {
-                Text(source.item.displayName).font(Pixon.titleFont(29)).lineLimit(2)
+                Text(source.item.displayName).font(Pixon.titleFont(23)).lineLimit(2)
                 HStack(spacing: 12) {
                     Text(source.item.metadata).lineLimit(1)
                     if browse.scope == nil, let server = model.server(parent.serverID) { SourceLink(server: server) }
                 }.font(.system(size: 14)).foregroundStyle(Pixon.muted)
                 HStack(spacing: 12) {
-                    if resume.item.isPlayable { HeroPlayButton(source: resume, height: 40) }
-                    Button("影片详情") { browse.detail(source) }.buttonStyle(PixonButton(height: 40, radius: 20))
+                    if resume.item.isPlayable { HeroPlayButton(source: resume) }
+                    Button("影片详情") { browse.detail(source) }.buttonStyle(PixonButton(height: 38))
                         .accessibilityLabel(spoken + "，影片详情")
                     if versions.count > 1 {
                         Button { showsVersions = true } label: {
@@ -37,7 +37,7 @@ struct SearchResultCard: View {
                                 Image(systemName: "chevron.down").font(.caption)
                             }
                         }
-                        .buttonStyle(PixonButton(height: 40, padding: 14, radius: 20))
+                        .buttonStyle(PixonButton(height: 38, padding: 14))
                         .accessibilityLabel("比较\(source.item.cardTitle)的 \(versions.count) 个片源")
                         .help("比较观看进度，选择片源查看详情")
                         .popover(isPresented: $showsVersions, arrowEdge: .bottom) {

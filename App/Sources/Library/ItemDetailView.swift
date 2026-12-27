@@ -134,19 +134,19 @@ private struct EditionDetail: View {
     private var trail: some View {
         HStack(spacing: 13) {
             Button { browse.back() } label: { Label(backTitle, systemImage: "chevron.left") }
-                .buttonStyle(PixonButton(scrolled ? .filled : .glass, height: 34, padding: 13, size: 14, radius: 18))
+                .buttonStyle(PixonButton(scrolled ? .filled : .glass, height: 32, padding: 11, size: 13))
                 .accessibilityLabel("返回" + backTitle)
             if target.scoped, let server, let match {
                 HStack(spacing: 6) {
                     EmbySymbol(size: 16)
                     Text(server.name)
                     if let name = server.shelfName(server.inventory.shelves[match.item.id]) {
-                        Text("/").foregroundStyle(.white.opacity(0.52))
+                        Text("/").foregroundStyle(Pixon.muted)
                         Text(name)
                     }
-                }.font(.system(size: 14, weight: .medium)).foregroundStyle(scrolled ? Pixon.text : .white)
+                }.font(.system(size: 13, weight: .medium)).foregroundStyle(Pixon.text)
                     .padding(.horizontal, 9).padding(.vertical, 6)
-                    .background(scrolled ? Pixon.control : .black.opacity(0.36), in: Capsule())
+                    .background(scrolled ? Pixon.control : Pixon.neutralButton.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
             }
         }.padding(.leading, layout.pad).padding(.top, 19)
     }
@@ -171,16 +171,16 @@ private struct EditionDetail: View {
     }
 
     @ViewBuilder private var heroActions: some View {
-        let height: CGFloat = layout.compact ? 39 : 44
+        let height: CGFloat = layout.compact ? 35 : 38
         if let match {
             if server?.state == .offline {
                 Button("重新连接") { if let server { Task { await server.refresh() } } }
-                    .buttonStyle(PixonButton(.primary, height: height, radius: 24))
+                    .buttonStyle(PixonButton(.primary, height: height))
             } else if let item = preheatItem {
                 HeroPlayButton(source: LibraryMatch(serverID: match.serverID, item: item), height: height)
             } else if episodesFailed || errorMessage != nil {
                 Button("重新读取分集") { Task { await loadSeasons(); await loadEpisodes() } }
-                    .buttonStyle(PixonButton(.glass, height: height, radius: 24))
+                    .buttonStyle(PixonButton(.glass, height: height))
             } else if isSeries {
                 ProgressView().controlSize(.small)
             }
@@ -189,7 +189,7 @@ private struct EditionDetail: View {
                 let sequence = crossSeason ? latest.sequenceText : latest.indexNumber.map { "第 \($0) 集" }
                 Button("播放最新" + (sequence.map { " · " + $0 } ?? "")) {
                     LibraryMatch(serverID: match.serverID, item: latest).play(in: model, openWindow: openWindow)
-                }.buttonStyle(PixonButton(.glass, height: height, padding: 17, size: 14, radius: 23))
+                }.buttonStyle(PixonButton(.glass, height: height))
             }
             if editions.count > 1 {
                 Button { showVersions = true } label: {
@@ -199,7 +199,7 @@ private struct EditionDetail: View {
                         Image(systemName: "chevron.down").font(.caption)
                     }.lineLimit(1)
                 }
-                .buttonStyle(PixonButton(.glass, height: height, padding: layout.compact ? 12 : 18, size: 14, radius: 24))
+                .buttonStyle(PixonButton(.glass, height: height, padding: layout.compact ? 12 : 15))
                 .help("选择片源")
                 .popover(isPresented: $showVersions, arrowEdge: .bottom) {
                     EditionPicker(choices: editions, current: match) { new in
@@ -210,8 +210,8 @@ private struct EditionDetail: View {
             }
             SaveButton(match: match, size: height)
         } else {
-            Button("连接 Emby") { browse.showAdd = true }.buttonStyle(PixonButton(.primary, height: 43, radius: 22))
-            Button("继续选片") { browse.back() }.buttonStyle(PixonButton(.glass, height: 43, radius: 22))
+            Button("连接 Emby") { browse.showAdd = true }.buttonStyle(PixonButton(.primary, height: height))
+            Button("继续选片") { browse.back() }.buttonStyle(PixonButton(.glass, height: height))
         }
     }
 

@@ -18,8 +18,9 @@ struct LibraryLayout: Equatable {
     var roomCount: Int { width <= 1170 ? 4 : 6 }
     var updateCount: Int { width <= 1250 ? 3 : 4 }
     var homeHeight: CGFloat {
-        width <= 1200 ? min(400, max(325, height * 0.47)) : min(570, max(359, min(width * 0.36, height * 0.48)))
+        width <= 1200 ? min(375, max(300, height * 0.44)) : min(520, max(330, min(width * 0.33, height * 0.44)))
     }
+    var serverBarHeight: CGFloat { height <= 820 ? 48 : 54 }
     var serverHeight: CGFloat {
         if height <= 680 { return 238 }
         if height <= 820 { return min(295, max(253, height * 0.356)) }
@@ -49,6 +50,7 @@ enum Pixon {
     static let accent = colors.accentAmber.color
     static let primaryButton = colors.buttonPrimary.color
     static let onPrimaryButton = colors.onButtonPrimary.color
+    static let neutralButton = colors.buttonNeutral.color
     static let tint = colors.accentVioletDim.color
     static let online = colors.statusOnline.color
     static let gold = ColorToken("#ebc58a").color
@@ -58,7 +60,7 @@ enum Pixon {
     static let videoMuted = ColorToken("#aaabb0").color
 
     static func titleFont(_ size: CGFloat) -> Font {
-        .system(size: size, weight: .medium, design: .serif)
+        .system(size: size, weight: .semibold)
     }
 }
 
@@ -68,10 +70,10 @@ struct PixonButton: ButtonStyle {
     var height: CGFloat = 35
     var padding: CGFloat = 15
     var size: CGFloat = 14
-    var radius: CGFloat = 9
+    var radius: CGFloat = 8
     @Environment(\.isEnabled) private var enabled
 
-    init(_ style: Style = .filled, height: CGFloat = 35, padding: CGFloat = 15, size: CGFloat = 14, radius: CGFloat = 9) {
+    init(_ style: Style = .filled, height: CGFloat = 35, padding: CGFloat = 15, size: CGFloat = 14, radius: CGFloat = 8) {
         self.style = style
         self.height = height
         self.padding = padding
@@ -91,7 +93,7 @@ struct PixonButton: ButtonStyle {
         private var fill: Color {
             switch style.style {
             case .primary: Pixon.primaryButton.opacity(over ? 0.9 : 0.98)
-            case .glass: Color(white: over ? 0.23 : 0.15).opacity(over ? 0.92 : 0.72)
+            case .glass: Pixon.neutralButton.opacity(0.9)
             case .filled: over ? Pixon.hover : Pixon.control
             case .plain, .quiet: over ? Pixon.control : .clear
             case .selected: Pixon.text
@@ -101,7 +103,6 @@ struct PixonButton: ButtonStyle {
         private var ink: Color {
             switch style.style {
             case .primary: Pixon.onPrimaryButton
-            case .glass: .white
             case .selected: Pixon.base
             case .quiet: over ? Pixon.text : Pixon.muted
             default: Pixon.text
@@ -109,7 +110,7 @@ struct PixonButton: ButtonStyle {
         }
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: style.radius, style: .circular)
+            let shape = RoundedRectangle(cornerRadius: style.radius, style: .continuous)
             configuration.label
                 .font(.system(size: style.size, weight: style.style == .primary || style.style == .selected ? .semibold : .medium))
                 .lineLimit(1)
@@ -117,10 +118,15 @@ struct PixonButton: ButtonStyle {
                 .padding(.horizontal, style.padding)
                 .frame(height: style.height)
                 .background(fill, in: shape)
-                .overlay(shape.strokeBorder(style.style == .glass ? Color.white.opacity(0.15) : .clear))
+                .overlay {
+                    if style.style == .glass {
+                        shape.fill(over ? Pixon.control : .clear).strokeBorder(Pixon.line)
+                    }
+                }
                 .contentShape(shape)
                 .opacity(configuration.isPressed ? 0.68 : 1)
                 .onHover { over = $0 }
+                .hoverTransition(value: over)
                 .clickablePointer()
         }
     }
@@ -148,7 +154,7 @@ struct IconAction: View {
         Button(action: action) {
             Image(systemName: symbol).frame(width: diameter, height: diameter)
         }
-        .buttonStyle(PixonButton(style, height: diameter, padding: 0, size: size, radius: diameter / 2))
+        .buttonStyle(PixonButton(style, height: diameter, padding: 0, size: size))
         .accessibilityLabel(label)
         .help(label)
     }
@@ -157,9 +163,9 @@ struct IconAction: View {
 struct SectionTitle: View {
     var title: String
     var action: (() -> Void)?
-    var size: CGFloat = 21
+    var size: CGFloat
 
-    init(_ title: String, size: CGFloat = 21, action: (() -> Void)? = nil) {
+    init(_ title: String, size: CGFloat = 18, action: (() -> Void)? = nil) {
         self.title = title
         self.action = action
         self.size = size
@@ -169,9 +175,9 @@ struct SectionTitle: View {
         HStack(spacing: 5) {
             if let action {
                 Button(action: action) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Text(title)
-                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Pixon.muted)
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .medium)).foregroundStyle(Pixon.muted)
                     }
                 }.buttonStyle(ClickablePlainButtonStyle())
             } else { Text(title) }
@@ -188,12 +194,12 @@ struct PageHeading<Tools: View>: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(title).font(Pixon.titleFont(29)).accessibilityAddTraits(.isHeader)
+            Text(title).font(Pixon.titleFont(23)).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             tools()
         }
         .padding(.horizontal, layout.pad)
-        .frame(height: layout.width <= 1200 ? 80 : 100)
+        .frame(height: layout.width <= 1200 ? 66 : 78)
         .background(Pixon.base)
     }
 }
@@ -220,7 +226,7 @@ struct SourceLink: View {
                 if !compact { Image(systemName: "chevron.right").font(.system(size: 10)) }
             }
             .font(.system(size: compact ? 11 : 13, weight: .medium))
-            .foregroundStyle(compact ? Pixon.muted : Color.primary)
+            .foregroundStyle(compact ? Pixon.muted : Pixon.text.opacity(0.85))
             .padding(.horizontal, compact ? 7 : 0).padding(.vertical, 3)
             .background(compact ? Pixon.control : .clear, in: RoundedRectangle(cornerRadius: 5))
         }
@@ -239,9 +245,9 @@ struct WatchBar: View {
                     .overlay(alignment: .leading) {
                         Capsule().fill(Pixon.progress).frame(width: geo.size.width * min(1, progress))
                     }
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.45), radius: 1.5)
-            }.frame(height: 4).padding(.horizontal, 11).padding(.bottom, 10)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.4), radius: 1)
+            }.frame(height: 3).padding(.horizontal, 10).padding(.bottom, 9)
         }
     }
 }
@@ -252,7 +258,7 @@ struct MediaArtwork: View {
     var fallbackURL: URL?
     var placeholderNumber: Int?
     var ratio: CGFloat = 16 / 9
-    var radius: CGFloat = 11
+    var radius: CGFloat = 8
     var pixels = 640
     var hovered = false
     var showPlay = false
@@ -342,7 +348,7 @@ struct MediaPoster: View {
                                 .padding(6).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6)).padding(8)
                         }
                     }
-                Text(item.cardTitle).font(.system(size: 15, weight: .semibold)).lineLimit(1).padding(.top, 10)
+                Text(item.cardTitle).font(.system(size: 14, weight: .medium)).lineLimit(1).padding(.top, 9)
                 Text(pinned && model.servers.count > 1
                      ? [server?.name, item.productionYear.map(String.init)].compactMap { $0 }.joined(separator: " · ")
                      : subtitle ?? item.posterSubtitle)

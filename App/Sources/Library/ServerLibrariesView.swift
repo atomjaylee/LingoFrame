@@ -20,7 +20,6 @@ struct ServerLibrariesView: View {
         localResume ?? browse.resume.filter { $0.serverID == serverID }
     }
     private var inOverview: Bool { browse.serverLane == nil && !browse.showContinue }
-    private var barHeight: CGFloat { layout.height <= 820 ? 58 : 69 }
 
     var body: some View {
         if let server = model.server(serverID) {
@@ -43,19 +42,19 @@ struct ServerLibrariesView: View {
                     }
                 } else if let lane = browse.serverLane {
                     ServerTimeline(server: server, lane: lane, selectedLibrary: $selectedLibrary)
-                        .padding(.top, barHeight).id(lane)
+                        .padding(.top, layout.serverBarHeight).id(lane)
                 } else if browse.showContinue {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 24) {
                             HStack {
                                 IconAction("chevron.left", "返回概览") { browse.back() }
-                                SectionTitle("继续观看", size: 26)
+                                SectionTitle("继续观看", size: 23)
                             }
                             LazyVGrid(columns: layout.columns(layout.landscapeCount), spacing: 24) {
                                 ForEach(continued) { ResumeTile(source: $0, showSource: false) }
                             }
                         }.padding(.horizontal, layout.pad).padding(.vertical, 24)
-                    }.padding(.top, barHeight)
+                    }.padding(.top, layout.serverBarHeight)
                 } else {
                     overview(server)
                 }
@@ -147,7 +146,7 @@ struct ServerLibrariesView: View {
         let height = width * 9 / 16
         return VStack(spacing: layout.height <= 820 ? 9 : 13) {
             HStack(spacing: 6) {
-                SectionTitle("我的媒体", size: layout.height <= 820 ? 18 : 20)
+                SectionTitle("我的媒体")
                 Spacer()
                 if libraries.count > count {
                     Button(expanded ? "收起" : "全部 \(libraries.count) 个库") { expanded.toggle(); firstLibrary = nil }
@@ -192,8 +191,8 @@ struct ServerLibrariesView: View {
                 LibraryCover(urls: library.libraryCoverURLs(using: server.client))
                     .frame(width: width, height: height)
                     .background(Pixon.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.10)))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.07)))
                 Text(library.displayName)
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(Pixon.text)
                     .lineLimit(1).frame(width: width, height: 17, alignment: .leading)
@@ -211,7 +210,7 @@ struct ServerLibrariesView: View {
         if lane == .movies ? !server.inventory.movies.isEmpty : !updates.isEmpty {
             VStack(alignment: .leading, spacing: layout.height <= 820 ? 10 : 13) {
                 HStack {
-                    SectionTitle(lane.rawValue, size: layout.height <= 820 ? 18 : 20) { browse.serverLane = lane }
+                    SectionTitle(lane.rawValue) { browse.serverLane = lane }
                     Spacer()
                     Button("查看全部") { browse.serverLane = lane }.buttonStyle(PixonButton(.quiet, height: 28, padding: 1, size: 13))
                 }.frame(height: 30)
@@ -274,20 +273,17 @@ struct ServerHeader: View {
     var scrollToTop: () -> Void = {}
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
-    @Environment(\.colorScheme) private var scheme
-    private var barHeight: CGFloat { layout.height <= 820 ? 58 : 69 }
-    private var overDarkImage: Bool { !solid && scheme == .dark }
 
     var body: some View {
-        HStack(spacing: 9) {
-            EmbySymbol()
-            Text(server.name).font(.system(size: 23, weight: .semibold)).lineLimit(1)
+        HStack(spacing: 7) {
+            EmbySymbol(size: 17)
+            Text(server.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 .frame(maxWidth: max(90, (layout.content - 490) / 2), alignment: .leading)
             Spacer()
             if server.isRefreshing {
                 ProgressView().controlSize(.small).frame(width: 32, height: 32)
             } else {
-                IconAction("arrow.clockwise", "刷新 " + server.name, style: overDarkImage ? .glass : .filled, size: 14) { refresh() }
+                IconAction("arrow.clockwise", "刷新 " + server.name, size: 14) { refresh() }
             }
             Menu {
                 Button("刷新媒体库") { refresh() }
@@ -295,31 +291,24 @@ struct ServerHeader: View {
                 Button("管理服务器") { browse.select(.servers) }
             } label: {
                 Image(systemName: "ellipsis").frame(width: 32, height: 32)
-                    .foregroundStyle(overDarkImage ? .white : Pixon.text)
-                    .background(overDarkImage ? .black.opacity(0.3) : Pixon.control, in: Circle())
-                    .overlay(Circle().strokeBorder(overDarkImage ? .white.opacity(0.22) : Pixon.line))
+                    .foregroundStyle(Pixon.muted).contentShape(Rectangle())
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("服务器选项")
         }
         .overlay {
             if ready {
-                HStack(spacing: 0) {
+                HStack(spacing: 2) {
                     tab(nil)
                     ForEach(server.lanes, id: \.self) { tab($0) }
                 }
-                .padding(4)
-                .background(overDarkImage ? Color.black.opacity(0.34) : Pixon.control, in: Capsule())
-                .overlay(Capsule().strokeBorder(overDarkImage ? .white.opacity(0.15) : Pixon.line))
+                .padding(3)
+                .background(Pixon.control, in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(.horizontal, layout.pad)
-        .frame(height: barHeight)
-        .foregroundStyle(overDarkImage ? .white : Pixon.text)
-        .background {
-            if solid {
-                Pixon.base.overlay(alignment: .bottom) { Rectangle().fill(Pixon.line).frame(height: 1) }
-            } else if overDarkImage {
-                LinearGradient(colors: [.black.opacity(0.46), .clear], startPoint: .top, endPoint: .bottom)
-            }
+        .frame(height: layout.serverBarHeight)
+        .background(Pixon.base)
+        .overlay(alignment: .bottom) {
+            if solid { Rectangle().fill(Pixon.line).frame(height: 1) }
         }
     }
 
@@ -331,11 +320,7 @@ struct ServerHeader: View {
             browse.showContinue = false
             if lane == nil && selected { scrollToTop() }
         } label: {
-            Text(lane?.rawValue ?? "概览").lineLimit(1)
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .padding(.horizontal, layout.compact ? 11 : 17).frame(height: 27)
-                .background(selected ? (overDarkImage ? .white.opacity(0.22) : Pixon.hover) : .clear, in: Capsule())
-                .contentShape(Capsule())
+            PixonSegmentLabel(title: lane?.rawValue ?? "概览", active: selected)
         }.buttonStyle(ClickablePlainButtonStyle())
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -370,7 +355,7 @@ private struct ServerTimeline: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    SectionTitle(lane.rawValue, size: 26)
+                    SectionTitle(lane.rawValue, size: 23)
                     Spacer()
                     Label(lane == .movies ? "按影片入库时间" : "按单集入库时间", systemImage: "arrow.down")
                         .font(.system(size: 13)).foregroundStyle(Pixon.muted)

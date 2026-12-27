@@ -2,11 +2,25 @@ import DesignSystem
 import MediaServerKit
 import SwiftUI
 
+struct PixonSegmentLabel: View {
+    let title: String
+    let active: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Text(title).font(.system(size: 13, weight: active ? .medium : .regular))
+            .lineLimit(1).foregroundStyle(active ? Pixon.text : Pixon.muted)
+            .padding(.horizontal, 14).frame(height: 26)
+            .background(active ? (scheme == .light ? Color.white : Pixon.hover) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+    }
+}
+
 struct PixonSegments<Value: Hashable>: View {
     let values: [Value]
     @Binding var selection: Value
     var name: (Value) -> String
-    @Environment(\.colorScheme) private var scheme
     var body: some View {
         HStack(spacing: 2) {
             ForEach(values, id: \.self) { value in
@@ -14,16 +28,11 @@ struct PixonSegments<Value: Hashable>: View {
                 Button {
                     selection = value
                 } label: {
-                    Text(name(value)).font(.system(size: 14, weight: active ? .semibold : .medium))
-                        .lineLimit(1).foregroundStyle(active ? Pixon.text : Pixon.muted)
-                        .padding(.horizontal, 17).frame(height: 29)
-                        .background(active ? (scheme == .light ? Color.white : .white.opacity(0.11)) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 7))
-                        .contentShape(Rectangle())
+                    PixonSegmentLabel(title: name(value), active: active)
                 }
                 .buttonStyle(ClickablePlainButtonStyle()).accessibilityAddTraits(active ? .isSelected : [])
             }
-        }.padding(3).background(Pixon.control, in: RoundedRectangle(cornerRadius: 10))
+        }.padding(3).background(Pixon.control, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

@@ -19,7 +19,6 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     @ViewBuilder var actions: () -> Actions
     @ViewBuilder var pager: () -> Pager
     @Environment(\.libraryLayout) private var layout
-    @Environment(\.colorScheme) private var scheme
 
     private var height: CGFloat {
         switch style {
@@ -33,9 +32,9 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     }
     private var titleSize: CGFloat {
         let normal: CGFloat = switch style {
-        case .home: min(80, max(46, layout.width * 0.0455))
-        case .server: layout.height <= 680 ? 36 : min(62, max(39, layout.width * 0.0385))
-        case .detail: min(62, max(38, layout.width * 0.0355))
+        case .home: min(58, max(36, layout.width * 0.034))
+        case .server: layout.height <= 680 ? 31 : min(46, max(33, layout.width * 0.028))
+        case .detail: min(52, max(34, layout.width * 0.031))
         }
         return name.count > 8 ? normal * 0.82 : normal
     }
@@ -43,28 +42,25 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     var body: some View {
         let small = style == .server || layout.height <= 720
         let isDetail = style == .detail
-        let light = !isDetail && scheme == .light
-        let ink: Color = light ? Pixon.text : .white
         ZStack(alignment: .bottomLeading) {
             HeroBackdrop(urls: imageURLs, nextURL: nextURL, detail: isDetail, server: style == .server)
                 .id(artworkID)
             VStack(alignment: .leading, spacing: 0) {
                 if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
-                    Text(original).font(.system(size: small ? 16 : 19, design: .serif))
-                        .tracking(0.5).foregroundStyle(ink.opacity(0.8))
-                        .lineLimit(1).padding(.leading, 2).padding(.bottom, small ? 8 : 11)
+                    Text(original).font(.system(size: small ? 14 : 16, weight: .medium))
+                        .foregroundStyle(Pixon.text.opacity(0.75))
+                        .lineLimit(1).padding(.leading, 1).padding(.bottom, small ? 6 : 8)
                 }
                 Text(name)
-                    .font(.system(size: titleSize, design: .serif))
-                    .tracking(1).lineLimit(1).minimumScaleFactor(0.52)
-                    .shadow(color: light ? .clear : .black.opacity(0.18), radius: 12)
+                    .font(Pixon.titleFont(titleSize))
+                    .lineLimit(1).minimumScaleFactor(0.52)
                     .accessibilityAddTraits(.isHeader)
                 if summary?.isEmpty == false || quality?.resolution != nil || server != nil {
                     HStack(spacing: 9) {
                         if let server {
                             SourceLink(server: server)
                             if summary?.isEmpty == false || quality?.resolution != nil {
-                                Rectangle().fill(ink.opacity(0.35)).frame(width: 1, height: 15)
+                                Rectangle().fill(Pixon.text.opacity(0.24)).frame(width: 1, height: 13)
                             }
                         }
                         if let summary, !summary.isEmpty {
@@ -72,32 +68,31 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
                         }
                         if let quality { QualityBadges(summary: quality) }
                     }
-                    .font(.system(size: small ? 13 : 14, weight: .medium))
-                    .foregroundStyle(ink.opacity(0.89))
-                    .padding(.top, small ? 11 : 17)
+                    .font(.system(size: small ? 13 : 14))
+                    .foregroundStyle(Pixon.text.opacity(0.86))
+                    .padding(.top, small ? 10 : 14)
                 }
                 if let description, !description.isEmpty {
                     Text(description)
-                        .font(.system(size: 15)).foregroundStyle(ink.opacity(0.86))
+                        .font(.system(size: 15)).foregroundStyle(Pixon.text.opacity(0.90))
                         .lineSpacing(6).lineLimit(small ? 2 : 3)
-                        .frame(maxWidth: min(layout.width * 0.40, 480), alignment: .leading)
+                        .frame(maxWidth: min(layout.content * 0.46, 480), alignment: .leading)
                         .padding(.top, small ? 12 : 16)
                 }
-                HStack(spacing: small ? 10 : 12) { actions() }
-                    .padding(.top, small ? 19 : 27)
+                HStack(spacing: 9) { actions() }
+                    .padding(.top, small ? 17 : 22)
             }
-            .frame(maxWidth: layout.content * (isDetail ? 0.86 : light ? 0.50 : 0.72), alignment: .leading)
+            .frame(maxWidth: layout.content * (isDetail ? 0.86 : 0.50), alignment: .leading)
             .padding(.leading, layout.pad)
             .padding(.bottom, bottom)
         }
         .overlay(alignment: .bottomTrailing) {
             pager().padding(.trailing, layout.pad).padding(.bottom, bottom)
         }
-        .foregroundStyle(ink)
+        .foregroundStyle(Pixon.text)
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .background(Pixon.base).clipped()
-        .environment(\.colorScheme, isDetail ? .dark : scheme)
     }
 }
 
@@ -110,35 +105,35 @@ struct QualityBadges: View {
         }.fixedSize()
     }
     private func badge(_ text: String) -> some View {
-        Text(text).font(.system(size: 10.5, weight: .semibold))
-            .padding(.horizontal, 4).frame(height: 17)
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.6)))
+        Text(text).font(.system(size: 10.5, weight: .medium))
+            .padding(.horizontal, 5).frame(height: 18)
+            .background(Pixon.hover, in: RoundedRectangle(cornerRadius: 4))
     }
 }
 
 struct HeroPlayButton: View {
     let source: LibraryMatch
-    var height: CGFloat = 44
-    var featured = false
+    var height: CGFloat = 38
+    var featuredWidth: CGFloat?
     var body: some View {
         let item = source.item
         let opened = model.activeSession?.isWatching(serverID: source.serverID, itemID: item.id) == true
         let watched = opened ? TimeFormat.clock(model.playbackEngine.currentTime) : item.watchPosition
         let label = opened ? "返回播放器" : item.isPlayed ? "重新播放" : watched != nil ? "继续播放" : "播放"
-        let position = [featured ? nil : item.sequenceText, watched].compactMap { $0 }.joined(separator: " · ")
+        let position = [featuredWidth == nil ? item.sequenceText : nil, watched].compactMap { $0 }.joined(separator: " · ")
         Button { source.play(in: model, openWindow: openWindow) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: opened ? "macwindow" : "play").font(.system(size: 14, weight: .semibold))
+            HStack(spacing: 8) {
+                Image(systemName: opened ? "macwindow" : "play.fill").font(.system(size: 12, weight: .medium))
                 Text(label)
                 if !position.isEmpty {
-                    Rectangle().fill(.foreground.opacity(0.2)).frame(width: 1, height: 17)
-                    Text(position).font(.system(size: height < 42 ? 13 : 14, weight: .medium)).monospacedDigit()
+                    Rectangle().fill(.foreground.opacity(0.2)).frame(width: 1, height: 14)
+                    Text(position).font(.system(size: 13, weight: .medium)).monospacedDigit()
                 }
             }
             .minimumScaleFactor(0.8)
-            .frame(width: featured ? 152 : nil)
+            .frame(minWidth: featuredWidth)
         }
-        .buttonStyle(PixonButton(.primary, height: height, padding: 21, size: height < 42 ? 14 : 15, radius: height / 2))
+        .buttonStyle(PixonButton(.primary, height: height, padding: 16))
         .accessibilityLabel(label + item.spokenTitle(server: model.server(source.serverID)?.name))
         .accessibilityValue(watched ?? "")
     }
@@ -171,7 +166,7 @@ struct FeaturedBanner: View {
                                               alternate: model.tmdb?.imageURL(tmdb?.backdropPath, size: .original),
                                               waiting: model.tmdb != nil && ref != nil && details?.ref != ref)
             let next = choices[(i + 1) % choices.count]
-            let height: CGFloat = server ? (layout.compact ? 36 : 39) : 44
+            let height: CGFloat = server ? 35 : 38
             let quality = MediaSummary(source: item.mediaSources?.first ?? source.item.mediaSources?.first)
             // 推荐位切换电影和剧集时，季集号跟片名走，详情按钮的位置保持不动。
             let summary = [source.item.sequenceText, meta.metadata].compactMap { $0 }
@@ -181,12 +176,14 @@ struct FeaturedBanner: View {
                           summary: summary, artworkID: title.id, imageURLs: images,
                           nextURL: choices.count > 1 ? browse.index.parent(of: next).image(in: model, width: 2560) : nil,
                           server: server ? nil : model.server(source.serverID), quality: quality) {
-                if source.item.isPlayable { HeroPlayButton(source: source, height: height, featured: true) }
+                if source.item.isPlayable {
+                    let hasProgress = choices.contains { $0.item.watchPosition != nil }
+                    HeroPlayButton(source: source, height: height, featuredWidth: hasProgress ? 140 : 76)
+                }
                 Button { browse.detail(source, scoped: server) } label: {
                     Label("影片详情", systemImage: "info.circle")
                 }
-                .buttonStyle(PixonButton(scheme == .light ? .filled : .glass, height: height, padding: 20,
-                                         size: height == 39 ? 14 : 15, radius: height / 2))
+                .buttonStyle(PixonButton(scheme == .light ? .filled : .glass, height: height))
             } pager: {
                 if choices.count > 1 {
                     if server { dots(i) }
@@ -214,24 +211,23 @@ struct FeaturedBanner: View {
         chosen = choices[(i + choices.count) % choices.count].id
     }
     private func dots(_ current: Int) -> some View {
-        let style: PixonButton.Style = scheme == .light ? .plain : .glass
-        return HStack(spacing: 9) {
-            IconAction("chevron.left", "上一部新片", diameter: 30, style: style, size: 13) { select(current - 1) }
+        HStack(spacing: 3) {
+            IconAction("chevron.left", "上一部新片", diameter: 30, style: .plain, size: 12) { select(current - 1) }
             HStack(spacing: 0) {
                 ForEach(choices.indices, id: \.self) { i in
                     Button { select(i) } label: {
                         Capsule().fill(Pixon.text.opacity(i == current ? 1 : 0.46))
-                            .frame(width: i == current ? 19 : 6, height: 6)
-                            .frame(width: 30, height: 32).contentShape(Rectangle())
+                            .frame(width: i == current ? 15 : 5, height: 5)
+                            .frame(width: 24, height: 30).contentShape(Rectangle())
                     }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel(choices[i].item.cardTitle)
                         .help(choices[i].item.cardTitle)
                         .accessibilityAddTraits(i == current ? .isSelected : [])
                 }
             }
-            IconAction("chevron.right", "下一部新片", diameter: 30, style: style, size: 13) { select(current + 1) }
+            IconAction("chevron.right", "下一部新片", diameter: 30, style: .plain, size: 12) { select(current + 1) }
         }
-        .frame(height: 39)
-        .background(scheme == .light ? Pixon.base.opacity(0.85) : .clear, in: Capsule())
+        .padding(2)
+        .background(Pixon.base.opacity(0.85), in: RoundedRectangle(cornerRadius: 9))
     }
     private func thumbnails(_ current: Int) -> some View {
         HStack(spacing: 9) {
@@ -241,15 +237,15 @@ struct FeaturedBanner: View {
                     MediaArtwork(url: entry.image(in: model, width: 300),
                                  fallbackURL: entry.image(in: model, poster: true, width: 300),
                                  placeholderNumber: i + 1, ratio: 1.72, radius: 5, pixels: 200)
-                        .frame(width: layout.compact ? 46 : 62)
+                        .frame(width: layout.compact ? 44 : 56)
                         .padding(3)
                         .opacity(i == current ? 1 : 0.65)
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(i == current ? Pixon.text : .clear, lineWidth: 1.5))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(i == current ? Pixon.text.opacity(0.85) : .clear))
                 }.buttonStyle(ClickablePlainButtonStyle()).accessibilityLabel("切换至" + entry.item.cardTitle)
                     .help(entry.item.cardTitle)
                     .accessibilityAddTraits(i == current ? .isSelected : [])
             }
-        }.frame(height: 44)
+        }.frame(height: 38)
     }
 }
 
@@ -260,6 +256,7 @@ private struct HeroBackdrop: View {
     let server: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.libraryLayout) private var layout
     private struct Artwork {
         let url: URL
         let image: CGImage
@@ -283,7 +280,7 @@ private struct HeroBackdrop: View {
         let light = scheme == .light
         GeometryReader { geo in
             // 给单服导航留出独立空间，避免窄窗里标签和刷新键压住人眼。
-            let top = server ? min(54, geo.size.height * 0.19) : 0
+            let top = server ? layout.serverBarHeight : 0
             let size = CGSize(width: geo.size.width * (server ? 0.78 : 0.82), height: geo.size.height - top)
             if let current {
                 focusedImage(current.image, in: size, focus: current.focus)
@@ -292,7 +289,7 @@ private struct HeroBackdrop: View {
                     .overlay(alignment: .top) {
                         if server {
                             LinearGradient(colors: [Pixon.base, .clear], startPoint: .top, endPoint: .bottom)
-                                .frame(height: light ? 54 : 26)
+                                .frame(height: light ? 54 : 40)
                         }
                     }
                     .offset(x: geo.size.width - size.width, y: top)
@@ -304,14 +301,15 @@ private struct HeroBackdrop: View {
             // 浅色下把遮罩集中在文字背后，画面中间的人脸保留原色。
             LinearGradient(stops: light ? [
                 .init(color: Pixon.base, location: 0.22),
-                .init(color: Pixon.base.opacity(0.90), location: 0.36),
-                .init(color: Pixon.base.opacity(0.65), location: 0.48),
-                .init(color: Pixon.base.opacity(0.08), location: 0.60),
-                .init(color: .clear, location: 0.67)
+                .init(color: Pixon.base.opacity(detail ? 0.96 : 0.90), location: 0.36),
+                .init(color: Pixon.base.opacity(detail ? 0.80 : 0.65), location: 0.48),
+                .init(color: Pixon.base.opacity(detail ? 0.20 : 0.08), location: 0.60),
+                .init(color: .clear, location: detail ? 0.72 : 0.67)
             ] : [
                 .init(color: Pixon.base, location: server ? 0.24 : 0.20),
-                .init(color: Pixon.base.opacity(detail ? 0.82 : 0.64), location: 0.35),
-                .init(color: .clear, location: detail ? 0.76 : 0.66)
+                .init(color: Pixon.base.opacity(detail ? 0.9 : 0.82), location: 0.35),
+                .init(color: Pixon.base.opacity(detail ? 0.62 : 0.52), location: 0.46),
+                .init(color: .clear, location: detail ? 0.72 : 0.64)
             ], startPoint: .leading, endPoint: .trailing)
         }
         .overlay {
