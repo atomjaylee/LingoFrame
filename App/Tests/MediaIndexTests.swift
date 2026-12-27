@@ -12,6 +12,29 @@ private func sample(_ id: String, _ name: String, _ type: String, tmdb: String? 
     return item
 }
 
+@Test func searchRetriesOnlyMissingServersAndDiscardsUnrelatedResults() {
+    var results = LibrarySearchResults()
+    let movie = sample("1", "星际穿越", "Movie")
+    #expect(results.begin(term: "星际", scope: nil, online: ["A", "B"]) == ["A", "B"])
+    results.receive([movie], from: "B")
+    results.receive(nil, from: "A")
+    #expect(results.failed == ["A"])
+    #expect(results.begin(term: "星际", scope: nil, online: ["A", "B"]) == ["A"])
+    #expect(results.entries.map(\.serverID) == ["B"])
+    results.receive([movie], from: "A")
+    #expect(results.entries.map(\.serverID) == ["A", "B"])
+    #expect(results.failed.isEmpty)
+    #expect(results.begin(term: "星际", scope: nil, online: ["A"]).isEmpty)
+    #expect(results.entries.map(\.serverID) == ["A"])
+    #expect(results.begin(term: "星际", scope: "B", online: ["A", "B"]) == ["B"])
+    #expect(results.entries.isEmpty)
+    results.receive([], from: "B")
+    #expect(results.begin(term: "星际", scope: "B", online: ["A", "B"]).isEmpty)
+    #expect(results.begin(term: "沙丘", scope: "B", online: ["A", "B"]) == ["B"])
+    #expect(results.begin(term: "", scope: nil, online: ["A", "B"]).isEmpty)
+    #expect(results.entries.isEmpty)
+}
+
 @Test func mediaIndexCombinesOnlyKnownWorksAndKeepsServerVersions() throws {
     let a = sample("a", "星际穿越", "Movie", tmdb: "157336", created: "2024-05-01")
     var b = sample("b", "Interstellar", "Movie", tmdb: "157336", created: "2026-05-01")

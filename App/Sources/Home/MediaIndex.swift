@@ -115,6 +115,32 @@ struct MediaIndex: Sendable {
     }
 }
 
+/// 同一次搜索按服务器保留成功结果。某台重试时，其他来源仍可直接播放。
+struct LibrarySearchResults {
+    private var term = ""
+    private var scope: String?
+    private var servers: [String] = []
+    private var hits: [String: [LibraryMatch]] = [:]
+    private(set) var failed: Set<String> = []
+
+    var entries: [LibraryMatch] { servers.flatMap { hits[$0] ?? [] } }
+
+    mutating func begin(term: String, scope: String?, online: [String]) -> [String] {
+        if term != self.term || scope != self.scope { hits.removeAll() }
+        self.term = term
+        self.scope = scope
+        failed.removeAll()
+        servers = term.isEmpty ? [] : online.filter { scope == nil || $0 == scope }
+        hits = hits.filter { servers.contains($0.key) }
+        return servers.filter { hits[$0] == nil }
+    }
+
+    mutating func receive(_ items: [EmbyItem]?, from serverID: String) {
+        guard let items else { failed.insert(serverID); return }
+        hits[serverID] = items.map { LibraryMatch(serverID: serverID, item: $0) }
+    }
+}
+
 enum UpdateLane: String, CaseIterable, Sendable {
     case shows = "剧集更新", movies = "最新电影", anime = "动漫更新", children = "儿童更新"
 

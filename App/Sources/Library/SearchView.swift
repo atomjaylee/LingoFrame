@@ -9,7 +9,7 @@ struct SearchView: View {
     @Environment(\.libraryLayout) private var layout
     @State private var results: [LibraryMatch] = []
     @State private var isSearching = false
-    @State private var failed = Set<String>()
+    @State private var searchResults = LibrarySearchResults()
     @State private var retryRevision = 0
     @State private var reconnecting = false
     @State private var completed: Request?
@@ -32,7 +32,7 @@ struct SearchView: View {
         let current = request
         let limited = model.server(current.scope)
         let targets = model.servers.filter { limited == nil || $0.id == limited?.id }
-        let unavailable = targets.filter { $0.state == .offline || failed.contains($0.id) }
+        let unavailable = targets.filter { $0.state == .offline || searchResults.failed.contains($0.id) }
         let connecting = reconnecting || targets.contains { $0.state == .idle }
         let sentences = matchingSentences(current)
         let emptyResult = !current.term.isEmpty && results.isEmpty && sentences.isEmpty && !isSearching && completed == current
@@ -57,7 +57,7 @@ struct SearchView: View {
                     Text("正在连接服务器…")
                 } else if !unavailable.isEmpty && !emptyResult {
                     Button { retry(unavailable) } label: {
-                        Label(unavailable.map(\.name).joined(separator: "、") + " 未连接，重试", systemImage: "wifi.slash")
+                        Label(unavailable.map(\.name).joined(separator: "、") + " 搜索失败，重试", systemImage: "arrow.clockwise")
                     }.foregroundStyle(Pixon.accent)
                 }
             }
@@ -95,7 +95,7 @@ struct SearchView: View {
                     }
                 }.padding(.bottom, 42)
             }
-            .id(current).scrollIndicators(.never)
+            .id([current.term, current.scope]).scrollIndicators(.never)
         }
         .padding(.horizontal, layout.pad)
         .background(Pixon.base)
@@ -121,7 +121,7 @@ struct SearchView: View {
     // 以按下回车这一刻的结果为准，输入框刚出现时查询可能还没有完成。
     private func openSingleResult() {
         let current = request
-        guard !current.term.isEmpty, completed == current, !isSearching, !reconnecting, failed.isEmpty,
+        guard !current.term.isEmpty, completed == current, !isSearching, !reconnecting, searchResults.failed.isEmpty,
               results.count == 1, let match = results.first, matchingSentences(current).isEmpty else { return }
         let targets = model.servers.filter { current.scope == nil || $0.id == current.scope }
         guard !targets.isEmpty, targets.allSatisfy({ $0.state == .online }) else { return }
@@ -218,27 +218,24 @@ struct SearchView: View {
     private func search(_ input: Request) async {
         guard !Task.isCancelled, completed != input else { return }
         completed = nil
-        results = []
-        failed = []
+        let pending = searchResults.begin(term: input.term, scope: input.scope, online: input.online)
+        results = browse.preferredResults(searchResults.entries)
         isSearching = !input.term.isEmpty
         defer { if !Task.isCancelled && request == input { isSearching = false } }
         guard !input.term.isEmpty else { return }
-        do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
-        let targets = model.servers.filter { input.online.contains($0.id) && (input.scope == nil || input.scope == $0.id) }
+        if results.isEmpty && !pending.isEmpty {
+            do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+        }
+        let targets = model.servers.filter { pending.contains($0.id) }
         await withTaskGroup(of: (String, [EmbyItem]?).self) { group in
             for server in targets {
                 let id = server.id, client = server.client
                 group.addTask { (id, try? await client.search(input.term)) }
             }
-            var hits: [String: [EmbyItem]] = [:]
             for await (id, items) in group {
                 guard !Task.isCancelled && request == input else { group.cancelAll(); return }
-                if let items { hits[id] = items }
-                else { failed.insert(id) }
-                let entries = targets.flatMap { source in
-                    (hits[source.id] ?? []).map { LibraryMatch(serverID: source.id, item: $0) }
-                }
-                results = browse.preferredResults(entries)
+                searchResults.receive(items, from: id)
+                results = browse.preferredResults(searchResults.entries)
             }
         }
         if !Task.isCancelled && request == input { completed = input }
