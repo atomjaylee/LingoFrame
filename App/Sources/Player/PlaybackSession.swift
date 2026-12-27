@@ -145,6 +145,7 @@ final class PlaybackSession {
     private(set) var stream: ResolvedStream?
     private(set) var siblings: [EmbyItem] = []
     private var nextSeason: [EmbyItem] = []
+    private var previousFinale: EmbyItem?
     private(set) var localURL: URL?
     private(set) var discMenu: DiscMenuPlayer?
     private(set) var openingDiscMenu = false
@@ -345,13 +346,17 @@ final class PlaybackSession {
     private func load(_ request: PlayRequest, prepared: PreparedPlayback? = nil, from position: Double?) async {
         let generation = beginLoad()
         // 同季换集先用已有条目切换按钮，完整详情和进度仍以新请求为准。
-        let season = nextSeason.first?.id == request.resource?.itemID ? nextSeason : siblings
+        let crossing = !nextSeason.isEmpty && nextSeason.first?.id == request.resource?.itemID
+        let season = crossing ? nextSeason : siblings
+        // 只保留本次跨季的来路，不为直接打开新一季额外查询整部剧。
+        let finale = crossing ? item : previousFinale
         let target = season.first { $0.id == request.resource?.itemID }
         finishCurrent()
         guard generation == loadGeneration else { return }
         if let target {
             item = target
             siblings = season
+            previousFinale = finale
         }
         lastRequest = request
         restartPosition = position
@@ -406,7 +411,10 @@ final class PlaybackSession {
                 stream = try client.resolveOriginalStream(itemID: itemID, info: info)
             }
             self.stream = stream
-            if item.seasonId != target?.seasonId || item.seriesId != target?.seriesId { siblings = [] }
+            if item.seasonId != target?.seasonId || item.seriesId != target?.seriesId {
+                siblings = []
+                previousFinale = nil
+            }
             refreshEpisodes(for: item, generation: generation)
             let start = position ?? studyPosition ?? (resume ? hit?.startAt ?? item.resumePositionSeconds : nil)
             loadSubtitles(source: stream.mediaSource)
@@ -550,6 +558,7 @@ final class PlaybackSession {
         item = nil
         siblings = []
         nextSeason = []
+        previousFinale = nil
         episodesTask?.cancel()
         episodesTask = nil
         stream = nil
@@ -1081,8 +1090,8 @@ final class PlaybackSession {
     }
 
     var previousItem: EmbyItem? {
-        guard let item, let i = siblings.firstIndex(where: { $0.id == item.id }), i > 0 else { return nil }
-        return siblings[i - 1]
+        guard let item, let i = siblings.firstIndex(where: { $0.id == item.id }) else { return nil }
+        return i > 0 ? siblings[i - 1] : previousFinale
     }
 
     // MARK: 控制

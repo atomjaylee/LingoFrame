@@ -108,6 +108,12 @@ private final class TestServer: Sendable {
             reply("200 OK", Data("1\n00:00:00,000 --> 00:00:01,000\nRun.\n\n2\n00:00:01,000 --> 00:00:05,500\nKeep going.".utf8))
         } else if path.hasSuffix("/PlaybackInfo") {
             reply("200 OK", Data(#"{"PlaySessionId":"play","MediaSources":[{"Id":"source","Container":"mkv","SupportsDirectPlay":true}]}"#.utf8))
+        } else if path.hasSuffix("/Shows/show/Seasons") {
+            reply("200 OK", Data(#"{"Items":[{"Id":"s1","IndexNumber":1},{"Id":"s2","IndexNumber":2}]}"#.utf8))
+        } else if path.hasSuffix("/Shows/show/Episodes"), request.contains("SeasonId=s2") {
+            reply("200 OK", Data(#"{"Items":[{"Id":"season-opener","Type":"Episode","SeriesId":"show","SeasonId":"s2"}]}"#.utf8))
+        } else if path.hasSuffix("/Items/season-opener") {
+            reply("200 OK", Data(#"{"Id":"season-opener","Type":"Episode","SeriesId":"show","SeasonId":"s2","RunTimeTicks":60000000}"#.utf8))
         } else if path.hasSuffix("/Shows/show/Episodes") {
             let saved = reports.withLock { $0.contains("FirstEpisodeSaved") }
             episodeLists.withLock { $0.append(saved) }
@@ -386,6 +392,21 @@ struct PlaybackSessionTests {
             await PlaybackSession.pendingReport?.value
             try #require(server.episodeLists.withLock { $0 } == [false, true])
             try await wait { session.previousItem?.isPlayed == true }
+        }
+    }
+
+    @Test func crossingSeasonsKeepsTheFinaleUntilLeavingTheShow() async throws {
+        try await withMovie { session, _ in
+            await session.play(itemID: "second-episode", resume: false)
+            try await wait { session.nextItem?.id == "season-opener" }
+            #expect(session.previousItem?.id == "first-episode")
+            await session.play(itemID: "season-opener", resume: true)
+            try await wait { session.siblings.first?.id == "season-opener" }
+            #expect(session.previousItem?.id == "second-episode")
+            await session.play(itemID: "movie", resume: false)
+            await session.play(itemID: "season-opener", resume: true)
+            try await wait { session.siblings.first?.id == "season-opener" }
+            #expect(session.previousItem == nil)
         }
     }
 
