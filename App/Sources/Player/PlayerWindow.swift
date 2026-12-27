@@ -1338,8 +1338,11 @@ private struct Scrubber: View {
                     dragValue = min(max(g.location.x / width, 0), 1) * duration
                 }
                 .onEnded { gesture in
-                    let target = min(max(gesture.location.x / width, 0), 1) * duration
+                    let position = min(max(gesture.location.x / width, 0), 1)
+                    let target = position * duration
                     dragValue = target
+                    // 按住鼠标时可能没有新的悬停事件，松手后不能再显示拖动起点。
+                    hoverPosition = CGRect(origin: .zero, size: geo.size).contains(gesture.location) ? position : nil
                     // 缓存区点按可加速续播，普通视频和蓝光都按选中的时间定位。
                     let dragged = abs(gesture.translation.width) >= 3
                     seekTask = Task {
