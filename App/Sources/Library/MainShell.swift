@@ -321,7 +321,7 @@ private struct Sidebar: View {
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
 
-    private var rowHeight: CGFloat { layout.height <= 680 ? 34 : layout.height <= 755 ? 37 : 41 }
+    private var rowHeight: CGFloat { condensed ? 32 : 35 }
     private var condensed: Bool { layout.height < 756 }
 
     var body: some View {
@@ -332,47 +332,46 @@ private struct Sidebar: View {
                 if !collapsed { Spacer(); sidebarToggle }
             }
             .frame(maxWidth: .infinity)
-            .padding(.leading, collapsed ? 0 : 6)
-            .frame(height: condensed ? 44 : 53)
+            .padding(.leading, collapsed ? 0 : 8)
+            .frame(height: condensed ? 44 : 48)
             if collapsed { sidebarToggle.frame(maxWidth: .infinity).padding(.bottom, 4) }
             Button { browse.select(.home) } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Image(nsImage: NSApp.applicationIconImage)
-                        .resizable().scaledToFit().frame(width: condensed ? 36 : 42, height: condensed ? 36 : 42)
+                        .resizable().scaledToFit().frame(width: 32, height: 32)
                     if !collapsed {
-                        Text("Pixon").font(.system(size: 22, weight: .bold)).tracking(-0.7)
+                        Text("Pixon").font(.system(size: 18, weight: .semibold)).tracking(-0.35)
                     }
                 }
             }.buttonStyle(ClickablePlainButtonStyle())
                 .accessibilityLabel("Pixon 首页")
                 .frame(maxWidth: collapsed ? .infinity : nil)
-                .padding(.leading, collapsed ? 0 : 7)
-                .padding(.top, condensed ? 2 : 6).padding(.bottom, condensed ? 14 : 22)
+                .padding(.leading, collapsed ? 0 : 6)
+                .padding(.top, condensed ? 2 : 5).padding(.bottom, condensed ? 10 : 15)
 
             let searchLabel = browse.scope.flatMap { model.server($0)?.name }.map { "搜索 " + $0 } ?? "搜索全部"
             Button { browse.search() } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 14))
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 13)).frame(width: 20)
                     if !collapsed {
                         Text(searchLabel).font(.system(size: 13)).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Text("⌘ K").font(.system(size: 11))
+                        Text("⌘K").font(.system(size: 11, weight: .medium))
                     }
                 }
                 .foregroundStyle(browse.path.contains(.search) ? Pixon.text : Pixon.muted)
-                .padding(.horizontal, collapsed ? 0 : 11)
-                .frame(maxWidth: .infinity).frame(height: layout.height <= 680 ? 30 : 35)
-                .background(Pixon.control, in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(browse.path.contains(.search) ? Pixon.muted : Pixon.line))
+                .padding(.horizontal, collapsed ? 0 : 10)
+                .frame(maxWidth: .infinity).frame(height: 32)
+                .background(browse.path.contains(.search) ? Pixon.hover : Pixon.control, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(browse.path.contains(.search) ? Pixon.muted : .clear))
                 .contentShape(Rectangle())
             }.buttonStyle(ClickablePlainButtonStyle())
                 .keyboardShortcut("k", modifiers: .command)
                 .accessibilityLabel(searchLabel).help(searchLabel + "  ⌘K")
-                .padding(.horizontal, collapsed ? 0 : 4)
-                .padding(.bottom, layout.height <= 680 ? 10 : condensed ? 16 : 23)
+                .padding(.bottom, condensed ? 10 : 14)
 
             ScrollView {
-                VStack(spacing: 3) {
+                VStack(spacing: 2) {
                     row("首页", "house", .home)
                     row("全部媒体库", "square.grid.2x2", .library)
                     group("Emby", canAdd: true)
@@ -402,7 +401,7 @@ private struct Sidebar: View {
             row("设置", "gearshape", .settings)
         }
         .buttonStyle(ClickablePlainButtonStyle())
-        .padding(.horizontal, collapsed ? 8 : 14).padding(.bottom, 17)
+        .padding(.horizontal, collapsed ? 8 : 12).padding(.bottom, 12)
         .background(Pixon.sidebar)
         .overlay(alignment: .trailing) { Rectangle().fill(Pixon.line).frame(width: 1) }
         .frame(maxHeight: .infinity)
@@ -422,13 +421,13 @@ private struct Sidebar: View {
             Rectangle().fill(Pixon.line).frame(height: 1).padding(8)
         } else {
             HStack {
-                Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Pixon.muted)
+                Text(title).font(.system(size: 12, weight: .medium)).tracking(0.35).foregroundStyle(Pixon.muted)
                 Spacer()
                 if canAdd {
                     IconAction("plus", "添加 Emby 服务器", diameter: 25, size: 14) { browse.showAdd = true }
                 }
             }
-            .padding(.leading, 14).padding(.trailing, 5)
+            .padding(.leading, 10).padding(.trailing, 4)
             .frame(height: condensed ? 19 : 24)
             .padding(.top, layout.height <= 680 ? 8 : condensed ? 13 : 18)
             .padding(.bottom, 3)
@@ -448,7 +447,7 @@ private struct Sidebar: View {
 
     @ViewBuilder private func connectionMark(_ server: ServerConnection) -> some View {
         switch server.state {
-        case .online: Circle().fill(Pixon.online).frame(width: 7, height: 7)
+        case .online: Circle().fill(Pixon.online).frame(width: 6, height: 6)
         case .idle: Circle().strokeBorder(Pixon.muted, lineWidth: 1.5).frame(width: 8, height: 8)
         case .offline: Image(systemName: "minus.circle.fill").font(.system(size: 10)).foregroundStyle(Pixon.muted)
         }
@@ -456,15 +455,19 @@ private struct Sidebar: View {
 
     private func rowContent(_ title: String, icon: String = "", selected: Bool, count: Int = 0,
                             server: ServerConnection? = nil) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 9) {
             if let server {
-                ServerIcon(server: server, size: collapsed ? 25 : 22)
+                ServerIcon(server: server, size: collapsed ? 23 : 20)
                     .overlay(alignment: .bottomTrailing) {
                         if collapsed { connectionMark(server).padding(2).background(Pixon.sidebar, in: Circle()).offset(x: 4, y: 4) }
                     }
-            } else { Image(systemName: icon).font(.system(size: collapsed ? 16 : 15)).frame(width: 22) }
+            } else {
+                Image(systemName: icon).font(.system(size: collapsed ? 16 : 14)).frame(width: 20)
+                    .foregroundStyle(selected ? Pixon.text : Pixon.muted)
+            }
             if !collapsed {
-                Text(title).font(.system(size: 14, weight: selected ? .semibold : .regular)).lineLimit(1)
+                Text(title).font(.system(size: 14, weight: selected ? .medium : .regular)).lineLimit(1)
+                    .foregroundStyle(Pixon.text.opacity(selected ? 1 : 0.86))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if count > 0 { Text("\(count)").font(.system(size: 12)).foregroundStyle(Pixon.muted) }
                 if let server {
@@ -476,10 +479,10 @@ private struct Sidebar: View {
                 }
             }
         }
-        .padding(.horizontal, collapsed ? 0 : 14)
+        .padding(.horizontal, collapsed ? 0 : 10)
         .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
-        .frame(height: rowHeight + (server != nil ? 3 : 0))
-        .background(selected ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .frame(height: rowHeight)
+        .background(selected ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())
         .modifier(SidebarHover())
     }
@@ -488,8 +491,9 @@ private struct Sidebar: View {
 private struct SidebarHover: ViewModifier {
     @State private var over = false
     func body(content: Content) -> some View {
-        content.background(over ? Pixon.control : .clear, in: RoundedRectangle(cornerRadius: 9))
+        content.background(over ? Pixon.control : .clear, in: RoundedRectangle(cornerRadius: 7))
             .onHover { over = $0 }
+            .hoverTransition(value: over)
     }
 }
 
@@ -499,7 +503,7 @@ struct ServerIcon: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         let index = model.servers.firstIndex(where: { $0.id == server.id }) ?? 0
-        let colors = ["#614831", "#25465b", "#544166", "#36514b"]
+        let colors = ["#554940", "#394953", "#4e4658", "#3c504b"]
         Text(String(server.name.prefix(1)).uppercased())
             .font(.system(size: size * 0.53, weight: .semibold)).foregroundStyle(.white)
             .frame(width: size, height: size)
