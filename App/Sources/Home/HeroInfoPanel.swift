@@ -252,16 +252,29 @@ private struct HeroBackdrop: View {
     private var current: Artwork? {
         if let artwork, urls.contains(artwork.url) { return artwork }
         guard let url = urls.first, let image = ImagePipeline.shared.cachedBackdrop(for: url) else { return nil }
+        if server {
+            guard let focus = BackdropFocus.server.cachedPoint(for: url) else { return nil }
+            return Artwork(url: url, image: image.cgImage, focus: focus)
+        }
         return Artwork(url: url, image: image.cgImage, focus: detail ? BackdropFocus.shared.cachedPoint(for: url) : nil)
     }
 
     var body: some View {
         GeometryReader { geo in
-            let size = CGSize(width: geo.size.width * (server ? 0.78 : 0.82), height: geo.size.height)
+            // 给单服导航留出独立空间，避免窄窗里标签和刷新键压住人眼。
+            let top = server ? min(54, geo.size.height * 0.19) : 0
+            let size = CGSize(width: geo.size.width * (server ? 0.78 : 0.82), height: geo.size.height - top)
             if let current {
                 focusedImage(current.image, in: size, focus: current.focus)
                     .frame(width: size.width, height: size.height, alignment: .topLeading)
-                    .clipped().offset(x: geo.size.width - size.width)
+                    .clipped()
+                    .overlay(alignment: .top) {
+                        if server {
+                            LinearGradient(colors: [Pixon.black, .clear], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 26)
+                        }
+                    }
+                    .offset(x: geo.size.width - size.width, y: top)
                     .id(current.url).transition(.opacity)
             }
         }
@@ -276,8 +289,8 @@ private struct HeroBackdrop: View {
         .overlay {
             LinearGradient(stops: [
                 .init(color: Pixon.black, location: 0),
-                .init(color: Pixon.black.opacity(0.41), location: 0.19),
-                .init(color: .clear, location: server ? 0.44 : 0.56)
+                .init(color: Pixon.black.opacity(0.41), location: server ? 0.10 : 0.19),
+                .init(color: .clear, location: server ? 0.26 : 0.56)
             ], startPoint: .bottom, endPoint: .top)
         }
         .accessibilityHidden(true)
@@ -287,10 +300,15 @@ private struct HeroBackdrop: View {
                 guard !Task.isCancelled else { return }
                 guard let loaded else { continue }
                 if artwork?.url != candidate {
-                    let focus = detail ? BackdropFocus.shared.cachedPoint(for: candidate) : nil
+                    let focus = server ? await BackdropFocus.server.point(for: loaded.cgImage, url: candidate)
+                                       : detail ? BackdropFocus.shared.cachedPoint(for: candidate) : nil
+                    guard !Task.isCancelled else { return }
                     withAnimation(reduceMotion || artwork == nil ? nil : .easeInOut(duration: 0.18)) {
                         artwork = Artwork(url: candidate, image: loaded.cgImage, focus: focus)
                     }
+                }
+                if server, let nextURL, let next = ImagePipeline.shared.cachedBackdrop(for: nextURL) {
+                    _ = await BackdropFocus.server.point(for: next.cgImage, url: nextURL)
                 }
                 // 后台为详情准备人脸取景，识别结果不再挪动已经看见的画面。
                 _ = await BackdropFocus.shared.point(for: loaded.cgImage, url: candidate)
@@ -309,10 +327,11 @@ private struct HeroBackdrop: View {
             min(max(container * target - focus * length, container - length), 0)
         }
         let x = offset(Self.target.x, focus?.x ?? 0.5, length: width, container: size.width)
-        // 单服横幅更矮，少裁上方，给人物头部留出和首页相近的空间。
-        let base: CGFloat = server ? 0.10 : detail ? 0.29 : 0.17
-        let preferred = (size.height - height) * base
+        // 单服横幅更矮，较高的剧照也要露出原图中线下方的主体。
+        let preferred = server ? min((size.height - height) * 0.10, size.height - height * 0.60)
+                               : (size.height - height) * (detail ? 0.29 : 0.17)
         let y = focus.map {
+            if server { return min(preferred, offset(0.48, $0.y, length: height, container: size.height)) }
             let detected = offset(Self.target.y, $0.y, length: height, container: size.height)
             return min(preferred + 14, max(preferred - 14, detected))
         } ?? preferred
