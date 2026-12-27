@@ -35,6 +35,7 @@ private struct EditionDetail: View {
     @State private var seasons: [EmbyItem] = []
     @State private var seasonID: String?
     @State private var episodes: [EmbyItem] = []
+    @State private var loadingEpisodes = true
     @State private var selectedBlock: Int?
     @State private var firstEpisode: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -215,22 +216,23 @@ private struct EditionDetail: View {
     }
 
     private var lower: some View {
-        VStack(alignment: .leading, spacing: 26) {
+        let waiting = match != nil && isSeries && loadingEpisodes
+        return VStack(alignment: .leading, spacing: 26) {
             if let match {
                 if isSeries { episodeList }
-                if let item = preheatItem {
+                if !waiting, let item = preheatItem {
                     resourceRow(item, on: match.serverID)
                     if showSources, let sources = sourceInfo?.mediaSources, !sources.isEmpty {
                         MediaVersionInfo(sources: sources, serverName: server?.name ?? "Emby", sourceID: $sourceID)
                     }
                 }
-                related(match)
+                if !waiting { related(match) }
             } else {
                 Text("暂未入库").font(.title2.bold())
                 Text("已连接的媒体库中还没有这部作品。").foregroundStyle(Pixon.muted)
                 if isSeries, let seasons = info?.seasons, !seasons.isEmpty { tmdbSeasons(seasons) }
             }
-            if let cast = info?.cast, !cast.isEmpty { castRow(cast) }
+            if !waiting, let cast = info?.cast, !cast.isEmpty { castRow(cast) }
         }.padding(.horizontal, layout.pad).padding(.top, 11).padding(.bottom, 52)
     }
 
@@ -245,7 +247,9 @@ private struct EditionDetail: View {
             Image(systemName: "film").font(.title3)
             VStack(alignment: .leading, spacing: 4) {
                 Text([server?.name, item.sequenceText].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 15, weight: .semibold))
-                if !lines.isEmpty { Text(lines).lineLimit(1).foregroundStyle(Pixon.muted).font(.system(size: 13)) }
+                if isSeries || !lines.isEmpty {
+                    Text(lines.isEmpty ? " " : lines).lineLimit(1).foregroundStyle(Pixon.muted).font(.system(size: 13))
+                }
             }
             Spacer()
             if firstSource != nil {
@@ -297,7 +301,13 @@ private struct EditionDetail: View {
                     HStack(spacing: 7) {
                         ForEach(seasons) { season in
                             Button(season.displayName) {
-                                if seasonID != season.id { episodes = []; seasonID = season.id; selectedBlock = nil; firstEpisode = nil }
+                                if seasonID != season.id {
+                                    loadingEpisodes = true
+                                    episodes = []
+                                    seasonID = season.id
+                                    selectedBlock = nil
+                                    firstEpisode = nil
+                                }
                             }.buttonStyle(PixonButton(season.id == seasonID ? .selected : .filled, height: 30, size: 13))
                                 .accessibilityAddTraits(season.id == seasonID ? .isSelected : [])
                         }
@@ -316,8 +326,16 @@ private struct EditionDetail: View {
                             .disabled(first >= last)
                     }
                 }
-            }
-            if episodes.count > 30 {
+            }.frame(minHeight: 32)
+            if loadingEpisodes {
+                // 分集未返回前先留出选集区，不让下方的可点击内容先出现再整排跳位。
+                HStack(spacing: layout.gap) {
+                    ForEach(0..<pageSize, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 10).fill(Pixon.control).aspectRatio(16 / 9, contentMode: .fit)
+                    }
+                }
+                .overlay { ProgressView("正在读取分集…").controlSize(.small) }
+            } else if episodes.count > 30 {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(0..<((episodes.count + 29) / 30), id: \.self) { i in
@@ -335,7 +353,13 @@ private struct EditionDetail: View {
                     }
                 }
             } else if episodesFailed {
-                Button("分集读取失败，点按重试") { Task { await loadEpisodes() } }.buttonStyle(PixonButton())
+                Button("分集读取失败，点按重试") {
+                    Task {
+                        loadingEpisodes = true
+                        if seasonID == nil { await loadSeasons() }
+                        else { await loadEpisodes() }
+                    }
+                }.buttonStyle(PixonButton())
             } else if !episodes.isEmpty {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: layout.gap) {
@@ -345,6 +369,8 @@ private struct EditionDetail: View {
                 .scrollIndicators(.never).fixedSize(horizontal: false, vertical: true)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $firstEpisode, anchor: .leading)
+            } else {
+                Text("暂无可播放的分集").foregroundStyle(Pixon.muted)
             }
         }
     }
@@ -463,11 +489,18 @@ private struct EditionDetail: View {
     }
 
     private func loadSeasons() async {
-        guard let client, let item = match?.item else { return }
+        guard let client, let item = match?.item else { loadingEpisodes = false; return }
         do {
             let loaded = try await client.seasons(of: item.id)
             guard !Task.isCancelled, match?.item.id == item.id else { return }
             seasons = loaded
+            if loaded.isEmpty {
+                seasonID = nil
+                episodes = []
+                episodesFailed = false
+                loadingEpisodes = false
+                return
+            }
             if !loaded.contains(where: { $0.id == seasonID }) {
                 selectedBlock = nil
                 firstEpisode = nil
@@ -477,12 +510,17 @@ private struct EditionDetail: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
+            if seasonID == nil {
+                loadingEpisodes = false
+                episodesFailed = true
+            }
             errorMessage = error.localizedDescription
         }
     }
 
     private func loadEpisodes() async {
         guard let client, let item = match?.item, isSeries, let seasonID else { return }
+        defer { if !Task.isCancelled, self.seasonID == seasonID { loadingEpisodes = false } }
         do {
             let loaded = try await client.episodes(of: item.id, season: seasonID)
             guard !Task.isCancelled, self.seasonID == seasonID else { return }
