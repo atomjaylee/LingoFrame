@@ -12,6 +12,7 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     var summary: String?
     var description: String?
     var url: URL?
+    var fallbackURL: URL?
     var nextURL: URL?
     var server: ServerConnection?
     var quality: MediaSummary?
@@ -42,7 +43,7 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
         let small = style == .server || layout.height <= 720
         let isDetail = style == .detail
         ZStack(alignment: .bottomLeading) {
-            HeroBackdrop(url: url, nextURL: nextURL, detail: isDetail, server: style == .server)
+            HeroBackdrop(url: url, fallbackURL: fallbackURL, nextURL: nextURL, detail: isDetail, server: style == .server)
             VStack(alignment: .leading, spacing: 0) {
                 if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
                     Text(original.uppercased()).font(.system(size: small ? 12 : 13, weight: .semibold))
@@ -138,7 +139,7 @@ struct FeaturedBanner: View {
     let server: Bool
     @Binding var chosen: String?
     @State private var info: EmbyItem?
-    @State private var details: TMDBTitle?
+    @State private var details: (ref: TMDBRef, title: TMDBTitle?)?
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
@@ -150,14 +151,21 @@ struct FeaturedBanner: View {
             let title = browse.index.parent(of: source)
             let item = info.flatMap { $0.id == source.item.id ? $0 : nil } ?? source.item
             let meta = title.item.kind == .series ? title.item : item
-            let tmdb = details?.ref == title.item.tmdbRef ? details : nil
-            let url = title.image(in: model, width: 2560)
+            let ref = title.item.tmdbRef
+            let tmdb = details?.ref == ref ? details?.title : nil
+            let client = model.server(title.serverID)?.client
+            let url = client?.imageURL(for: title.item, type: .backdrop, maxWidth: 2560)
+                ?? client?.imageURL(for: title.item, type: .thumb, maxWidth: 2560)
+            // 只有竖海报时先等横图查询结束，避免先放大海报再换成剧照。
+            let waiting = model.tmdb != nil && ref != nil && details?.ref != ref
+            let fallback = model.tmdb?.imageURL(tmdb?.backdropPath, size: .original)
+                ?? (waiting ? nil : title.image(in: model, poster: true, width: 2560))
             let next = choices[(i + 1) % choices.count]
             let height: CGFloat = server ? (layout.compact ? 36 : 39) : 44
             let quality = MediaSummary(source: item.mediaSources?.first)
             HeroInfoPanel(style: server ? .server : .home, name: title.item.cardTitle,
                           original: meta.originalTitle ?? tmdb?.originalTitle,
-                          summary: meta.metadata, url: model.tmdb?.imageURL(tmdb?.backdropPath, size: .original) ?? url,
+                          summary: meta.metadata, url: url, fallbackURL: fallback,
                           nextURL: choices.count > 1 ? browse.index.parent(of: next).image(in: model, width: 2560) : nil,
                           server: server ? nil : model.server(source.serverID), quality: quality) {
                 if source.item.isPlayable { HeroPlayButton(source: source, height: height) }
@@ -179,10 +187,10 @@ struct FeaturedBanner: View {
                 let data = try? await client.item(source.item.id)
                 guard !Task.isCancelled else { return }
                 info = data
-                if let tmdb = model.tmdb, let ref = title.item.tmdbRef {
+                if let tmdb = model.tmdb, let ref {
                     let detail = try? await tmdb.details(ref)
                     guard !Task.isCancelled else { return }
-                    details = detail
+                    details = (ref, detail)
                 }
             }
             .onChange(of: choices.first?.id) { chosen = nil }
@@ -230,6 +238,7 @@ struct FeaturedBanner: View {
 
 private struct HeroBackdrop: View {
     let url: URL?
+    let fallbackURL: URL?
     let nextURL: URL?
     let detail: Bool
     let server: Bool
@@ -265,20 +274,27 @@ private struct HeroBackdrop: View {
             ], startPoint: .bottom, endPoint: .top)
         }
         .accessibilityHidden(true)
-        .task(id: [url, nextURL]) {
-            guard let url else { artwork = nil; artworkURL = nil; return }
-            let loaded = try? await ImagePipeline.shared.backdrop(for: url, next: nextURL)
-            guard !Task.isCancelled else { return }
-            // 首帧直接按设计稿的焦点展示。人脸识别较慢时也不阻挡出图。
-            guard let loaded else { artwork = nil; artworkURL = nil; return }
-            withAnimation(reduceMotion || artwork == nil ? nil : .easeInOut(duration: 0.18)) {
-                artwork = loaded
-                artworkURL = url
-                focus = nil
+        .task(id: [url, fallbackURL, nextURL]) {
+            // 资料晚到时只补缺图。预加载下一张仍交给图片管线，当前图不用重新取景。
+            for candidate in [url, fallbackURL].compactMap({ $0 }) {
+                let loaded = try? await ImagePipeline.shared.backdrop(for: candidate, next: nextURL)
+                guard !Task.isCancelled else { return }
+                guard let loaded else { continue }
+                if !detail, artworkURL == candidate { return }
+                withAnimation(reduceMotion || artwork == nil ? nil : .easeInOut(duration: 0.18)) {
+                    artwork = loaded
+                    artworkURL = candidate
+                    focus = nil
+                }
+                // 首页和单服大图固定首帧的取景位置，避免显示后再上下平移。
+                guard detail else { return }
+                let point = await BackdropFocus.shared.point(for: loaded.cgImage, url: candidate)
+                guard !Task.isCancelled, artworkURL == candidate else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { focus = point }
+                return
             }
-            let point = await BackdropFocus.shared.point(for: loaded.cgImage, url: url)
-            guard !Task.isCancelled, artworkURL == url else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { focus = point }
+            artwork = nil
+            artworkURL = nil
         }
     }
 
@@ -291,11 +307,13 @@ private struct HeroBackdrop: View {
             min(max(container * target - focus * length, container - length), 0)
         }
         let x = offset(Self.target.x, focus?.x ?? 0.5, length: width, container: size.width)
-        let base: CGFloat = server ? 0.37 : detail ? 0.29 : 0.17
+        // 单服横幅更矮，少裁上方，给人物头部留出和首页相近的空间。
+        let base: CGFloat = server ? 0.10 : detail ? 0.29 : 0.17
         let preferred = (size.height - height) * base
-        let detected = offset(Self.target.y, focus?.y ?? base, length: height, container: size.height)
-        // 不让高对比背景或片中字幕把人物推入顶部导航。
-        let y = focus == nil ? preferred : min(preferred + 14, max(preferred - (server ? 3 : 14), detected))
+        let y = focus.map {
+            let detected = offset(Self.target.y, $0.y, length: height, container: size.height)
+            return min(preferred + 14, max(preferred - 14, detected))
+        } ?? preferred
         return Image(decorative: image, scale: 1)
             .resizable()
             .frame(width: width, height: height)
