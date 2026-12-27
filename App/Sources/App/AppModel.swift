@@ -260,6 +260,11 @@ final class AppModel {
     }
 
     func showPlayer(_ request: PlayRequest, using _: OpenWindowAction) {
+        if case .emby(let serverID, let itemID, true) = request,
+           activeSession?.isWatching(serverID: serverID, itemID: itemID) == true {
+            PlayerWindowController.shared.show(model: self)
+            return
+        }
         // 详情页预热请求可能还在网络途中；先失效，避免它回来后覆盖用户刚点开的集数。
         preparationGeneration &+= 1
         let recent = history.take(request)

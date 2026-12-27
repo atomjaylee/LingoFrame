@@ -261,6 +261,12 @@ final class PlaybackSession {
         return false
     }
 
+    /// 仅普通观影可直接唤回。学习、原盘菜单和花絮各自保留原来的进入方式。
+    func isWatching(serverID: String, itemID: String) -> Bool {
+        self.serverID == serverID && item?.id == itemID && !isStudyPlayback
+            && engine.state.isActive && engine.isPlayingFeature && discMenu == nil && !openingDiscMenu
+    }
+
     // MARK: 开始与结束
 
     func start(_ request: PlayRequest, prepared: PreparedPlayback? = nil) async {

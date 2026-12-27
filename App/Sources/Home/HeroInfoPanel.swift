@@ -114,12 +114,13 @@ struct HeroPlayButton: View {
     var height: CGFloat = 44
     var body: some View {
         let item = source.item
-        let watched = item.watchPosition
-        let label = item.isPlayed ? "重新播放" : watched != nil ? "继续播放" : "播放"
+        let opened = model.activeSession?.isWatching(serverID: source.serverID, itemID: item.id) == true
+        let watched = opened ? TimeFormat.clock(model.playbackEngine.currentTime) : item.watchPosition
+        let label = opened ? "返回播放器" : item.isPlayed ? "重新播放" : watched != nil ? "继续播放" : "播放"
         let position = [item.sequenceText, watched].compactMap { $0 }.joined(separator: " · ")
         Button { source.play(in: model, openWindow: openWindow) } label: {
             HStack(spacing: 10) {
-                Image(systemName: "play").font(.system(size: 14, weight: .semibold))
+                Image(systemName: opened ? "macwindow" : "play").font(.system(size: 14, weight: .semibold))
                 Text(label)
                 if !position.isEmpty {
                     Rectangle().fill(.black.opacity(0.2)).frame(width: 1, height: 17)

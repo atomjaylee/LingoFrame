@@ -321,6 +321,20 @@ struct PlaybackSessionTests {
         }
     }
 
+    @Test func onlyTheSameOpenMovieReturnsToTheExistingPlayer() async throws {
+        try await withMovie { session, _ in
+            try await wait { session.engine.state == .playing && session.engine.currentTime > 0.2 }
+            #expect(session.isWatching(serverID: "test", itemID: "movie"))
+            #expect(!session.isWatching(serverID: "other", itemID: "movie"))
+            #expect(!session.isWatching(serverID: "test", itemID: "next"))
+            session.engine.pause()
+            try await wait { session.engine.state == .paused }
+            #expect(session.isWatching(serverID: "test", itemID: "movie"))
+            await session.start(.study(serverID: "test", itemID: "movie", position: nil))
+            #expect(!session.isWatching(serverID: "test", itemID: "movie"))
+        }
+    }
+
     @Test func immediateCloseAfterSkipSavesRequestedPosition() async throws {
         try await withMovie { session, server in
             try await wait { session.engine.currentTime > 0.3 && session.engine.state == .playing }
