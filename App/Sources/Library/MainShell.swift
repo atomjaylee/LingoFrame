@@ -112,7 +112,7 @@ struct MainShell: View {
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
         switch route {
-        case .detail(let target): ItemDetailView(target: target)
+        case .detail(let target): ItemDetailView(target: target).id(target)
         case .search: SearchView()
         case .review: DailyReview()
         case .library(let serverID, let library):
