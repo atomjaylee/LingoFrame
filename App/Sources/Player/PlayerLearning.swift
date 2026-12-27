@@ -650,9 +650,12 @@ private struct TranscriptList: View {
                     .onChange(of: geometry.size.height) { _, _ in
                         if following, let currentLine { proxy.scrollTo(currentLine, anchor: .center) }
                     }
+                    .onChange(of: session.subtitleMode) {
+                        revealed = nil
+                        if following, let currentLine { proxy.scrollTo(currentLine, anchor: .center) }
+                    }
                 }
             }
-            .onChange(of: session.subtitleMode) { revealed = nil }
             .onChange(of: lookup) { old, new in
                 if old != nil, new == nil, resumeAfterLookup { session.engine.play() }
             }
