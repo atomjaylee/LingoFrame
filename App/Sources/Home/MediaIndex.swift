@@ -24,6 +24,17 @@ final class LibraryMatch: Identifiable, Hashable, Sendable {
         Self.location(serverID, item.kind == .episode ? item.seriesId ?? item.id : item.id)
     }
 
+    /// 关窗后续播列表和详情分开刷新。只采用同一片源较新的记录，回看时进度也可以变小。
+    func playbackItem(detail: EmbyItem?, resume: LibraryMatch?) -> EmbyItem {
+        guard let resume, resume.id == id else { return detail ?? item }
+        guard var detail else { return resume.item }
+        if let fresh = EmbyItem.timestamp(resume.item.userData?.lastPlayedDate),
+           let previous = EmbyItem.timestamp(detail.userData?.lastPlayedDate), fresh > previous {
+            detail.userData = resume.item.userData
+        }
+        return detail
+    }
+
     static func location(_ serverID: String, _ itemID: String) -> String { serverID + "\u{1f}" + itemID }
 
     private static func workKey(_ item: EmbyItem, location: String) -> String {

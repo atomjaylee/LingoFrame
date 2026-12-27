@@ -51,6 +51,23 @@ private func sample(_ id: String, _ name: String, _ type: String, tmdb: String? 
     #expect(results.entries.isEmpty)
 }
 
+@Test func detailUsesNewerResumeFromTheSameServerEvenAfterRewinding() throws {
+    var movie = sample("same", "星际穿越", "Movie")
+    movie.userData = try JSONDecoder().decode(UserItemData.self, from: Data(#"{"lastPlayedDate":"2026-05-20T15:15:15Z","playbackPositionTicks":3980000000}"#.utf8))
+    let selected = LibraryMatch(serverID: "A", item: movie)
+    var recent = movie
+    recent.userData?.lastPlayedDate = "2026-05-20T15:15:16.000Z"
+    recent.userData?.playbackPositionTicks = 1560000000
+    let same = LibraryMatch(serverID: "A", item: recent)
+    let other = LibraryMatch(serverID: "B", item: recent)
+    #expect(selected.playbackItem(detail: movie, resume: same).resumePositionSeconds == 156)
+    #expect(selected.playbackItem(detail: movie, resume: other).resumePositionSeconds == 398)
+    #expect(selected.playbackItem(detail: recent, resume: selected).resumePositionSeconds == 156)
+    #expect(selected.playbackItem(detail: nil, resume: same).resumePositionSeconds == 156)
+    recent.userData?.played = true
+    #expect(selected.playbackItem(detail: recent, resume: selected).isPlayed)
+}
+
 @Test func mediaIndexCombinesOnlyKnownWorksAndKeepsServerVersions() throws {
     let a = sample("a", "星际穿越", "Movie", tmdb: "157336", created: "2024-05-01")
     var b = sample("b", "Interstellar", "Movie", tmdb: "157336", created: "2026-05-01")

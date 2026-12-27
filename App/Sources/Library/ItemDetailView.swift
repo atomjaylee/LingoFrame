@@ -61,10 +61,8 @@ private struct EditionDetail: View {
         return episodes.first { !$0.isPlayed } ?? episodes.first
     }
     private var preheatItem: EmbyItem? {
-        if let emby, emby.isPlayable {
-            // 片目可能还没有刚才的观看记录，先沿用同一来源的续播点，避免按钮加载后突然变宽。
-            if full == nil, let current, current.id == match?.id { return current.item }
-            return emby
+        if let match, emby?.isPlayable == true {
+            return match.playbackItem(detail: full, resume: current)
         }
         return isSeries ? nextEpisode : nil
     }
@@ -556,7 +554,7 @@ struct EditionPicker: View {
                 let item = browse.resumed(version)?.item ?? version.item
                 let selected = current.id == version.id
                 let offline = server?.state == .offline
-                let info = summaries[version.id]
+                let info = summaries[version.id] ?? version.item.mediaSources?.first.map { MediaSummary(source: $0) }
                 let range = info?.dynamicRange == .sdr ? nil : info?.dynamicRange.title
                 let format = [info?.resolution, range, info?.audio].compactMap { $0 }.joined(separator: " · ")
                 let label = [item.sequenceText, item.watchPosition.map { "已看至 " + $0 } ?? (item.isPlayed ? "已看完" : "未开始")]
