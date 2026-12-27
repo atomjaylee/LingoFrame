@@ -26,7 +26,7 @@ struct LibraryLayout: Equatable {
         if height <= 820 { return min(295, max(253, height * 0.356)) }
         return min(428, max(280, min(height * 0.367, width * 0.27)))
     }
-    var detailHeight: CGFloat { min(610, max(height < 720 ? 367 : 426, height * 0.53)) }
+    var detailHeight: CGFloat { min(470, max(height <= 720 ? 310 : 360, height * 0.44)) }
     func columns(_ count: Int) -> [GridItem] {
         Array(repeating: GridItem(.flexible(minimum: 1), spacing: gap, alignment: .topLeading), count: count)
     }
