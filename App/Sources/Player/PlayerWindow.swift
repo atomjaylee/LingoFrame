@@ -288,7 +288,7 @@ private struct PlayerScreen: View {
         }
         .onChange(of: showsEpisodes) { _, _ in poke() }
         .onChange(of: isScrubbing) { _, dragging in
-            if !dragging && !mouseInside { scheduleHide(after: 0.12) }
+            if !dragging && !mouseInside { scheduleHide(after: session.engine.state == .paused ? 3.5 : 0.12) }
         }
         .onChange(of: session.item?.kind == .episode) { _, isEpisode in
             if !isEpisode { showsEpisodes = false }
@@ -450,11 +450,11 @@ private struct PlayerScreen: View {
         .allowsHitTesting(showsEpisodes && session.item?.kind == .episode)
     }
 
-    /// 鼠标在画面上移动或按了快捷键：显示控制条，1.1 秒没动静再淡出。
+    /// 暂停时多留一点时间核对落点，播放中仍在 1.1 秒后淡出。
     /// 鼠标停在控制面板上时不隐藏；暂停时只要鼠标还在画面上也不隐藏。字幕一直显示。
     private func poke() {
         if !controlsVisible { controlsVisible = true }
-        scheduleHide(after: 1.1)
+        scheduleHide(after: session.engine.state == .paused ? 3.5 : 1.1)
     }
 
     private func scheduleHide(after seconds: Double) {
