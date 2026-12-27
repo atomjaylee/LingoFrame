@@ -645,14 +645,20 @@ final class PlaybackSession {
 
     // MARK: 字幕
 
-    /// 只准备学习字幕的选项，识别和读取等到学习窗口打开后再启动。
-    private func loadSubtitles(source: MediaSourceInfo) {
-        engine.setNativeSubtitlesVisible(true)
-        let options = Self.learningSubtitleOptions(from: source)
-        subtitleOptions = options
+    /// 详情页与学习窗口共用选轨规则，只读片源信息，不下载字幕。
+    nonisolated static func learningSubtitles(from source: MediaSourceInfo) -> (options: [SubtitleOption], primary: SubtitleOption?) {
+        let options = learningSubtitleOptions(from: source)
         let english = options.filter(\.isEnglish)
         let primary = english.first { $0.isText && !$0.title.lowercased().contains("sdh") }
             ?? english.first(where: \.isText) ?? english.first ?? options.first
+        return (options, primary)
+    }
+
+    /// 只准备学习字幕的选项，识别和读取等到学习窗口打开后再启动。
+    private func loadSubtitles(source: MediaSourceInfo) {
+        engine.setNativeSubtitlesVisible(true)
+        let (options, primary) = Self.learningSubtitles(from: source)
+        subtitleOptions = options
         primarySubtitle = primary?.isText == true ? primary : nil
         bitmapLearningSubtitle = primary?.isText == false ? primary : nil
         secondarySubtitle = nil

@@ -150,6 +150,35 @@ struct PlaybackSessionTests {
         #expect(PlaybackSession.playbackErrorText("其他错误") == "其他错误")
     }
 
+    @Test func mediaDetailsUseTheSameTextTrackAsLearning() throws {
+        let data = Data("""
+            {"id":"film","mediaStreams":[
+                {"type":"Subtitle","index":1,"language":"eng","isForced":true,"codec":"srt"},
+                {"type":"Subtitle","index":2,"language":"eng","isTextSubtitleStream":false},
+                {"type":"Subtitle","index":3,"language":"en","displayTitle":"English SDH","codec":"srt"},
+                {"type":"Subtitle","index":4,"language":"en-US","codec":"subrip"}
+            ]}
+            """.utf8)
+        let source = try JSONDecoder().decode(MediaSourceInfo.self, from: data)
+        let tracks = PlaybackSession.learningSubtitles(from: source)
+        #expect(source.subtitleStreams.count == 4)
+        #expect(tracks.options.map(\.id) == [2, 3, 4])
+        #expect(tracks.primary?.id == 4)
+        #expect(tracks.primary?.isText == true)
+    }
+
+    @Test func mediaDetailsDoNotOfferTextLookupForBitmapOrMissingSubtitles() throws {
+        let data = Data("""
+            {"id":"film","mediaStreams":[
+                {"type":"Subtitle","index":2,"language":"eng","codec":"pgssub","isTextSubtitleStream":false}
+            ]}
+            """.utf8)
+        var source = try JSONDecoder().decode(MediaSourceInfo.self, from: data)
+        #expect(PlaybackSession.learningSubtitles(from: source).primary?.isText == false)
+        source.mediaStreams = []
+        #expect(PlaybackSession.learningSubtitles(from: source).primary == nil)
+    }
+
     @Test func scrubberJoinsFrameSeamsWithoutExtendingTheCache() {
         let ranges = (0..<150).map { index in
             let start = Double(index) * 8.021
