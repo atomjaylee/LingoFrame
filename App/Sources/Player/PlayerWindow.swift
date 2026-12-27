@@ -400,9 +400,10 @@ private struct PlayerScreen: View {
                         if inside { hideTask?.cancel() } else { scheduleHide(after: 0.7) }
                     }
                     .onDisappear { overNextEpisode = false }
+                    // 避开底部字幕和时间预览，取消后留下的手动接播按钮也在同一位置。
                     .padding(.trailing, 24)
-                    .padding(.bottom, 100)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.top, 58)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
         }
         .foregroundStyle(.white)
