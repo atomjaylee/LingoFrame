@@ -388,6 +388,7 @@ struct NotePlayback: View {
     var hideAnswer = false
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
     @State private var clip = ReviewClip()
 
     private var mainBusy: Bool {
@@ -425,7 +426,21 @@ struct NotePlayback: View {
                     .accessibilityLabel("重新回放").disabled(mainBusy)
                 if mainBusy { Text("暂停正片后可播放片段").foregroundStyle(Pixon.muted) }
                 else if let message = clip.message { Text(message).foregroundStyle(Pixon.muted) }
-                else { Button("重新回放", action: replay).buttonStyle(PixonButton()) }
+                else {
+                    HStack {
+                        Button("重新回放", action: replay).buttonStyle(PixonButton())
+                        if !hideAnswer, clip.state == .finished, model.server(note.source.serverID) != nil {
+                            Spacer()
+                            Button("从这句继续学") {
+                                dismiss()
+                                model.showPlayer(.study(serverID: note.source.serverID, itemID: note.source.itemID,
+                                                        position: note.cue.range.start.seconds), using: openWindow)
+                            }
+                            .buttonStyle(PixonButton(.selected))
+                            .help("从本句开始播放原片，不改变观影进度")
+                        }
+                    }
+                }
             }
             Text(hideAnswer ? (note.reviewPrompt ?? "回想这个词的意思") : note.cue.text).lineLimit(3).font(.headline)
             if !hideAnswer, let translation = note.translation { Text(translation).foregroundStyle(Pixon.muted).lineLimit(2) }
