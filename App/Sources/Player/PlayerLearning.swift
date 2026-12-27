@@ -562,7 +562,8 @@ extension PlaybackSession {
     func toggleSentence(_ cue: SubtitleCue, in study: StudyLibrary) {
         guard let source = studySource else { return }
         study.toggleSentence(source: source, cue: cue, translation: translation(for: cue))
-        flash(study.errorMessage ?? (study.sentence(source: source, cue: cue) == nil ? "已取消收藏" : "已收藏句子"))
+        flash(study.errorMessage ?? (study.sentence(source: source, cue: cue) == nil
+                                    ? "已取消收藏" : "已存到学习空间 › 笔记 › 台词"))
     }
 }
 
@@ -571,7 +572,7 @@ private struct TranscriptList: View {
     let session: PlaybackSession
     let currentLine: Int?
     let followRequest: Int
-    @State private var wordFeedback: String?
+    @State private var noteFeedback: String?
     @State private var lookup: WordLookup?
     @State private var resumeAfterLookup = false
     @State private var following = true
@@ -615,8 +616,8 @@ private struct TranscriptList: View {
                     .padding(.bottom, 30)
                     .overlay(alignment: .bottom) {
                         Group {
-                            if let wordFeedback, session.hud == wordFeedback {
-                                Text(wordFeedback).font(.system(size: 12, weight: .medium))
+                            if let noteFeedback, session.hud == noteFeedback {
+                                Text(noteFeedback).font(.system(size: 12, weight: .medium))
                                     .lineLimit(1).foregroundStyle(.secondary)
                             } else if !following, let currentLine {
                                 Button {
@@ -663,11 +664,11 @@ private struct TranscriptList: View {
         guard !model.study.hasWord(word) else { showWordFeedback("生词本已有这个词"); return }
         model.study.saveWord(word, source: source, cue: cue, translation: session.translation(for: cue),
                              mediaSourceID: session.stream?.mediaSource.id, discTitleID: session.engine.selectedDiscTitleID)
-        showWordFeedback(model.study.errorMessage ?? "已加入生词本")
+        showWordFeedback(model.study.errorMessage ?? "已存到学习空间 › 笔记 › 生词")
     }
 
     private func showWordFeedback(_ message: String) {
-        wordFeedback = message
+        noteFeedback = message
         session.flash(message)
     }
 
@@ -718,7 +719,10 @@ private struct TranscriptList: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if let source = session.studySource {
                 let saved = model.study.sentence(source: source, cue: cue) != nil
-                Button { session.toggleSentence(cue, in: model.study) } label: {
+                Button {
+                    session.toggleSentence(cue, in: model.study)
+                    noteFeedback = session.hud
+                } label: {
                     Image(systemName: saved ? "bookmark.fill" : "bookmark")
                         .foregroundStyle(saved ? amber : .white.opacity(0.45))
                         .frame(width: 22, height: 22)
