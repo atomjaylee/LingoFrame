@@ -1005,8 +1005,16 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         return backend.subtitleTracks.first { $0.id == selectedSubtitleID }?.isExternal == true
     }
 
+    /// 外挂字幕按毫秒计时，正好从片尾开始的下一句没有对应的画面。
+    static func externalSubtitleTime(_ time: Double, duration: Double) -> Double {
+        guard duration.isFinite, duration > 0, time >= duration else { return time }
+        return max(0, duration - 0.001)
+    }
+
     private var subtitleTime: Double {
-        pausedSubtitleTime ?? (externalSubtitleSelected || followsDirectFrames ? currentTime : backend.sourceTime)
+        if let pausedSubtitleTime { return pausedSubtitleTime }
+        if externalSubtitleSelected { return Self.externalSubtitleTime(currentTime, duration: duration) }
+        return followsDirectFrames ? currentTime : backend.sourceTime
     }
 
     public func setNativeSubtitlesVisible(_ visible: Bool) {
@@ -1221,7 +1229,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
             advanceLearningSubtitleChannel()
             if externalSubtitleSelected || followsDirectFrames {
                 subtitleClockSampleTime = CACurrentMediaTime()
-                updateSubtitle(at: currentTime)
+                updateSubtitle(at: subtitleTime)
             }
         }.store(in: &cancellables)
         backend.clock.$sourceTime.sink { [weak self] time in

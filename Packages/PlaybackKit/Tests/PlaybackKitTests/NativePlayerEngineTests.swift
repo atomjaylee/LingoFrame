@@ -147,6 +147,14 @@ struct NativePlayerEngineTests {
                 underlyingDomain: NSURLErrorDomain, underlyingCode: URLError.timedOut.rawValue)) == .network)
     }
 
+    @Test func externalSubtitlesDoNotAdvanceBeyondTheLastVisibleInstant() {
+        #expect(NativePlayerEngine.externalSubtitleTime(24.958, duration: 25) == 24.958)
+        #expect(NativePlayerEngine.externalSubtitleTime(25, duration: 25) < 25)
+        #expect(NativePlayerEngine.externalSubtitleTime(25.02, duration: 25) == 24.999)
+        #expect(NativePlayerEngine.externalSubtitleTime(25, duration: 0) == 25)
+        #expect(NativePlayerEngine.externalSubtitleTime(25, duration: .infinity) == 25)
+    }
+
     @Test func directVideoProgressDoesNotRunAheadWhileSourceIsSilent() {
         var frames = DirectVideoFrames()
         #expect(frames.sample(clock: 156, now: 0).position == 156)
