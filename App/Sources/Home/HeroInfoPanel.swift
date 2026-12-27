@@ -144,7 +144,7 @@ struct FeaturedBanner: View {
     let choices: [LibraryMatch]
     let server: Bool
     @Binding var chosen: String?
-    @State private var info: EmbyItem?
+    @State private var info: LibraryMatch?
     @State private var details: (ref: TMDBRef, title: TMDBTitle?)?
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
@@ -155,7 +155,7 @@ struct FeaturedBanner: View {
             let i = choices.firstIndex { $0.id == chosen } ?? 0
             let source = choices[i]
             let title = browse.index.parent(of: source)
-            let item = info.flatMap { $0.id == source.item.id ? $0 : nil } ?? source.item
+            let item = info.flatMap { $0.id == source.id ? $0.item : nil } ?? source.item
             let meta = title.item.kind == .series ? title.item : item
             let ref = title.item.tmdbRef
             let tmdb = details?.ref == ref ? details?.title : nil
@@ -164,7 +164,7 @@ struct FeaturedBanner: View {
                                               waiting: model.tmdb != nil && ref != nil && details?.ref != ref)
             let next = choices[(i + 1) % choices.count]
             let height: CGFloat = server ? (layout.compact ? 36 : 39) : 44
-            let quality = MediaSummary(source: item.mediaSources?.first)
+            let quality = MediaSummary(source: item.mediaSources?.first ?? source.item.mediaSources?.first)
             // 推荐位切换电影和剧集时，季集号跟片名走，详情和收藏的点击位置保持不动。
             let summary = [source.item.sequenceText, meta.metadata].compactMap { $0 }
                 .filter { !$0.isEmpty }.joined(separator: "  ·  ")
@@ -186,12 +186,11 @@ struct FeaturedBanner: View {
                 }
             }
             .task(id: source.id + ":" + (title.item.tmdbID.map(String.init) ?? "")) {
-                info = nil
-                details = nil
+                // 同一片源的补充资料可能分次到达。沿用已展示的信息，切服或换片由上面的标识隔离。
                 guard let client = model.server(source.serverID)?.client else { return }
                 let data = try? await client.item(source.item.id)
                 guard !Task.isCancelled else { return }
-                info = data
+                if let data { info = LibraryMatch(serverID: source.serverID, item: data) }
                 if let tmdb = model.tmdb, let ref {
                     let detail = try? await tmdb.details(ref)
                     guard !Task.isCancelled else { return }
