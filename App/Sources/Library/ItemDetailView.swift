@@ -525,9 +525,10 @@ private struct EditionDetail: View {
 }
 
 
-private struct EditionPicker: View {
+struct EditionPicker: View {
     let choices: [LibraryMatch]
     let current: LibraryMatch
+    var title = "选择片源"
     let select: (LibraryMatch) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var model
@@ -537,7 +538,7 @@ private struct EditionPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                SectionTitle("选择片源", size: 19)
+                SectionTitle(title, size: 19)
                 Spacer()
                 IconAction("xmark", "关闭", diameter: 26, size: 13) { dismiss() }
             }

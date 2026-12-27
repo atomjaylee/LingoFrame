@@ -8,10 +8,12 @@ struct SearchResultCard: View {
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
+    @State private var showsVersions = false
 
     var body: some View {
         let parent = browse.index.parent(of: source)
         let resume = browse.resumed(source) ?? source
+        let versions = browse.scope == nil ? browse.versions(for: source) : []
         HStack(spacing: 32) {
             Button { browse.detail(source) } label: {
                 MediaArtwork(url: source.image(in: model, width: 960), pixels: 960)
@@ -26,6 +28,22 @@ struct SearchResultCard: View {
                 HStack(spacing: 12) {
                     if resume.item.isPlayable { HeroPlayButton(source: resume, height: 40) }
                     Button("影片详情") { browse.detail(source) }.buttonStyle(PixonButton(height: 40, radius: 20))
+                    if versions.count > 1 {
+                        Button { showsVersions = true } label: {
+                            HStack(spacing: 6) {
+                                Text("\(versions.count) 个片源")
+                                Image(systemName: "chevron.down").font(.caption)
+                            }
+                        }
+                        .buttonStyle(PixonButton(height: 40, padding: 14, radius: 20))
+                        .help("比较观看进度，选择片源查看详情")
+                        .popover(isPresented: $showsVersions, arrowEdge: .bottom) {
+                            EditionPicker(choices: versions, current: parent, title: "选择要查看的片源") { version in
+                                showsVersions = false
+                                browse.detail(version)
+                            }
+                        }
+                    }
                 }
             }
             Spacer(minLength: 0)
