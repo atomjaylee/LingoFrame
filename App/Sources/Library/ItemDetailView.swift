@@ -588,7 +588,9 @@ struct EditionPicker: View {
                         summaries[version.id] = MediaSummary(source: data.mediaSources?.first)
                     }
             }
-        }.frame(width: 360).padding(18)
+        }
+        .frame(width: 360).padding(18)
+        .presentationBackground(Pixon.panel)
     }
 }
 
