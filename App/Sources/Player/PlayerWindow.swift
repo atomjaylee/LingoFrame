@@ -240,7 +240,7 @@ private struct PlayerScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 GeometryReader { geometry in
-                    stage(drawerWidth: min(360, geometry.size.width / 2))
+                    stage(windowWidth: geometry.size.width)
                 }
             }
         }
@@ -317,7 +317,8 @@ private struct PlayerScreen: View {
         }
     }
 
-    private func stage(drawerWidth: CGFloat) -> some View {
+    private func stage(windowWidth: CGFloat) -> some View {
+        let drawerWidth = min(360, windowWidth / 2)
         let drawerInset = showsEpisodes ? drawerWidth : 0
         let showControls = controlsVisible && !showsEpisodes
         return ZStack {
@@ -393,7 +394,8 @@ private struct PlayerScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 Spacer(minLength: 0)
-                ControlBar(session: session, isScrubbing: $isScrubbing, showsEpisodes: $showsEpisodes, window: window)
+                ControlBar(session: session, isScrubbing: $isScrubbing, showsEpisodes: $showsEpisodes,
+                           window: window, windowWidth: windowWidth)
                     .onHover {
                         overControls = $0
                         if $0 { hideTask?.cancel() } else { scheduleHide(after: 0.7) }
@@ -963,6 +965,7 @@ private struct ControlBar: View {
     @Binding var isScrubbing: Bool
     @Binding var showsEpisodes: Bool
     let window: NSWindow?
+    let windowWidth: CGFloat
     @Environment(\.openWindow) private var openWindow
     @State private var speedHovered = false
 
@@ -970,6 +973,10 @@ private struct ControlBar: View {
 
     var body: some View {
         let isEpisode = session.item?.kind == .episode
+        // 剧集和原盘要额外容纳上下集、章节和菜单，缩到最小窗口也不挤占居中的播放键。
+        let extraControls = isEpisode || session.hasDiscMenu
+        let minimum: CGFloat = extraControls ? 688 : 576
+        let width = min(780, max(minimum, (windowWidth * 0.70).rounded()))
         VStack(spacing: 2) {
             HStack(spacing: 14) {
                 TimeText(engine: engine, showsDuration: false)
@@ -977,8 +984,8 @@ private struct ControlBar: View {
                 TimeText(engine: engine, showsDuration: true)
             }
             GeometryReader { geometry in
-                let compact = geometry.size.width < (isEpisode && session.hasDiscMenu ? 1010 : 860)
-                let leadingDiscControls = isEpisode && session.hasDiscMenu && geometry.size.width < 810
+                let compact = geometry.size.width < 720
+                let leadingDiscControls = isEpisode && session.hasDiscMenu
                 ZStack {
                     HStack(spacing: 6) {
                         PlayerControlButton(image: Image(systemName: engine.isMuted ? "speaker.slash.fill" : engine.volume == 0 ? "speaker.fill" : "speaker.wave.2.fill"),
@@ -1002,7 +1009,7 @@ private struct ControlBar: View {
                         if leadingDiscControls { discControls }
                         Spacer()
                     }
-                    HStack(spacing: compact ? 4 : 14) {
+                    HStack(spacing: compact ? 4 : 10) {
                         if isEpisode {
                             icon("backward.end.fill", size: 17, label: "上一集") {
                                 if let prev = session.previousItem { Task { await session.play(itemID: prev.id, resume: true) } }
@@ -1023,10 +1030,10 @@ private struct ControlBar: View {
                             .opacity(session.nextItem == nil ? 0.35 : 1)
                         }
                     }
-                    HStack(spacing: compact ? 2 : 8) {
+                    HStack(spacing: compact ? 2 : 4) {
                         Spacer()
                         if !leadingDiscControls { discControls }
-                        speedMenu(compact: compact)
+                        speedMenu(compact: compact || extraControls)
                         if !compact { separator }
                         if !engine.audioOptions.isEmpty { audioTrackMenu }
                         if !engine.subtitleOptions.isEmpty { subtitleTrackMenu }
@@ -1055,6 +1062,7 @@ private struct ControlBar: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 7)
+        .frame(maxWidth: width)
         .playerSurface(radius: 12)
         .padding(.horizontal, 16)
     }
