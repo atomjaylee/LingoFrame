@@ -283,14 +283,17 @@ private struct PlayerScreen: View {
                 return PlayerCommands.perform(command, session: session, study: model.study, window: window)
             }
         }
-        .onDisappear { keyMonitor.stop() }
+        .onDisappear {
+            hideTask?.cancel()
+            keyMonitor.stop()
+        }
         .onChange(of: session.discMenu != nil) { _, active in
             showsEpisodes = false
             if !active { poke() }
         }
         .onChange(of: showsEpisodes) { _, _ in poke() }
         .onChange(of: isScrubbing) { _, dragging in
-            if !dragging && !mouseInside { scheduleHide(after: session.engine.state == .paused ? 3.5 : 0.12) }
+            if !dragging && !mouseInside { scheduleHide(after: session.engine.state == .paused ? 3.5 : 0.24) }
         }
         .onChange(of: session.item?.kind == .episode) { _, isEpisode in
             if !isEpisode { showsEpisodes = false }
@@ -301,7 +304,7 @@ private struct PlayerScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification)) { note in
             guard let window, note.object as? NSWindow === window else { return }
             mouseInside = window.contentLayoutRect.contains(window.mouseLocationOutsideOfEventStream)
-            scheduleHide(after: 1.1)
+            if controlsVisible { poke() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
             menuTracking = true
@@ -321,6 +324,7 @@ private struct PlayerScreen: View {
         let drawerWidth = min(360, windowWidth / 2)
         let drawerInset = showsEpisodes ? drawerWidth : 0
         let showControls = controlsVisible && !showsEpisodes
+        let fade: Animation = showControls ? .easeOut(duration: 0.24) : .easeInOut(duration: 0.36)
         return ZStack {
             // 单击只唤出控制栏，双击播放/暂停；按钮自己处理点击。
             Color.clear
@@ -367,13 +371,13 @@ private struct PlayerScreen: View {
             LinearGradient(colors: [.clear, .black.opacity(0.28)],
                            startPoint: .top, endPoint: .bottom)
                 .frame(height: 160)
+                .animation(fade) { $0.opacity(showControls ? 1 : 0) }
                 .frame(maxHeight: .infinity, alignment: .bottom)
-                .opacity(showControls ? 1 : 0)
                 .allowsHitTesting(false)
             LinearGradient(colors: [.black.opacity(0.62), .clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: 84)
+                .animation(fade) { $0.opacity(showControls ? 1 : 0) }
                 .frame(maxHeight: .infinity, alignment: .top)
-                .opacity(showControls ? 1 : 0)
                 .allowsHitTesting(false)
             episodesDrawer(width: drawerWidth)
             // 打开选集只给文字字幕让出侧栏宽度，原画、位图字幕和文字基线保持不变。
@@ -391,18 +395,22 @@ private struct PlayerScreen: View {
                     Spacer()
                 }
                 .overlay { PlayerTitle(session: session) }
+                .animation(fade) { $0.opacity(showControls ? 1 : 0) }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 Spacer(minLength: 0)
                 ControlBar(session: session, isScrubbing: $isScrubbing, showsEpisodes: $showsEpisodes,
                            window: window, windowWidth: windowWidth)
+                    // 位移和淡化共用同一条曲线，悬停区域和字幕留在原位。
+                    .offset(y: showControls || reduceMotion ? 0 : 8)
+                    .opacity(showControls ? 1 : 0)
+                    .animation(fade, value: showControls)
                     .onHover {
                         overControls = $0
                         if $0 { hideTask?.cancel() } else { scheduleHide(after: 0.7) }
                     }
                     .padding(.bottom, 10)
             }
-            .opacity(showControls ? 1 : 0)
             .allowsHitTesting(showControls)
             .accessibilityHidden(showsEpisodes)
             // 倒计时放在选集遮罩上方，打开选集时仍能直接取消接播。
@@ -421,7 +429,6 @@ private struct PlayerScreen: View {
             }
         }
         .foregroundStyle(.white)
-        .animation(.easeOut(duration: 0.16), value: showControls)
         .animation(.easeOut(duration: 0.15), value: session.hud)
         .animation(.easeOut(duration: 0.15), value: session.seekFeedback)
         .contentShape(Rectangle())
@@ -435,7 +442,7 @@ private struct PlayerScreen: View {
             case .ended:
                 // 鼠标移出画面：控制条淡出（正在拖进度条时保留）。
                 mouseInside = false
-                scheduleHide(after: 0.12)
+                scheduleHide(after: 0.24)
             }
         }
     }
@@ -461,11 +468,11 @@ private struct PlayerScreen: View {
         .allowsHitTesting(showsEpisodes && session.item?.kind == .episode)
     }
 
-    /// 暂停时多留一点时间核对落点，播放中仍在 1.1 秒后淡出。
+    /// 暂停时多留一点时间核对落点，播放中鼠标停稳后再淡出。
     /// 鼠标停在控制面板上时不隐藏；暂停时只要鼠标还在画面上也不隐藏。字幕一直显示。
     private func poke() {
         if !controlsVisible { controlsVisible = true }
-        scheduleHide(after: session.engine.state == .paused ? 3.5 : 1.1)
+        scheduleHide(after: session.engine.state == .paused ? 3.5 : 1.6)
     }
 
     private func scheduleHide(after seconds: Double) {
