@@ -194,12 +194,16 @@ struct ResumeTile: View {
             .overlay {
                 if !offline && item.isPlayable {
                     Button { source.play(in: model, openWindow: openWindow) } label: {
-                        Image(systemName: "play.fill").font(.system(size: 17))
-                            .foregroundStyle(.white)
+                        // 保留可聚焦的点击区，只在悬停或键盘选中时显示图标。
+                        Circle().fill(.clear)
                             .frame(width: 44, height: 44)
-                            .background(.black.opacity(0.58), in: Circle())
-                            .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1.5))
-                            .opacity(hovering || playFocused ? 1 : 0)
+                            .overlay {
+                                if hovering || playFocused {
+                                    Circle().fill(.black.opacity(0.58))
+                                        .strokeBorder(.white.opacity(0.8), lineWidth: 1.5)
+                                        .overlay(Image(systemName: "play.fill").font(.system(size: 17)).foregroundStyle(.white))
+                                }
+                            }
                             .hoverTransition(value: hovering)
                             .contentShape(Circle())
                     }
