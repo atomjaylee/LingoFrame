@@ -163,10 +163,14 @@ struct SearchView: View {
     @ViewBuilder private func empty(_ input: Request, unavailable: [ServerConnection], total: Int) -> some View {
         let current = model.server(input.scope)
         let noneAvailable = unavailable.count == total
+        let headline = if total == 0 { "还没有连接服务器" }
+        else if noneAvailable { "暂时无法搜索影片" }
+        else if !unavailable.isEmpty { "部分片库未能完成搜索" }
+        else { "没有找到“\(input.term)”" }
         VStack(spacing: 15) {
             Image(systemName: noneAvailable ? "wifi.slash" : "magnifyingglass")
                 .font(.system(size: 39, weight: .light)).foregroundStyle(Pixon.muted)
-            Text(noneAvailable ? (total == 0 ? "还没有连接服务器" : "暂时无法搜索影片") : "没有找到“\(input.term)”")
+            Text(headline)
                 .font(.system(size: 23, weight: .semibold)).lineLimit(2)
             if total == 0 {
                 Button("连接 Emby") { browse.showAdd = true }.buttonStyle(PixonButton(.selected))
@@ -174,8 +178,9 @@ struct SearchView: View {
                 Text("无法读取当前来源，请检查连接后重试。关键词已保留。").foregroundStyle(Pixon.muted)
                 Button("重试") { retry(unavailable) }.buttonStyle(PixonButton())
             } else if !unavailable.isEmpty {
-                Text("\(unavailable.map(\.name).joined(separator: "、")) 暂时不可用，仅显示其他来源的结果。").foregroundStyle(Pixon.muted)
-                Button("重新连接") { retry(unavailable) }.buttonStyle(PixonButton())
+                Text("\(unavailable.map(\.name).joined(separator: "、")) 暂时不可用，其他片库未找到匹配的作品。")
+                    .foregroundStyle(Pixon.muted)
+                Button("重试搜索") { retry(unavailable) }.buttonStyle(PixonButton())
             } else if let current {
                 Text("\(current.name) 的片库中没有匹配的作品。").foregroundStyle(Pixon.muted)
             } else {
