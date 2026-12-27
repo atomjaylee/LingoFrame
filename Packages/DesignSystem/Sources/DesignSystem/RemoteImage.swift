@@ -99,7 +99,7 @@ public actor ImagePipeline {
 
     private let session: URLSession
     private nonisolated(unsafe) let memory = NSCache<NSString, CGImageBox>()
-    private var backdrops = BackdropCache()
+    private nonisolated let backdrops = Mutex(BackdropCache())
     private var colors: [URL: ArtworkColor] = [:]
     private var inFlight: [String: Task<DecodedImage, Error>] = [:]
     private nonisolated let authorization = Mutex(ImageAuthorization())
@@ -128,19 +128,24 @@ public actor ImagePipeline {
         return memory.object(forKey: key as NSString).map { DecodedImage(cgImage: $0.image) }
     }
 
+    /// 切换片名时就能取到已预载的剧照，避免先显示上一部的画面。
+    public nonisolated func cachedBackdrop(for url: URL) -> DecodedImage? {
+        backdrops.withLock { $0[url] }
+    }
+
     public func backdrop(for url: URL, next: URL?) async throws -> DecodedImage {
         try Task.checkCancellation()
-        backdrops.select(url, next: next)
-        if let next, next != url, backdrops[next] == nil {
+        backdrops.withLock { $0.select(url, next: next) }
+        if let next, next != url, cachedBackdrop(for: next) == nil {
             Task { _ = try? await loadBackdrop(next) }
         }
         return try await loadBackdrop(url)
     }
 
     private func loadBackdrop(_ url: URL) async throws -> DecodedImage {
-        if let cached = backdrops[url] { return cached }
+        if let cached = cachedBackdrop(for: url) { return cached }
         let decoded = try await load(url, maxPixelSize: 4096)
-        backdrops[url] = decoded
+        backdrops.withLock { $0[url] = decoded }
         return decoded
     }
 

@@ -304,6 +304,18 @@ struct LibraryQuery: Sendable, Hashable {
 }
 
 extension EmbyItem {
+    /// 首页和详情使用同一张横图。备选剧照下载失败时仍可回退到海报。
+    func bannerURLs(using client: EmbyClient?, alternate: URL?, waiting: Bool) -> [URL] {
+        let backdrop = client?.imageURL(for: self, type: .backdrop, maxWidth: 2560)
+        let thumb = client?.imageURL(for: self, type: .thumb, maxWidth: 2560)
+        let poster = client?.imageURL(for: self, type: .primary, maxWidth: 2560)
+        var result: [URL] = []
+        for case let url? in [backdrop, thumb == poster ? nil : thumb, alternate, waiting ? nil : poster] {
+            if !result.contains(url) { result.append(url) }
+        }
+        return result
+    }
+
     /// 只用这个媒体库自己的图片。忽略父目录的缩略图与影片剧照，避免各个库显示同一张图。
     func libraryCoverURLs(using client: EmbyClient) -> [URL] {
         let tags: [(ImageType, String?)] = [(.primary, imageTag(.primary)), (.thumb, imageTag(.thumb)),

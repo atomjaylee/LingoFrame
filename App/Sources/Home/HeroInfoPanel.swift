@@ -11,8 +11,7 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     var original: String?
     var summary: String?
     var description: String?
-    var url: URL?
-    var fallbackURL: URL?
+    var imageURLs: [URL] = []
     var nextURL: URL?
     var server: ServerConnection?
     var quality: MediaSummary?
@@ -43,7 +42,7 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
         let small = style == .server || layout.height <= 720
         let isDetail = style == .detail
         ZStack(alignment: .bottomLeading) {
-            HeroBackdrop(url: url, fallbackURL: fallbackURL, nextURL: nextURL, detail: isDetail, server: style == .server)
+            HeroBackdrop(urls: imageURLs, nextURL: nextURL, detail: isDetail, server: style == .server)
             VStack(alignment: .leading, spacing: 0) {
                 if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
                     Text(original.uppercased()).font(.system(size: small ? 12 : 13, weight: .semibold))
@@ -57,12 +56,14 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
                     .accessibilityAddTraits(.isHeader)
                 if summary?.isEmpty == false || quality?.resolution != nil || server != nil {
                     HStack(spacing: 9) {
+                        if let server {
+                            SourceLink(server: server).fixedSize()
+                            if summary?.isEmpty == false || quality?.resolution != nil {
+                                Rectangle().fill(.white.opacity(0.35)).frame(width: 1, height: 15)
+                            }
+                        }
                         if let summary, !summary.isEmpty { Text(summary).lineLimit(1) }
                         if let quality { QualityBadges(summary: quality) }
-                        if let server {
-                            Rectangle().fill(.white.opacity(0.35)).frame(width: 1, height: 15)
-                            SourceLink(server: server).fixedSize()
-                        }
                     }
                     .font(.system(size: small ? 13 : 14, weight: .medium))
                     .foregroundStyle(.white.opacity(0.89))
@@ -153,19 +154,15 @@ struct FeaturedBanner: View {
             let meta = title.item.kind == .series ? title.item : item
             let ref = title.item.tmdbRef
             let tmdb = details?.ref == ref ? details?.title : nil
-            let client = model.server(title.serverID)?.client
-            let url = client?.imageURL(for: title.item, type: .backdrop, maxWidth: 2560)
-                ?? client?.imageURL(for: title.item, type: .thumb, maxWidth: 2560)
-            // 只有竖海报时先等横图查询结束，避免先放大海报再换成剧照。
-            let waiting = model.tmdb != nil && ref != nil && details?.ref != ref
-            let fallback = model.tmdb?.imageURL(tmdb?.backdropPath, size: .original)
-                ?? (waiting ? nil : title.image(in: model, poster: true, width: 2560))
+            let images = title.item.bannerURLs(using: model.server(title.serverID)?.client,
+                                              alternate: model.tmdb?.imageURL(tmdb?.backdropPath, size: .original),
+                                              waiting: model.tmdb != nil && ref != nil && details?.ref != ref)
             let next = choices[(i + 1) % choices.count]
             let height: CGFloat = server ? (layout.compact ? 36 : 39) : 44
             let quality = MediaSummary(source: item.mediaSources?.first)
             HeroInfoPanel(style: server ? .server : .home, name: title.item.cardTitle,
                           original: meta.originalTitle ?? tmdb?.originalTitle,
-                          summary: meta.metadata, url: url, fallbackURL: fallback,
+                          summary: meta.metadata, imageURLs: images,
                           nextURL: choices.count > 1 ? browse.index.parent(of: next).image(in: model, width: 2560) : nil,
                           server: server ? nil : model.server(source.serverID), quality: quality) {
                 if source.item.isPlayable { HeroPlayButton(source: source, height: height) }
@@ -237,25 +234,34 @@ struct FeaturedBanner: View {
 }
 
 private struct HeroBackdrop: View {
-    let url: URL?
-    let fallbackURL: URL?
+    let urls: [URL]
     let nextURL: URL?
     let detail: Bool
     let server: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var artwork: DecodedImage?
-    @State private var artworkURL: URL?
-    @State private var focus: CGPoint?
+    private struct Artwork {
+        let url: URL
+        let image: CGImage
+        let focus: CGPoint?
+    }
+    @State private var artwork: Artwork?
     private static let target = CGPoint(x: 0.5, y: 0.32)
+
+    /// 片名一变就停用旧片的画面。已预载的图可直接出现在新片名的第一帧。
+    private var current: Artwork? {
+        if let artwork, urls.contains(artwork.url) { return artwork }
+        guard let url = urls.first, let image = ImagePipeline.shared.cachedBackdrop(for: url) else { return nil }
+        return Artwork(url: url, image: image.cgImage, focus: detail ? BackdropFocus.shared.cachedPoint(for: url) : nil)
+    }
 
     var body: some View {
         GeometryReader { geo in
             let size = CGSize(width: geo.size.width * (server ? 0.78 : 0.82), height: geo.size.height)
-            if let artwork {
-                focusedImage(artwork.cgImage, in: size)
+            if let current {
+                focusedImage(current.image, in: size, focus: current.focus)
                     .frame(width: size.width, height: size.height, alignment: .topLeading)
                     .clipped().offset(x: geo.size.width - size.width)
-                    .id(artworkURL).transition(.opacity)
+                    .id(current.url).transition(.opacity)
             }
         }
         .background(Pixon.black)
@@ -274,32 +280,27 @@ private struct HeroBackdrop: View {
             ], startPoint: .bottom, endPoint: .top)
         }
         .accessibilityHidden(true)
-        .task(id: [url, fallbackURL, nextURL]) {
-            // 资料晚到时只补缺图。预加载下一张仍交给图片管线，当前图不用重新取景。
-            for candidate in [url, fallbackURL].compactMap({ $0 }) {
+        .task(id: urls.map(Optional.some) + [nextURL]) {
+            for candidate in urls {
                 let loaded = try? await ImagePipeline.shared.backdrop(for: candidate, next: nextURL)
                 guard !Task.isCancelled else { return }
                 guard let loaded else { continue }
-                if !detail, artworkURL == candidate { return }
-                withAnimation(reduceMotion || artwork == nil ? nil : .easeInOut(duration: 0.18)) {
-                    artwork = loaded
-                    artworkURL = candidate
-                    focus = nil
+                if artwork?.url != candidate {
+                    let focus = detail ? BackdropFocus.shared.cachedPoint(for: candidate) : nil
+                    withAnimation(reduceMotion || artwork == nil ? nil : .easeInOut(duration: 0.18)) {
+                        artwork = Artwork(url: candidate, image: loaded.cgImage, focus: focus)
+                    }
                 }
-                // 首页和单服大图固定首帧的取景位置，避免显示后再上下平移。
-                guard detail else { return }
-                let point = await BackdropFocus.shared.point(for: loaded.cgImage, url: candidate)
-                guard !Task.isCancelled, artworkURL == candidate else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { focus = point }
+                // 后台为详情准备人脸取景，识别结果不再挪动已经看见的画面。
+                _ = await BackdropFocus.shared.point(for: loaded.cgImage, url: candidate)
                 return
             }
             artwork = nil
-            artworkURL = nil
         }
     }
 
     /// 等比放大到铺满，再平移让焦点尽量落在目标位置；平移不会露出图片以外的空白。
-    private func focusedImage(_ image: CGImage, in size: CGSize) -> some View {
+    private func focusedImage(_ image: CGImage, in size: CGSize, focus: CGPoint?) -> some View {
         let imageWidth = CGFloat(image.width), imageHeight = CGFloat(image.height)
         let scale = max(size.width / imageWidth, size.height / imageHeight)
         let width = imageWidth * scale, height = imageHeight * scale

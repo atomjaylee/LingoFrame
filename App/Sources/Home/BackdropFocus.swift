@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import Vision
 
 /// 大图裁切的焦点：先找人脸，没有人脸再找画面里最显眼的区域，都找不到就偏上取景。
@@ -10,12 +11,16 @@ actor BackdropFocus {
     /// 识别不到主体时的焦点：海报的人物和主体大多在上半部分，底部又压着渐变和文字。
     static let fallback = CGPoint(x: 0.5, y: 0.3)
 
-    private var cache: [URL: CGPoint] = [:]
+    private nonisolated let cache = Mutex<[URL: CGPoint]>([:])
+
+    nonisolated func cachedPoint(for url: URL) -> CGPoint? {
+        cache.withLock { $0[url] }
+    }
 
     func point(for image: CGImage, url: URL) -> CGPoint {
-        if let cached = cache[url] { return cached }
+        if let cached = cachedPoint(for: url) { return cached }
         let point = Self.detect(in: image) ?? Self.fallback
-        cache[url] = point
+        cache.withLock { $0[url] = point }
         return point
     }
 

@@ -12,6 +12,22 @@ private func sample(_ id: String, _ name: String, _ type: String, tmdb: String? 
     return item
 }
 
+@Test func bannerKeepsOneLandscapeAndAPosterIfTheOtherSourcesFail() throws {
+    let account = EmbyAccount(serverURL: URL(string: "https://example.test")!, serverID: "A",
+                              serverName: nil, userID: "sample", userName: "sample", accessToken: "")
+    let client = EmbyClient(account: account, identity: ClientIdentity(appName: "test", appVersion: "1", deviceName: "test", deviceID: "1"))
+    var film = sample("1", "电影", "Movie")
+    film.imageTags = ["Primary": "poster"]
+    let alternate = URL(filePath: "/example.jpg")
+    let poster = try #require(client.imageURL(for: film, type: .primary, maxWidth: 2560))
+    #expect(film.bannerURLs(using: client, alternate: nil, waiting: true).isEmpty)
+    #expect(film.bannerURLs(using: client, alternate: alternate, waiting: false) == [alternate, poster])
+    film.backdropImageTags = ["landscape"]
+    let landscape = try #require(client.imageURL(for: film, type: .backdrop, maxWidth: 2560))
+    #expect(film.bannerURLs(using: client, alternate: nil, waiting: true) == [landscape])
+    #expect(film.bannerURLs(using: client, alternate: alternate, waiting: false) == [landscape, alternate, poster])
+}
+
 @Test func searchRetriesOnlyMissingServersAndDiscardsUnrelatedResults() {
     var results = LibrarySearchResults()
     let movie = sample("1", "星际穿越", "Movie")

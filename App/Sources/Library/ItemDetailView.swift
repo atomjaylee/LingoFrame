@@ -30,6 +30,7 @@ private struct EditionDetail: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.libraryLayout) private var layout
     @State private var info: TMDBTitle?
+    @State private var metadataFinished = false
     @State private var full: EmbyItem?
     @State private var seasons: [EmbyItem] = []
     @State private var seasonID: String?
@@ -153,14 +154,16 @@ private struct EditionDetail: View {
 
     private var hero: some View {
         let title = emby?.displayName ?? info?.title ?? ref.flatMap { model.recommendations.entry(for: $0) }?.title ?? ""
-        let image = tmdb?.imageURL(info?.backdropPath, size: .original) ??
-            emby.flatMap { client?.imageURL(for: $0, type: .backdrop, maxWidth: 2560) } ?? match?.image(in: model, width: 2560)
+        let alternate = tmdb?.imageURL(info?.backdropPath, size: .original)
+        let images = emby?.bannerURLs(using: client, alternate: alternate,
+                                     waiting: tmdb != nil && ref != nil && !metadataFinished)
+            ?? [alternate].compactMap { $0 }
         let year = (emby?.productionYear ?? info?.year).map(String.init)
         let length = isSeries ? (!seasons.isEmpty ? "\(seasons.count) 季" : latest?.updatedText) : emby?.runtimeText
         let genres = (emby?.genres ?? info?.genres ?? []).prefix(2).joined(separator: " · ")
         let metadata = [year, length, genres].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "   ·   ")
         return HeroInfoPanel(style: .detail, name: title, original: info?.originalTitle ?? emby?.originalTitle,
-                             summary: metadata, description: info?.overview ?? emby?.overview, url: image,
+                             summary: metadata, description: info?.overview ?? emby?.overview, imageURLs: images,
                              server: target.scoped || editions.count > 1 ? nil : server,
                              quality: MediaSummary(source: firstSource)) {
             heroActions
@@ -436,6 +439,7 @@ private struct EditionDetail: View {
 
     private func loadTMDB() async {
         guard let ref, let tmdb else { return }
+        defer { if !Task.isCancelled { metadataFinished = true } }
         do {
             let loaded = try await tmdb.details(ref)
             guard !Task.isCancelled, self.ref == ref else { return }
