@@ -108,6 +108,10 @@ targets:
       properties:
         com.apple.security.network.client: true
     settings:
+      configs:
+        Release:
+          # 只让主应用按文件增量编译，播放引擎等依赖保留整模块优化。
+          SWIFT_COMPILATION_MODE: incremental
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.elenglish.mac
         PRODUCT_NAME: Pixon
