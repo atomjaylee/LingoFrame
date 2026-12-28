@@ -442,13 +442,13 @@ private struct EditionDetail: View {
                             .font(.system(size: 10, weight: .bold)).accessibilityHidden(true)
                     }
                     Text(ep.indexNumber.map(String.init) ?? ep.displayName).lineLimit(1)
-                    if ep.id == latest?.id { Text("新").font(.caption2).foregroundStyle(active ? Pixon.black : Pixon.accent) }
+                    if ep.id == latest?.id { Text("新").font(.caption2).foregroundStyle(active ? Pixon.onSelection : Pixon.accent) }
                 }
                 .font(.system(size: 14, weight: active ? .bold : .regular))
                 .minimumScaleFactor(0.8).padding(.horizontal, 4)
                 .frame(maxWidth: .infinity).frame(height: 43)
-                .foregroundStyle(active ? Pixon.black : ep.isPlayed ? Pixon.muted : Pixon.text)
-                .background(active ? Pixon.gold : Pixon.control, in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(active ? Pixon.onSelection : ep.isPlayed ? Pixon.muted : Pixon.text)
+                .background(active ? Pixon.selectionFill : Pixon.control, in: RoundedRectangle(cornerRadius: 8))
             } else {
                 EpisodeTile(episode: ep, isSelected: active, isPlaying: active && playingEpisode?.id == ep.id,
                             latest: ep.id == latest?.id)
@@ -706,7 +706,7 @@ struct EpisodeTile: View {
                             .foregroundStyle(.white).padding(7)
                     }
                 }
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isSelected ? Pixon.gold : .clear, lineWidth: 2.5))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isSelected ? Pixon.selectionFill : .clear, lineWidth: 2.5))
                 .overlay(alignment: .topLeading) {
                     if isSelected {
                         let mark = selectionMark
@@ -715,16 +715,16 @@ struct EpisodeTile: View {
                                 .font(.system(size: 10, weight: .bold)).accessibilityHidden(true)
                             Text(mark.title).font(.system(size: 12, weight: .semibold))
                         }
-                        .foregroundStyle(Pixon.black)
+                        .foregroundStyle(Pixon.onSelection)
                         .padding(.horizontal, 7).frame(height: 21)
-                        .background(Pixon.gold, in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomTrailingRadius: 8))
+                        .background(Pixon.selectionFill, in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomTrailingRadius: 8))
                     }
                 }
             Text([episode.indexNumber.map { String(format: "%02d", $0) }, episode.name].compactMap { $0 }.joined(separator: "  "))
                 .font(.system(size: 14, weight: isSelected ? .semibold : .medium)).lineLimit(1)
-                .foregroundStyle(isSelected ? Pixon.accent : Pixon.text)
+                .foregroundStyle(Pixon.text)
             Text(episode.isPlayed ? "已看完" : episode.watchPosition.map { "已看 \( $0)" } ?? episode.runtimeText ?? "未观看")
-                .font(.system(size: 13)).foregroundStyle(isSelected ? Pixon.accent : Pixon.muted)
+                .font(.system(size: 13)).foregroundStyle(Pixon.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle()).onHover { hovering = $0 }

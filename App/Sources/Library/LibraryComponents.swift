@@ -47,6 +47,8 @@ enum Pixon {
     static let line = colors.borderHairline.color
     static let text = colors.ink.color
     static let muted = colors.inkMuted.color
+    static let selectionFill = text
+    static let onSelection = base
     static let accent = colors.accentAmber.color
     static let primaryButton = colors.buttonPrimary.color
     static let onPrimaryButton = colors.onButtonPrimary.color
@@ -96,14 +98,14 @@ struct PixonButton: ButtonStyle {
             case .glass: Pixon.neutralButton.opacity(0.9)
             case .filled: over ? Pixon.hover : Pixon.control
             case .plain, .quiet: over ? Pixon.control : .clear
-            case .selected: Pixon.text
+            case .selected: Pixon.selectionFill
             }
         }
 
         private var ink: Color {
             switch style.style {
             case .primary: Pixon.onPrimaryButton
-            case .selected: Pixon.base
+            case .selected: Pixon.onSelection
             case .quiet: over ? Pixon.text : Pixon.muted
             default: Pixon.text
             }
