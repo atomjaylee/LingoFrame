@@ -127,10 +127,11 @@ actor TranslationCache {
     }
 }
 
-struct SeekFeedback: Equatable {
-    enum Direction: Equatable { case backward, forward }
-    var direction: Direction
-    var seconds: Int
+enum PlaybackAdjustment: Equatable {
+    case seek(seconds: Int, target: Double)
+    case rate(Double)
+    case volume(Int)
+    case muted
 }
 
 /// 一个播放窗口的会话：把 Emby 条目解析成播放地址，交给播放内核，并向 Emby 上报播放进度。
@@ -216,16 +217,15 @@ final class PlaybackSession {
     /// 每句播完自动暂停，方便跟读或回想。
     var pauseAfterSentence = false
     @ObservationIgnored private var pausedAfterLine: Int?
-    /// 快捷键操作的短暂提示，比如「速度 0.75×」。
+    /// 学习、连播等通知独立显示，不被调节音量等操作覆盖。
     private(set) var hud: String?
-    /// 快进快退使用画面左右两侧的独立反馈，不和普通状态提示混在一起。
-    private(set) var seekFeedback: SeekFeedback?
+    private(set) var adjustment: PlaybackAdjustment?
 
     @ObservationIgnored private var reporter: Task<Void, Never>?
     @ObservationIgnored private var subtitleTask: Task<Void, Never>?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var hudTask: Task<Void, Never>?
-    @ObservationIgnored private var seekFeedbackTask: Task<Void, Never>?
+    @ObservationIgnored private var adjustmentTask: Task<Void, Never>?
     @ObservationIgnored private var usesBitmapSubtitleRecognition = false
     @ObservationIgnored private var lastRecognizedBitmapCueID: Int?
     @ObservationIgnored private var lastRecognizedBitmapCueCount = 0
@@ -323,6 +323,7 @@ final class PlaybackSession {
     }
 
     func scrub(to position: Double, dragged: Bool) async {
+        if case .seek = adjustment { clearAdjustment() }
         if engine.state == .ended {
             await replay(from: position)
         } else {
@@ -568,11 +569,9 @@ final class PlaybackSession {
         subtitleTask?.cancel()
         ticker?.cancel()
         nextPreparationTask?.cancel()
-        seekFeedbackTask?.cancel()
+        clearAdjustment()
         nextPreparationTask = nil
-        seekFeedbackTask = nil
         preparedNext = nil
-        seekFeedback = nil
         ticker = nil
         resetSentenceTracking()
         subtitleOptions = []
@@ -1187,20 +1186,28 @@ final class PlaybackSession {
         }
         resetSentenceTracking()
         engine.skip(by: seconds)
-        let direction: SeekFeedback.Direction = seconds < 0 ? .backward : .forward
-        let amount = max(1, Int(abs(seconds).rounded()))
-        if let current = seekFeedback, current.direction == direction {
-            seekFeedback = SeekFeedback(direction: direction, seconds: current.seconds + amount)
-        } else {
-            seekFeedback = SeekFeedback(direction: direction, seconds: amount)
+        var step = Int(seconds.rounded())
+        if case .seek(let previous, _) = adjustment, previous.signum() == step.signum() {
+            step += previous
         }
-        seekFeedbackTask?.cancel()
-        seekFeedbackTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(850))
+        showAdjustment(.seek(seconds: step, target: engine.resumePosition))
+    }
+
+    private func showAdjustment(_ value: PlaybackAdjustment) {
+        adjustment = value
+        adjustmentTask?.cancel()
+        adjustmentTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
             guard !Task.isCancelled else { return }
-            self?.seekFeedback = nil
-            self?.seekFeedbackTask = nil
+            self?.adjustment = nil
+            self?.adjustmentTask = nil
         }
+    }
+
+    private func clearAdjustment() {
+        adjustmentTask?.cancel()
+        adjustmentTask = nil
+        adjustment = nil
     }
 
     static let rateSteps: [Double] = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0]
@@ -1213,24 +1220,24 @@ final class PlaybackSession {
 
     func setRate(_ rate: Double) {
         engine.rate = rate
-        flash(String(format: "速度 %g×", rate))
+        showAdjustment(.rate(engine.rate))
     }
 
     func changeVolume(by delta: Float) {
         setVolume(engine.volume + delta)
-        flash("音量 \(Int((engine.volume * 100).rounded()))%")
     }
 
     func setVolume(_ volume: Float) {
         engine.volume = min(max(volume, 0), 1)
         engine.isMuted = false
         Self.saveAudio(of: engine)
+        showAdjustment(.volume(Int((engine.volume * 100).rounded())))
     }
 
     func toggleMute() {
         engine.isMuted.toggle()
         Self.saveAudio(of: engine)
-        flash(engine.isMuted ? "静音" : "取消静音")
+        showAdjustment(engine.isMuted ? .muted : .volume(Int((engine.volume * 100).rounded())))
     }
 
     // MARK: 音量偏好

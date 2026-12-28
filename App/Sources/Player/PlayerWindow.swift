@@ -1,8 +1,6 @@
 import DesignSystem
-import IOKit.ps
 import LearningCore
 import MediaServerKit
-import Network
 import PlaybackKit
 import SwiftUI
 import Workspace
@@ -328,6 +326,7 @@ private struct PlayerScreen: View {
         let drawerWidth = min(360, windowWidth / 2)
         let drawerInset = showsEpisodes ? drawerWidth : 0
         let showControls = controlsVisible && !showsEpisodes
+        let showTitle = !showsEpisodes && (controlsVisible || session.adjustment != nil)
         let fade: Animation = showControls ? .easeOut(duration: 0.09) : .easeInOut(duration: 0.14)
         return ZStack {
             // 单击只唤出控制栏，双击播放/暂停；按钮自己处理点击。
@@ -355,11 +354,6 @@ private struct PlayerScreen: View {
                 .transaction { $0.animation = nil }
                 .allowsHitTesting(false)
             StatusOverlay(session: session)
-            if let feedback = session.seekFeedback {
-                SeekFeedbackOverlay(feedback: feedback)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                    .allowsHitTesting(false)
-            }
             if let hud = session.hud {
                 Text(hud)
                     .font(.system(size: 14, weight: .medium))
@@ -379,8 +373,8 @@ private struct PlayerScreen: View {
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .allowsHitTesting(false)
             LinearGradient(colors: [.black.opacity(0.62), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 84)
-                .animation(fade) { $0.opacity(showControls ? 1 : 0) }
+                .frame(height: 102)
+                .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
             episodesDrawer(width: drawerWidth)
@@ -396,9 +390,10 @@ private struct PlayerScreen: View {
                 HStack(spacing: 8) {
                     CloseButton(window: window)
                         .onHover(perform: hoverControls)
-                    PlayerTitle(session: session, compact: windowWidth < 960)
+                        .animation(fade) { $0.opacity(showControls ? 1 : 0) }
+                    PlayerTitle(session: session, compact: windowWidth < 960, visible: showTitle)
+                        .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
                 }
-                .animation(fade) { $0.opacity(showControls ? 1 : 0) }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 Spacer(minLength: 0)
@@ -428,7 +423,6 @@ private struct PlayerScreen: View {
         }
         .foregroundStyle(.white)
         .animation(.easeOut(duration: 0.15), value: session.hud)
-        .animation(.easeOut(duration: 0.15), value: session.seekFeedback)
         .contentShape(Rectangle())
         .onHover { inside in
             // 拖动边缘时鼠标反复跨过窗口边界，保持控制栏和上下渐变的可见状态。
@@ -516,119 +510,149 @@ private extension View {
     }
 }
 
-/// 片名独占左侧余量。片源和设备状态固定靠右，数值变化不会推移片名起点。
+/// 桌面窗口保留片名。操作时只替换第二行，不挡住画面和字幕。
 private struct PlayerTitle: View {
     let session: PlaybackSession
     let compact: Bool
+    let visible: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 16) {
-            ViewThatFits(in: .horizontal) {
-                Text(session.windowTitle).fixedSize(horizontal: true, vertical: false)
-                if let episode = session.item?.episodeCode {
-                    HStack(spacing: 8) {
-                        Text(session.title).truncationMode(.tail)
-                        Text(episode).monospacedDigit().fixedSize()
+        let engine = session.engine
+        let adjustment = session.adjustment
+        let transition: AnyTransition = reduceMotion ? .identity : .push(from: .bottom)
+        HStack(spacing: 10) {
+            PlayerMark(adjustment: adjustment, visible: visible)
+            VStack(alignment: .leading, spacing: 3) {
+                title
+                ZStack(alignment: .leading) {
+                    if let adjustment {
+                        feedback(adjustment)
+                            .foregroundStyle(Pixon.progress)
+                            .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                            .contentTransition(reduceMotion ? .identity : .numericText())
+                            .transition(transition)
+                    } else if engine.state.isActive || engine.state == .ended {
+                        let info = PlayerVideoInfo(session: session)
+                        if !info.description.isEmpty {
+                            videoInfo(info)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("片源规格，" + info.description)
+                                .transition(transition)
+                        }
                     }
-                } else {
-                    Text(session.windowTitle).truncationMode(.middle)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 16).clipped()
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: adjustment)
             }
-            .font(.system(size: 14, weight: .medium)).lineLimit(1)
-            .accessibilityLabel(session.windowTitle)
-            .help(session.windowTitle)
-            .frame(maxWidth: .infinity, alignment: .leading)
 
-            if session.engine.state.isActive || session.engine.state == .ended {
-                HStack(spacing: compact ? 10 : 14) {
-                    let info = PlayerVideoInfo(session: session)
-                    if !info.description.isEmpty {
-                        videoInfo(info)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("片源规格，" + info.description)
-                        Rectangle().fill(.white.opacity(0.35)).frame(width: 1, height: 12)
-                    }
-                    PlayerStatus(session: session)
-                }
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1).fixedSize()
-                .allowsHitTesting(false)
+            if session.stream != nil, let speed = PlayerVideoInfo.readSpeed(engine.sourceBytesPerSecond) {
+                Text(speed).monospacedDigit()
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .fixedSize()
+                    .accessibilityLabel("片源读取速度，" + speed)
             }
         }
-        .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
+        .lineLimit(1)
+        .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
+    }
+
+    private var title: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(session.windowTitle).fixedSize()
+            if let episode = session.item?.episodeCode {
+                HStack(spacing: 8) {
+                    Text(session.title).truncationMode(.tail)
+                    Text(episode).monospacedDigit().fixedSize()
+                }
+            } else {
+                Text(session.windowTitle).truncationMode(.middle)
+            }
+        }
+        .font(.system(size: 15, weight: .semibold))
+        .accessibilityLabel(session.windowTitle)
+        .help(session.windowTitle)
     }
 
     private func videoInfo(_ info: PlayerVideoInfo) -> some View {
-        HStack(spacing: compact ? 7 : 10) {
-            if let resolution = info.resolution {
-                Text(resolution).font(.system(size: 13, weight: .bold))
-            }
+        HStack(spacing: compact ? 8 : 11) {
+            let video = info.videoLine
+            if !video.isEmpty { Text(video).monospacedDigit() }
             if let range = info.range { RangeMark(range: range) }
-            if let detail = info.detailLabel(compact: compact) {
-                Text(detail).fontWeight(.semibold)
+            if let audio = info.audio {
+                Text(compact && audio == "Dolby Atmos" ? "Atmos" : audio).fontWeight(.semibold)
             }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.white.opacity(0.88))
+    }
+
+    @ViewBuilder private func feedback(_ adjustment: PlaybackAdjustment) -> some View {
+        switch adjustment {
+        case .seek(let seconds, let target):
+            HStack(spacing: 8) {
+                Text(seconds < 0 ? "后退 \(-seconds) 秒" : "前进 \(seconds) 秒")
+                Text(TimeFormat.clock(target)).foregroundStyle(.white.opacity(0.9))
+            }
+        case .volume(let percent): Text("音量 \(percent)%")
+        case .muted: Text("已静音")
+        case .rate(let rate): Text("倍速 " + String(format: "%g×", rate))
         }
     }
 }
 
-private struct PlayerStatus: View {
-    let session: PlaybackSession
-    @State private var network: String?
-    @State private var battery: Int?
+private struct PlayerMark: View {
+    let adjustment: PlaybackAdjustment?
+    let visible: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        HStack(spacing: 10) {
-            if session.stream != nil {
-                if let speed = PlayerVideoInfo.readSpeed(session.engine.sourceBytesPerSecond) {
-                    Text(speed)
-                        .frame(minWidth: 64, alignment: .trailing)
-                        .foregroundStyle(.white.opacity(0.86))
-                        .accessibilityLabel("片源读取速度，" + speed)
-                }
-                if let network { Text(network).foregroundStyle(.white.opacity(0.86)) }
-            }
-            TimelineView(.everyMinute) { context in
-                Text(context.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
-                    .font(.system(size: 13, weight: .semibold))
-                    .onChange(of: context.date, initial: true) { battery = Self.batteryLevel() }
-            }
-            if let battery {
-                HStack(spacing: 1) {
-                    Text("\(battery)")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.black)
-                        .frame(width: 23, height: 13)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 3))
-                    Capsule().fill(.white.opacity(0.8)).frame(width: 2, height: 5)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("电量 \(battery)%")
-            }
-        }
-        .monospacedDigit()
-        .task(id: session.stream != nil) {
-            network = nil
-            guard session.stream != nil else { return }
-            for await path in NWPathMonitor() {
-                if path.status != .satisfied { network = "离线" }
-                else if path.usesInterfaceType(.wifi) { network = "Wi-Fi" }
-                else if path.usesInterfaceType(.wiredEthernet) { network = "以太网" }
-                else { network = nil }
-            }
+    private var angle: Double {
+        if !visible { return -28 }
+        switch adjustment {
+        case .seek(let seconds, _): return seconds < 0 ? -20 : 20
+        case .rate: return 14
+        case .volume, .muted: return -10
+        case nil: return 0
         }
     }
 
-    private static func batteryLevel() -> Int? {
-        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
-        for source in sources {
-            guard let data = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
-                  data[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
-                  let charge = data[kIOPSCurrentCapacityKey] as? Int,
-                  let maximum = data[kIOPSMaxCapacityKey] as? Int, maximum > 0 else { continue }
-            return Int((Double(charge) * 100 / Double(maximum)).rounded())
+    var body: some View {
+        let motion: Animation? = reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12)
+        Color.white
+            .frame(width: 38, height: 38)
+            .mask {
+                Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
+                    .scaleEffect(1.45).luminanceToAlpha()
+            }
+            .rotationEffect(.degrees(reduceMotion ? 0 : angle))
+            .scaleEffect(visible || reduceMotion ? 1 : 0.8)
+            .animation(motion, value: angle)
+            .overlay(alignment: .bottomTrailing) {
+                if let adjustment {
+                    Image(systemName: adjustment.symbol)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Pixon.black)
+                        .frame(width: 18, height: 18)
+                        .background(Pixon.progress, in: Circle())
+                        .offset(x: 3, y: 2)
+                        .transition(reduceMotion ? .identity : .scale.combined(with: .opacity))
+                }
+            }
+            .animation(motion, value: adjustment?.symbol)
+            .accessibilityHidden(true)
+    }
+}
+
+private extension PlaybackAdjustment {
+    var symbol: String {
+        switch self {
+        case .seek(let seconds, _): seconds < 0 ? "backward.fill" : "forward.fill"
+        case .volume(let percent): percent == 0 ? "speaker.fill" : "speaker.wave.2.fill"
+        case .muted: "speaker.slash.fill"
+        case .rate: "speedometer"
         }
-        return nil
     }
 }
 
@@ -758,31 +782,6 @@ private struct DiscMenuGraphics: View {
 
     private func pointAt(_ point: CGPoint, size: CGSize, click: Bool) {
         menu.pointer(x: point.x / size.width, y: point.y / size.height, click: click)
-    }
-}
-
-private struct SeekFeedbackOverlay: View {
-    let feedback: SeekFeedback
-
-    var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 7) {
-                Image(systemName: symbolName)
-                    .font(.system(size: 30, weight: .medium))
-                Text(feedback.direction == .forward ? "前进 \(feedback.seconds) 秒" : "后退 \(feedback.seconds) 秒")
-                    .font(.system(size: 14, weight: .semibold))
-            }
-            .frame(width: 116, height: 80)
-            .playerSurface(radius: 12)
-            .position(x: geometry.size.width * (feedback.direction == .forward ? 0.72 : 0.28),
-                      y: geometry.size.height * 0.48)
-        }
-    }
-
-    private var symbolName: String {
-        let prefix = feedback.direction == .forward ? "goforward" : "gobackward"
-        return [5, 10, 15, 30, 45, 60, 75, 90].contains(feedback.seconds)
-            ? "\(prefix).\(feedback.seconds)" : prefix
     }
 }
 

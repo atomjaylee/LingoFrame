@@ -16,6 +16,15 @@ private func videoSource(_ attributes: String, container: String = "mkv") throws
     #expect(PlayerVideoInfo.readSpeed(10_600_000) == "10.6 MB/s")
 }
 
+@Test func playerSpecsUseTheSourceFrameRateAndNeverInventMissingFields() throws {
+    let source = try videoSource(#""width":3840,"height":1608,"codec":"hevc","averageFrameRate":23.976024"#)
+    let server = PlayerVideoInfo(kind: .movie, source: source)
+    #expect(server.videoLine == "4K · HEVC · 23.976 帧/秒")
+    #expect(PlayerVideoInfo(kind: .movie, source: source, nativeFrameRate: 24).videoLine == "4K · HEVC · 24 帧/秒")
+    #expect(PlayerVideoInfo(kind: .movie, source: source, nativeFrameRate: .nan).videoLine == server.videoLine)
+    #expect(PlayerVideoInfo(kind: nil, source: nil, nativeFrameRate: 0).videoLine.isEmpty)
+}
+
 @Test func playerUsesThePlayingVersionForTheVideoLabel() throws {
     let source = try videoSource(#""codec":"hevc","width":3840,"height":1600,"extendedVideoType":"DolbyVision","extendedVideoSubType":"DoviProfile81""#)
     let info = PlayerVideoInfo(kind: .movie, source: source)
@@ -51,8 +60,8 @@ private func videoSource(_ attributes: String, container: String = "mkv") throws
     #expect(file.kind == "MP4")
     #expect(file.resolution == "1080p")
     #expect(file.range == nil)
-    #expect(file.detailLabel(compact: false) == nil)
-    #expect(PlayerVideoInfo(kind: nil, source: nil, fileExtension: "mp4").detailLabel(compact: true) == "MP4")
+    #expect(file.videoLine == "1080p")
+    #expect(PlayerVideoInfo(kind: nil, source: nil, fileExtension: "mp4").videoLine == "MP4")
     let unloaded = PlayerVideoInfo(kind: nil, source: nil)
     #expect(unloaded.kind == nil && unloaded.resolution == nil && unloaded.codec == nil)
 }
@@ -73,9 +82,8 @@ private func videoSource(_ attributes: String, container: String = "mkv") throws
     #expect(info(1).audio == "Dolby Atmos")
     #expect(info(1).range == .dolbyVision(profile: "5"))
     #expect(info(1).description.contains("杜比全景声"))
-    #expect(info(1).detailLabel(compact: false) == "Dolby Atmos")
-    #expect(info(1).detailLabel(compact: true) == "Atmos")
-    #expect(info(4).detailLabel(compact: true) == nil)
+    #expect(info(1).videoLine == "4K · HEVC")
+    #expect(info(4).videoLine == info(1).videoLine)
     #expect(info(2).audio == "DD+ 5.1")
     #expect(info(3).audio == "DTS:X")
     #expect(info(4).audio == nil)
@@ -91,7 +99,7 @@ private func videoSource(_ attributes: String, container: String = "mkv") throws
     #expect(file.range?.logo?.asset == "DolbyVision")
     #expect(file.audio == "Dolby Atmos")
     let hd = PlayerVideoInfo(kind: nil, source: nil, size: CGSize(width: 1920, height: 1080), nativeCodec: "avc")
-    #expect(hd.detailLabel(compact: true) == "H.264")
+    #expect(hd.videoLine == "1080p · H.264")
     let hdr = try videoSource(#""videoRange":"HDR10""#)
     #expect(PlayerVideoInfo(kind: .movie, source: hdr, nativeRange: .hdr10Plus).range == .hdr10Plus)
     let dv = try videoSource(#""videoRangeType":"DOVIWithHDR10","dvProfile":8"#)

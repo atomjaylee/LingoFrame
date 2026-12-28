@@ -353,6 +353,27 @@ struct PlaybackSessionTests {
         }
     }
 
+    @Test func playerAdjustmentAccumulatesReversesAndClearsWithoutReplacingMessages() async throws {
+        try await withMovie { session, _ in
+            session.flash("已取消本次连播")
+            session.seek(by: 1)
+            session.seek(by: 1)
+            #expect(session.adjustment == .seek(seconds: 2, target: session.engine.resumePosition))
+            session.seek(by: -1)
+            #expect(session.adjustment == .seek(seconds: -1, target: session.engine.resumePosition))
+            session.setRate(1.25)
+            #expect(session.adjustment == .rate(1.25))
+            #expect(session.hud == "已取消本次连播")
+            try await wait { session.adjustment == nil }
+            session.seek(by: -1)
+            await session.scrub(to: 1, dragged: true)
+            #expect(session.adjustment == nil)
+            session.setRate(1)
+            session.close()
+            #expect(session.adjustment == nil)
+        }
+    }
+
     @Test func immediateCloseAfterSkipSavesRequestedPosition() async throws {
         try await withMovie { session, server in
             try await wait { session.engine.currentTime > 0.3 && session.engine.state == .playing }

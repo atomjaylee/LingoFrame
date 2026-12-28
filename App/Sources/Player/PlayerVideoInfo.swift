@@ -7,6 +7,7 @@ struct PlayerVideoInfo {
     let kind: String?
     let resolution: String?
     let codec: String?
+    let frameRate: String?
     let range: MediaSummary.DynamicRange?
     let audio: String?
 
@@ -18,15 +19,14 @@ struct PlayerVideoInfo {
     }
 
     var description: String {
-        [kind, resolution, range?.title, audio == "Dolby Atmos" ? "杜比全景声" : audio, codec]
+        [kind, resolution, codec, frameRate, range?.title, audio == "Dolby Atmos" ? "杜比全景声" : audio]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// 优先标出当前音轨。没有音轨和画面格式标识时，再补充编码或文件类型。
-    func detailLabel(compact: Bool) -> String? {
-        if let audio { return compact && audio == "Dolby Atmos" ? "Atmos" : audio }
-        guard range == nil else { return nil }
-        return codec ?? (resolution == nil ? kind : nil)
+    var videoLine: String {
+        let specs = [resolution, codec, frameRate].compactMap { $0 }
+        if specs.isEmpty, range == nil, audio == nil { return kind ?? "" }
+        return specs.joined(separator: " · ")
     }
 
     @MainActor init(session: PlaybackSession) {
@@ -46,12 +46,13 @@ struct PlayerVideoInfo {
         self.init(kind: session.item?.kind, source: session.stream?.mediaSource, disc: session.hasDiscMenu,
                   bluRay: session.hasDiscMenu && engine.isBluRay, fileExtension: session.localURL?.pathExtension,
                   size: engine.presentationSize, audioID: engine.selectedAudioID, nativeRange: range,
-                  nativeAudio: nativeAudio, nativeCodec: engine.sourceVideoCodec)
+                  nativeAudio: nativeAudio, nativeCodec: engine.sourceVideoCodec, nativeFrameRate: engine.sourceVideoFrameRate)
     }
 
     init(kind: EmbyItem.Kind?, source: MediaSourceInfo?, disc: Bool = false, bluRay: Bool = false,
          fileExtension: String? = nil, size: CGSize = .zero, audioID: Int? = nil,
-         nativeRange: MediaSummary.DynamicRange? = nil, nativeAudio: String? = nil, nativeCodec: String? = nil) {
+         nativeRange: MediaSummary.DynamicRange? = nil, nativeAudio: String? = nil, nativeCodec: String? = nil,
+         nativeFrameRate: Double? = nil) {
         let format = (source?.container ?? fileExtension)?.uppercased()
         if disc {
             self.kind = bluRay ? "蓝光原盘" : format == "DVD" ? "DVD" : "原盘"
@@ -63,6 +64,9 @@ struct PlayerVideoInfo {
             }
         }
         let summary = MediaSummary(source: source)
+        // 使用片源标称帧率，倍速和掉帧都不改变这里的数值。
+        frameRate = [nativeFrameRate, source?.videoStream?.averageFrameRate].compactMap { $0 }
+            .first { $0.isFinite && $0 > 0 }.map { String(format: "%.5g 帧/秒", $0) }
         let width = source?.videoStream?.width.map { CGFloat($0) } ?? size.width
         if width.isFinite && width >= 7200 {
             resolution = "8K"
