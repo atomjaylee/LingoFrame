@@ -214,6 +214,24 @@ func probeKeepsTemporaryFailuresWhenFallbackPathIsMissing(_ status: Int) async {
     #expect(backdrop.path == "/Items/s9/Images/Backdrop/0")
 }
 
+@Test func playbackLogosPreferTheSeriesAndNeverSubstituteAPoster() throws {
+    let client = EmbyClient(account: account(host: "artwork.test"), identity: identity)
+    let data = Data(#"{"Id":"episode","Type":"Episode","SeriesId":"series","ParentLogoItemId":"parent","ParentLogoImageTag":"brand","ImageTags":{"Logo":"own"}}"#.utf8)
+    var item = try EmbyCoding.decoder.decode(EmbyItem.self, from: data)
+    let logo = try #require(client.imageURL(for: item, type: .logo, maxWidth: 240))
+    #expect(logo.path == "/Items/parent/Images/Logo")
+    #expect(logo.query?.contains("tag=brand") == true)
+    item.parentLogoItemId = nil
+    #expect(client.imageURL(for: item, type: .logo, maxWidth: 240)?.path == "/Items/series/Images/Logo")
+    item.parentLogoImageTag = nil
+    #expect(client.imageURL(for: item, type: .logo, maxWidth: 240)?.path == "/Items/episode/Images/Logo")
+    item.imageTags = ["Primary": "poster"]
+    #expect(client.imageURL(for: item, type: .logo, maxWidth: 240) == nil)
+    var movie = EmbyItem(id: "movie", name: nil, type: "Movie")
+    movie.imageTags = ["logo": "movie-brand"]
+    #expect(client.imageURL(for: movie, type: .logo, maxWidth: 240)?.path == "/Items/movie/Images/Logo")
+}
+
 @Test func resolvesOriginalFilesForNativePlayer() throws {
     let client = EmbyClient(account: account(host: "play.test"), identity: identity)
     let mp4 = PlaybackInfoResponse(mediaSources: [MediaSourceInfo(id: "ms1", container: "mp4", supportsDirectPlay: true)],
@@ -511,6 +529,7 @@ private typealias Response = StubProtocol.Response
         #expect(query["ParentId"] == "library")
         #expect(query["Fields"]?.contains("DateCreated") == true)
         #expect(query["EnableImages"] != "false")
+        #expect(query["EnableImageTypes"]?.split(separator: ",").contains("Logo") == true)
         #expect(query["IncludeItemTypes"] == "Movie,Series")
         if query["StartIndex"] == "0" {
             return .json(#"{"Items":[{"Id":"m","Type":"Movie","DateCreated":"2026-10-19T23:47:00Z","ImageTags":{"Primary":"p"}}],"TotalRecordCount":2}"#)

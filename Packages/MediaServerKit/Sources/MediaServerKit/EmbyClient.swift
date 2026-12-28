@@ -227,7 +227,7 @@ public struct EmbyClient: Sendable {
             let page: ItemsPage = try await transport.get("\(user)/Items", [
                 "ParentId": parentID, "Recursive": "true", "IncludeItemTypes": "Movie,Series",
                 "Fields": "ProviderIds,ProductionYear,UserDataLastPlayedDate,DateCreated,OriginalTitle,RunTimeTicks,Genres",
-                "ImageTypeLimit": "1", "EnableImageTypes": "Primary,Backdrop,Thumb", "EnableUserData": "true",
+                "ImageTypeLimit": "1", "EnableImageTypes": "Primary,Backdrop,Thumb,Logo", "EnableUserData": "true",
                 "SortBy": "DateCreated,SortName", "SortOrder": "Descending", "EnableTotalRecordCount": "true",
                 "StartIndex": "\(start)", "Limit": "2000",
             ])
@@ -356,7 +356,9 @@ public struct EmbyClient: Sendable {
                 ?? target(item.parentThumbItemId, item.parentThumbImageTag, "Thumb")
                 ?? (item.kind == .episode ? primary : nil)
                 ?? backdrop
-        case .logo: target(item.id, item.imageTag(.logo), "Logo")
+        case .logo:
+            target(item.kind == .episode ? item.parentLogoItemId ?? item.seriesId : nil, item.parentLogoImageTag, "Logo")
+                ?? target(item.id, item.imageTag(.logo), "Logo")
         }
         guard let resolved else { return nil }
         return transport.url("Items/\(resolved.id)/Images/\(resolved.path)",

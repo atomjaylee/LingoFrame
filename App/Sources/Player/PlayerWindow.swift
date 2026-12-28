@@ -3,6 +3,7 @@ import LearningCore
 import MediaServerKit
 import PlaybackKit
 import SwiftUI
+import TMDBKit
 import Workspace
 
 @MainActor
@@ -522,7 +523,8 @@ private struct PlayerTitle: View {
         let adjustment = session.adjustment
         let transition: AnyTransition = reduceMotion ? .identity : .push(from: .bottom)
         HStack(spacing: 10) {
-            PlayerMark(adjustment: adjustment, visible: visible)
+            PlayerMark(session: session, visible: visible)
+                .id(artworkID)
             VStack(alignment: .leading, spacing: 3) {
                 title
                 ZStack(alignment: .leading) {
@@ -557,6 +559,12 @@ private struct PlayerTitle: View {
         }
         .lineLimit(1)
         .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
+    }
+
+    // 连播会先放入精简的分集记录，等本集片源就绪后再取标识。换片、切服立即丢弃旧图。
+    private var artworkID: String? {
+        guard session.stream != nil, let server = session.serverID, let item = session.item else { return nil }
+        return LibraryMatch.location(server, item.id)
     }
 
     private var title: some View {
@@ -604,9 +612,13 @@ private struct PlayerTitle: View {
 }
 
 private struct PlayerMark: View {
-    let adjustment: PlaybackAdjustment?
+    let session: PlaybackSession
     let visible: Bool
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var logo: CGImage?
+
+    private var adjustment: PlaybackAdjustment? { session.adjustment }
 
     private var angle: Double {
         if !visible { return -28 }
@@ -620,13 +632,8 @@ private struct PlayerMark: View {
 
     var body: some View {
         let motion: Animation? = reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12)
-        Color.white
-            .frame(width: 38, height: 38)
-            .mask {
-                Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
-                    .scaleEffect(1.45).luminanceToAlpha()
-            }
-            .rotationEffect(.degrees(reduceMotion ? 0 : angle))
+        mark
+            .rotationEffect(.degrees(reduceMotion ? 0 : logo == nil ? angle : angle * 0.35))
             .scaleEffect(visible || reduceMotion ? 1 : 0.8)
             .animation(motion, value: angle)
             .overlay(alignment: .bottomTrailing) {
@@ -636,12 +643,53 @@ private struct PlayerMark: View {
                         .foregroundStyle(Pixon.black)
                         .frame(width: 18, height: 18)
                         .background(Pixon.progress, in: Circle())
-                        .offset(x: 3, y: 2)
+                        .offset(x: logo == nil ? 3 : 7, y: 2)
                         .transition(reduceMotion ? .identity : .scale.combined(with: .opacity))
                 }
             }
             .animation(motion, value: adjustment?.symbol)
             .accessibilityHidden(true)
+            .task {
+                guard let image = await loadLogo(), !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { logo = image }
+            }
+    }
+
+    @ViewBuilder private var mark: some View {
+        if let logo {
+            let width = min(92, max(38, 34 * CGFloat(logo.width) / CGFloat(logo.height)))
+            Image(decorative: logo, scale: 1).resizable().scaledToFit()
+                .frame(width: width, height: 34)
+                .shadow(color: .white.opacity(0.45), radius: 0.7)
+                // 让出操作角标的宽度，片名和媒体信息不跟着左右移动。
+                .scaleEffect(adjustment == nil ? 1 : (width - 12) / width, anchor: .leading)
+                .frame(height: 38)
+        } else {
+            Color.white
+                .frame(width: 38, height: 38)
+                .mask {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
+                        .scaleEffect(1.45).luminanceToAlpha()
+                }
+        }
+    }
+
+    private func loadLogo() async -> CGImage? {
+        guard session.stream != nil, let item = session.item, let client = session.client else { return nil }
+        let series = item.seriesId.flatMap { id in
+            model.server(session.serverID)?.catalog.first { $0.id == id }
+        }
+        let size = 240
+        let url = series.flatMap { client.imageURL(for: $0, type: .logo, maxWidth: size) }
+            ?? client.imageURL(for: item, type: .logo, maxWidth: size)
+        if let url, let image = try? await ImagePipeline.shared.image(for: url, maxPixelSize: size) {
+            return image.cgImage
+        }
+        // 单集的 TMDB 编号不代表整部剧，不能拿它查剧名图。
+        guard !Task.isCancelled, let ref = (series ?? item).tmdbRef, let tmdb = model.tmdb,
+              let details = try? await tmdb.details(ref), !Task.isCancelled,
+              let url = tmdb.imageURL(details.logoPath, size: .profile) else { return nil }
+        return try? await ImagePipeline.shared.image(for: url, maxPixelSize: size).cgImage
     }
 }
 

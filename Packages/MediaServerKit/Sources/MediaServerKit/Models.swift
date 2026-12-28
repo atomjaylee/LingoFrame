@@ -130,6 +130,8 @@ public struct EmbyItem: Identifiable, Hashable, Codable, Sendable {
     public var parentBackdropImageTags: [String]?
     public var parentThumbItemId: String?
     public var parentThumbImageTag: String?
+    public var parentLogoItemId: String?
+    public var parentLogoImageTag: String?
     public var seriesPrimaryImageTag: String?
     public var primaryImageAspectRatio: Double?
     public var userData: UserItemData?
