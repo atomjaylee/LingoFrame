@@ -69,7 +69,7 @@ struct StudyPage: View {
                 Label(message, systemImage: "exclamationmark.triangle").padding(.horizontal, layout.pad)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: page == .courses ? layout.sectionGap : 20) {
                     switch page {
                     case .courses: courses
                     case .words, .sentences: notebook
@@ -165,29 +165,24 @@ struct StudyPage: View {
                     Button("按难度选片") { show(.discover) }.buttonStyle(PixonButton(.selected))
                     Button("搜索片库", action: searchLibrary).buttonStyle(PixonButton())
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
-                .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 10))
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 20)
         }
         let plan = study.reviewPlan(on: today)
-        HStack(spacing: 12) {
-            Image(systemName: "square.stack.3d.up").font(.system(size: 17)).foregroundStyle(Pixon.muted)
-                .frame(width: 32, height: 32)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("今日复习").font(Pixon.titleFont(15))
-                Text(study.reviewError ?? (plan.due.isEmpty ? (plan.completed > 0 ? "今天已复习 \(plan.completed) 个词" : "今天暂无待复习的生词") :
-                    "用电影原声复习 \(plan.due.count) 个单词")).foregroundStyle(Pixon.muted)
-            }
+        HStack(spacing: 14) {
+            SectionTitle("今日复习").fixedSize()
+            Text(study.reviewError ?? (plan.due.isEmpty ? (plan.completed > 0 ? "已复习 \(plan.completed) 个词" : "暂无待复习的生词") :
+                "用电影原声复习 \(plan.due.count) 个单词"))
+                .font(Pixon.itemCaption).foregroundStyle(Pixon.muted)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             if !plan.due.isEmpty {
                 Button { browse.push(.review) } label: { Label("开始复习", systemImage: "arrow.right") }
                     .buttonStyle(PixonButton(.filled, height: 32, size: 13))
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 13)
-        .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Pixon.line).allowsHitTesting(false))
+        .frame(minHeight: 32)
         if !study.sentences.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: layout.headingGap) {
                 SectionTitle("最近收藏") { show(.sentences) }
                 ForEach(study.sentences.prefix(3)) { note in
                     NoteLine(note: note, replay: { clip = note }, remove: { remove(note) })
@@ -195,9 +190,11 @@ struct StudyPage: View {
             }
         }
         if study.courses.count > 1 {
-            SectionTitle("其他在学影片")
-            LazyVGrid(columns: layout.columns(layout.landscapeCount), spacing: 16) {
-                ForEach(study.courses.filter { $0.id != featured?.id }) { cover($0, large: false) }
+            VStack(alignment: .leading, spacing: layout.headingGap) {
+                SectionTitle("其他在学影片")
+                LazyVGrid(columns: layout.columns(layout.landscapeCount), spacing: 16) {
+                    ForEach(study.courses.filter { $0.id != featured?.id }) { cover($0, large: false) }
+                }
             }
         }
     }
@@ -288,13 +285,11 @@ struct StudyPage: View {
     }
 
     private func noteDetail(_ note: StudyNote) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack {
-                VStack(alignment: .leading, spacing: 9) {
-                    Text([model.server(note.source.serverID)?.name, note.source.title, TimeFormat.clock(note.cue.range.start.seconds)]
-                        .compactMap { $0 }.joined(separator: "  ·  ")).font(.system(size: 13)).foregroundStyle(Pixon.muted)
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text(note.word ?? "收藏台词").font(Pixon.titleFont(22))
+                        Text(note.word ?? "收藏台词").font(Pixon.titleFont(24))
                         if let word = note.word {
                             IconAction("speaker.wave.2", "朗读 " + word) {
                                 if speaker == nil { speaker = AVSpeechSynthesizer() }
@@ -305,6 +300,8 @@ struct StudyPage: View {
                             }
                         }
                     }
+                    Text([model.server(note.source.serverID)?.name, note.source.title, TimeFormat.clock(note.cue.range.start.seconds)]
+                        .compactMap { $0 }.joined(separator: "  ·  ")).font(Pixon.itemCaption).foregroundStyle(Pixon.muted)
                 }
                 Spacer()
                 IconAction("bookmark.fill", "移出笔记") { remove(note) }
@@ -314,8 +311,10 @@ struct StudyPage: View {
             }
             Button { clip = note } label: { StudyArtwork(source: note.source, ratio: 2.35) }
                 .accessibilityLabel("回放原句").help("仅回放这一句")
-            Text(note.cue.text).font(.system(size: 17, weight: .medium)).lineSpacing(3).textSelection(.enabled)
-            if let translation = note.translation { Text(translation).font(.system(size: 14)).foregroundStyle(Pixon.muted) }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(note.cue.text).font(.system(size: 17, weight: .medium)).lineSpacing(3).textSelection(.enabled)
+                if let translation = note.translation { Text(translation).font(.system(size: 14)).foregroundStyle(Pixon.muted) }
+            }
             HStack {
                 Button { play(note.source, note.cue.range.start.seconds) } label: { Label("回到原片", systemImage: "arrow.up.right") }
                     .buttonStyle(PixonButton())
@@ -340,8 +339,8 @@ struct NoteLine: View {
         HStack(spacing: 12) {
             IconAction("play.fill", "回放原句", style: .filled, size: 11, action: replay)
             VStack(alignment: .leading, spacing: 5) {
-                Text(note.cue.text).font(.system(size: 15, weight: .medium)).lineLimit(2)
-                if let translation = note.translation { Text(translation).foregroundStyle(Pixon.muted).lineLimit(1) }
+                Text(note.cue.text).font(.system(size: 16, weight: .medium)).lineLimit(2)
+                if let translation = note.translation { Text(translation).font(.system(size: 14)).foregroundStyle(Pixon.muted).lineLimit(1) }
             }
             Spacer()
             let time = note.cue.range.start.seconds
@@ -714,7 +713,7 @@ private struct StudyCover: View {
             }
             .frame(height: large ? min(290, max(226, layout.height * 0.29)) : 152)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(hovered ? Pixon.text.opacity(0.35) : Pixon.line))
+            .overlay(shape.strokeBorder(hovered ? Pixon.text.opacity(0.35) : .clear))
             .contentShape(shape)
         }
         .buttonStyle(ClickablePlainButtonStyle())
