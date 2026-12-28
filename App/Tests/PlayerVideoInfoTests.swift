@@ -50,8 +50,10 @@ private func videoSource(_ attributes: String, container: String = "mkv") throws
 @Test func playerSpecsUseTheSourceFrameRateAndNeverInventMissingFields() throws {
     let source = try videoSource(#""width":3840,"height":1608,"codec":"hevc","averageFrameRate":23.976024"#)
     let server = PlayerVideoInfo(kind: .movie, source: source)
-    #expect(server.videoLine == "4K · HEVC · 23.976 帧")
+    #expect(server.videoLine == "4K · HEVC · 24 帧")
     #expect(PlayerVideoInfo(kind: .movie, source: source, nativeFrameRate: 24).videoLine == "4K · HEVC · 24 帧")
+    #expect(PlayerVideoInfo(kind: .movie, source: source, nativeFrameRate: 24.01).frameRate == "25 帧")
+    #expect(PlayerVideoInfo(kind: .movie, source: source, nativeFrameRate: 59.94).frameRate == "60 帧")
     #expect(PlayerVideoInfo(kind: .movie, source: source, nativeFrameRate: .nan).videoLine == server.videoLine)
     #expect(PlayerVideoInfo(kind: nil, source: nil, nativeFrameRate: 0).videoLine.isEmpty)
 }

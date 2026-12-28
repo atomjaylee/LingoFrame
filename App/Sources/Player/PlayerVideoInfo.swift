@@ -44,6 +44,11 @@ struct PlayerVideoInfo {
         return String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
     }
 
+    static func frameRateText(_ rate: Double?) -> String? {
+        guard let rate, rate.isFinite, rate > 0 else { return nil }
+        return String(format: "%.0f 帧", rate.rounded(.up))
+    }
+
     var description: String {
         [kind, resolution, codec, frameRate, range?.title, audio?.title]
             .compactMap { $0 }.joined(separator: " · ")
@@ -91,8 +96,7 @@ struct PlayerVideoInfo {
         }
         let summary = MediaSummary(source: source)
         // 使用片源标称帧率，倍速和掉帧都不改变这里的数值。
-        frameRate = [nativeFrameRate, source?.videoStream?.averageFrameRate].compactMap { $0 }
-            .first { $0.isFinite && $0 > 0 }.map { String(format: "%.5g 帧", $0) }
+        frameRate = Self.frameRateText(nativeFrameRate) ?? Self.frameRateText(source?.videoStream?.averageFrameRate)
         let width = source?.videoStream?.width.map { CGFloat($0) } ?? size.width
         if width.isFinite && width >= 7200 {
             resolution = "8K"

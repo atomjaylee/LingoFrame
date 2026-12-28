@@ -226,7 +226,7 @@ private struct MediaInfoPanel: View {
                                 if let w = video.width, let h = video.height { InfoRow("分辨率", "\(w) × \(h)") }
                                 InfoRow("动态范围", MediaSummary(source: source).dynamicRange.title)
                                 if let depth = video.bitDepth { InfoRow("位深", "\(depth) bit") }
-                                if let fps = video.averageFrameRate { InfoRow("帧率", String(format: "%.3g fps", fps)) }
+                                if let rate = PlayerVideoInfo.frameRateText(video.averageFrameRate) { InfoRow("帧率", rate) }
                             }
                         }
                         InfoGroup(title: "音频") { streamList(source.audioStreams, defaultIndex: source.defaultAudioStreamIndex) }
