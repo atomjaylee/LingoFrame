@@ -175,6 +175,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     private var subtitleText: String?
     private var subtitleImages: [NativeSubtitleImage] = []
     private nonisolated let videoFrames = Mutex(DirectVideoFrames())
+    private nonisolated let keyframes = Mutex(KeyframeLanding())
     @ObservationIgnored private var followsDirectFrames = false
     @ObservationIgnored private var frameHold: Task<Void, Never>?
     private var previousPictureGeneration: UInt64?
@@ -670,6 +671,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         frameHold?.cancel()
         frameHold = nil
         videoFrames.withLock { $0.invalidate() }
+        keyframes.withLock { $0.reset() }
         waitingForFrame = false
         previousPictureGeneration = nil
         pausedSubtitleTime = nil
@@ -736,9 +738,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         state == .playing ? pause() : play()
     }
 
-    /// 只对进度条的远距离冷跳转就近选帧。续播、字幕和固定步长快进仍直接调用 seek。
+    /// 只在进度条手势中就近选帧。续播、字幕和固定步长快进仍直接调用 seek。
     public func scrub(to seconds: Double, dragged: Bool) async {
-        if abs(seconds - currentTime) >= 30,
+        if !dragged, state == .playing, let landing = cachedLanding(near: seconds) {
+            await seek(to: landing, exact: false)
+        } else if abs(seconds - currentTime) >= 30,
            !bufferedRanges.contains(where: { $0.lowerBound <= seconds && seconds < $0.upperBound }),
            let title = backend.selectedDiscTitle,
            let landing = discSource?.scrubLanding(at: seconds, title: title) {
@@ -779,6 +783,17 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         let cachedClick = !dvd && !exact && cached && state == .playing
         await backend.seek(to: target, exact: !dvd || exact)
         if generation == seekGeneration { startWhenBuffered(cachedClick: cachedClick) }
+    }
+
+    /// 点按缓存区时，落点离前一个关键帧太远就改到最近的关键帧。原盘有自己的时间轴和跳转规则。
+    private func cachedLanding(near target: Double) -> Double? {
+        guard backend.selectedDiscTitle == nil, backend.currentAVPlayer != nil,
+              let range = bufferedRanges.first(where: { $0.lowerBound <= target && target < $0.upperBound }) else { return nil }
+        let pixelRate = presentationSize.width * presentationSize.height * (sourceVideoFrameRate ?? 24)
+        return keyframes.withLock {
+            $0.landing(at: target, from: currentTime, duration: duration, pixelRate: pixelRate,
+                       cached: range.lowerBound...range.upperBound)
+        }
     }
 
     public func skip(by seconds: Double) {
@@ -1276,6 +1291,10 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
                 self.previousPictureGeneration = nil
                 self.updateASSTimer()
             }
+        }
+        backend.setNativeVideoFrameTimeObserver { [weak self] frame in
+            guard frame.isKeyframe, let self else { return }
+            keyframes.withLock { $0.record(frame.item.seconds, epoch: frame.epoch) }
         }
         backend.seekEvents.sink { [weak self] event in
             guard let self, case .began = event.outcome else { return }

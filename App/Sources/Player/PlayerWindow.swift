@@ -890,7 +890,11 @@ private struct StatusOverlay: View {
                         Button("重试") { Task { await session.retry() } }.buttonStyle(PixonButton(.primary))
                     }
                 } else {
+                    let cachedSeek = engine.isSeeking && engine.bufferedRanges.contains {
+                        $0.lowerBound <= engine.resumePosition && engine.resumePosition < $0.upperBound
+                    }
                     DelayedLoadingOverlay(label: engine.isSeeking ? "正在定位…" : buffering ? "正在缓冲…" : "正在加载…",
+                                          cachedSeek: cachedSeek,
                                           bufferingPosition: buffering ? engine.currentTime : nil)
                 }
             }
@@ -1019,6 +1023,7 @@ private struct NextEpisodePrompt: View {
 /// 缓存内的瞬时跳转不闪圈；真正等待网络或解码时才显示，并在恢复后立即移除。
 private struct DelayedLoadingOverlay: View {
     let label: String
+    let cachedSeek: Bool
     var bufferingPosition: Double?
     @State private var visible = false
 
@@ -1038,7 +1043,8 @@ private struct DelayedLoadingOverlay: View {
         .task(id: bufferingPosition) {
             // 送显恢复后内核仍可能标记为缓冲。只在画面确实停住时提示，起播和跳转仍及时反馈。
             visible = false
-            do { try await Task.sleep(for: .milliseconds(bufferingPosition == nil ? 120 : 500)) } catch { return }
+            let delay = bufferingPosition != nil ? 500 : (cachedSeek ? 350 : 120)
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
             visible = true
         }
     }
@@ -1480,7 +1486,7 @@ private struct Scrubber: View {
                     dragValue = target
                     // 按住鼠标时可能没有新的悬停事件，松手后不能再显示拖动起点。
                     hoverPosition = CGRect(origin: .zero, size: geo.size).contains(gesture.location) ? position : nil
-                    // 缓存区点按可加速续播，普通视频和蓝光都按选中的时间定位。
+                    // 点按可就近快速起播，拖动普通视频仍按选中的时间精确定位。
                     let dragged = abs(gesture.translation.width) >= 3
                     seekTask = Task {
                         guard !Task.isCancelled else { return }

@@ -82,6 +82,40 @@ private func serveVideo(_ file: URL, requestedHead: @Sendable @escaping (Int) ->
 @MainActor
 @Suite(.serialized)
 struct NativePlayerEngineTests {
+    @Test func cachedClicksLandOnKeyframesOnlyWhenExactDecodingIsSlow() {
+        var frames = KeyframeLanding()
+        for time in [250.0, 234.12, 243.2, 243.202, 226] { frames.record(time, epoch: 1) }
+        #expect(frames.times == [226, 234.12, 243.2, 250])
+        let uhd = 3840.0 * 1634 * 60
+        func landing(_ target: Double, from: Double = 168, duration: Double = 2703, rate: Double? = nil,
+                     cached: ClosedRange<Double> = 0...400) -> Double? {
+            frames.landing(at: target, from: from, duration: duration, pixelRate: rate ?? uhd, cached: cached)
+                .map { ($0 * 100).rounded() / 100 }
+        }
+        #expect(landing(242.6) == 243.21)
+        #expect(landing(237) == 234.13)
+        #expect(landing(234.9) == 234.13)
+        #expect(landing(234.2) == nil) // 紧跟关键帧，精确定位已经够快。
+        #expect(landing(237, from: 237) == nil)
+        #expect(landing(255, duration: 255) == nil)
+        #expect(landing(261, duration: 7200) == nil) // 长片也不应偏离十几秒。
+        #expect(landing(242.6, rate: 1280 * 720 * 24) == nil)
+        #expect(landing(237, duration: 600) == nil) // 短片中的偏移会很明显。
+        #expect(landing(237, from: 235) == nil) // 往前点不能后退。
+        #expect(landing(242.6, from: 243) == nil) // 往回点不能前进。
+        #expect(landing(242.6, cached: 240...400) == nil)
+        #expect(landing(237.5, cached: 230...240) == 234.13)
+        #expect(landing(100) == nil)
+        frames.reset()
+        frames.record(20, epoch: 1)
+        #expect(frames.times.isEmpty)
+        frames.record(20, epoch: 2)
+        #expect(frames.times == [20])
+        frames.record(21, epoch: 3)
+        frames.record(22, epoch: 2)
+        #expect(frames.times == [21])
+    }
+
     @Test func sourceReadRateUsesActualIntervalsAndResetsWithTheSource() {
         var meter = SourceReadMeter()
         #expect(meter.sample(bytes: 0, now: 1) == nil)
