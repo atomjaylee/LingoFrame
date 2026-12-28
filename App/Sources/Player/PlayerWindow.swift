@@ -631,9 +631,33 @@ private struct PlayerMark: View {
     }
 
     var body: some View {
+        Group {
+            if let logo {
+                let width = min(92, max(38, 34 * CGFloat(logo.width) / CGFloat(logo.height)))
+                Image(decorative: logo, scale: 1).resizable().scaledToFit()
+                    .frame(width: width, height: 34)
+                    .shadow(color: .white.opacity(0.45), radius: 0.7)
+                    .frame(height: 38)
+            } else {
+                pixonMark
+            }
+        }
+        .accessibilityHidden(true)
+        .task {
+            guard let image = await loadLogo(), !Task.isCancelled else { return }
+            logo = image
+        }
+    }
+
+    private var pixonMark: some View {
         let motion: Animation? = reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12)
-        mark
-            .rotationEffect(.degrees(reduceMotion ? 0 : logo == nil ? angle : angle * 0.35))
+        return Color.white
+            .frame(width: 38, height: 38)
+            .mask {
+                Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
+                    .scaleEffect(1.45).luminanceToAlpha()
+            }
+            .rotationEffect(.degrees(reduceMotion ? 0 : angle))
             .scaleEffect(visible || reduceMotion ? 1 : 0.8)
             .animation(motion, value: angle)
             .overlay(alignment: .bottomTrailing) {
@@ -643,35 +667,11 @@ private struct PlayerMark: View {
                         .foregroundStyle(Pixon.black)
                         .frame(width: 18, height: 18)
                         .background(Pixon.progress, in: Circle())
-                        .offset(x: logo == nil ? 3 : 7, y: 2)
+                        .offset(x: 3, y: 2)
                         .transition(reduceMotion ? .identity : .scale.combined(with: .opacity))
                 }
             }
             .animation(motion, value: adjustment?.symbol)
-            .accessibilityHidden(true)
-            .task {
-                guard let image = await loadLogo(), !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { logo = image }
-            }
-    }
-
-    @ViewBuilder private var mark: some View {
-        if let logo {
-            let width = min(92, max(38, 34 * CGFloat(logo.width) / CGFloat(logo.height)))
-            Image(decorative: logo, scale: 1).resizable().scaledToFit()
-                .frame(width: width, height: 34)
-                .shadow(color: .white.opacity(0.45), radius: 0.7)
-                // 让出操作角标的宽度，片名和媒体信息不跟着左右移动。
-                .scaleEffect(adjustment == nil ? 1 : (width - 12) / width, anchor: .leading)
-                .frame(height: 38)
-        } else {
-            Color.white
-                .frame(width: 38, height: 38)
-                .mask {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
-                        .scaleEffect(1.45).luminanceToAlpha()
-                }
-        }
     }
 
     private func loadLogo() async -> CGImage? {
