@@ -141,10 +141,10 @@ struct ServerLibrariesView: View {
     private func rooms(_ server: ServerConnection) -> some View {
         let libraries = server.libraries
         let count = layout.roomCount
-        let gap = min(22, max(11, layout.width * 0.0112))
-        let width = (layout.content - CGFloat(count - 1) * gap) / CGFloat(count)
+        let gap = layout.gap
+        let width = layout.itemWidth(count)
         let height = width * 9 / 16
-        return VStack(spacing: layout.height <= 820 ? 9 : 13) {
+        return VStack(spacing: layout.headingGap) {
             HStack(spacing: 6) {
                 SectionTitle("我的媒体")
                 Spacer()
@@ -156,7 +156,7 @@ struct ServerLibrariesView: View {
                         IconAction("chevron.right", "下一组媒体库", diameter: 32, size: 13) { shiftRooms(count, libraries) }
                     }
                 }
-            }.frame(height: 30)
+            }.frame(height: 32)
             if expanded {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: count), spacing: gap) {
                     ForEach(libraries) { library in room(library, on: server, width: width, height: height) }
@@ -171,7 +171,7 @@ struct ServerLibrariesView: View {
                 }.scrollIndicators(.never)
                     .scrollPosition(id: $firstLibrary, anchor: .leading)
                     .scrollTargetBehavior(.viewAligned)
-                    .frame(height: height + 22)
+                    .frame(height: height + 27)
             }
         }
     }
@@ -187,15 +187,15 @@ struct ServerLibrariesView: View {
         Button {
             browse.push(.library(serverID: serverID, library: library))
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 7) {
                 LibraryCover(urls: library.libraryCoverURLs(using: server.client))
                     .frame(width: width, height: height)
                     .background(Pixon.panel)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.07)))
                 Text(library.displayName)
-                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Pixon.text)
-                    .lineLimit(1).frame(width: width, height: 17, alignment: .leading)
+                    .font(Pixon.itemTitle).foregroundStyle(Pixon.text)
+                    .lineLimit(1).frame(width: width, height: 20, alignment: .leading)
             }
             .contentShape(Rectangle())
         }
@@ -208,12 +208,12 @@ struct ServerLibrariesView: View {
     @ViewBuilder private func laneOverview(_ lane: UpdateLane, server: ServerConnection) -> some View {
         let updates = server.inventory.updates.filter { server.lane(for: $0.libraryID) == lane }
         if lane == .movies ? !server.inventory.movies.isEmpty : !updates.isEmpty {
-            VStack(alignment: .leading, spacing: layout.height <= 820 ? 10 : 13) {
+            VStack(alignment: .leading, spacing: layout.headingGap) {
                 HStack {
                     SectionTitle(lane.rawValue) { browse.serverLane = lane }
                     Spacer()
                     Button("查看全部") { browse.serverLane = lane }.buttonStyle(PixonButton(.quiet, height: 28, padding: 1, size: 13))
-                }.frame(height: 30)
+                }.frame(height: 32)
                 if lane == .shows {
                     LazyVGrid(columns: layout.columns(layout.updateCount), spacing: 19) {
                         ForEach(updates.prefix(layout.updateCount * 2)) { UpdateTile(update: $0) }

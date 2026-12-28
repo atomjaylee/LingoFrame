@@ -12,6 +12,8 @@ struct LibraryLayout: Equatable {
     var rail: CGFloat { collapsed ? 60 : min(234, max(193, width * 0.15)) }
     var pad: CGFloat { min(54, max(30, width * 0.0285)).rounded() }
     var gap: CGFloat { min(24, max(14, width * 0.0125)).rounded() }
+    var sectionGap: CGFloat { height <= 720 ? 20 : 28 }
+    var headingGap: CGFloat { height <= 720 ? 8 : 10 }
     var content: CGFloat { max(1, width - rail - 2 * pad) }
     var posterCount: Int { width <= 1200 ? 5 : 6 }
     var landscapeCount: Int { compact ? 3 : 4 }
@@ -60,6 +62,8 @@ enum Pixon {
     static let black = ColorToken("#101113").color
     static let videoPanel = ColorToken("#18191c").color
     static let videoMuted = ColorToken("#aaabb0").color
+    static let itemTitle = Font.system(size: 15, weight: .medium)
+    static let itemCaption = Font.system(size: 13)
 
     static func titleFont(_ size: CGFloat) -> Font {
         .system(size: size, weight: .semibold)
@@ -196,12 +200,12 @@ struct PageHeading<Tools: View>: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(title).font(Pixon.titleFont(23)).accessibilityAddTraits(.isHeader)
+            Text(title).font(Pixon.titleFont(22)).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             tools()
         }
         .padding(.horizontal, layout.pad)
-        .frame(height: layout.width <= 1200 ? 66 : 78)
+        .frame(height: layout.width <= 1200 ? 64 : 72)
         .background(Pixon.base)
     }
 }
@@ -219,20 +223,23 @@ struct EmbySymbol: View {
 struct SourceLink: View {
     let server: ServerConnection
     var compact = false
+    @State private var hovered = false
     @Environment(LibraryBrowser.self) private var browse
     var body: some View {
         Button { browse.select(.server(server.id)) } label: {
             HStack(spacing: 5) {
                 if !compact { EmbySymbol(size: 14) }
-                Text(server.name).lineLimit(1).truncationMode(.middle)
+                Text(server.name).lineLimit(1).truncationMode(.middle).underline(compact && hovered)
                 if !compact { Image(systemName: "chevron.right").font(.system(size: 10)) }
             }
-            .font(.system(size: compact ? 11 : 13, weight: .medium))
+            .font(.system(size: compact ? 12 : 13, weight: .medium))
             .foregroundStyle(compact ? Pixon.muted : Pixon.text.opacity(0.85))
-            .padding(.horizontal, compact ? 7 : 0).padding(.vertical, 3)
-            .background(compact ? Pixon.control : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .padding(.vertical, 3)
+            .frame(minWidth: compact ? 36 : nil, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(ClickablePlainButtonStyle())
+        .onHover { hovered = $0 }
         .accessibilityLabel("进入 \(server.name)")
         .help("进入 \(server.name)")
     }
@@ -301,7 +308,7 @@ struct SaveButton: View {
     var body: some View {
         let saved = browse.isSaved(match)
         IconAction(saved ? "bookmark.fill" : "bookmark", saved ? "移出稍后看" : "加入稍后看",
-                   diameter: size, style: .glass, size: size * 0.42) {
+                   diameter: size, style: .plain, size: size * 0.42) {
             browse.toggleSaved(match)
         }
     }
@@ -350,11 +357,11 @@ struct MediaPoster: View {
                                 .padding(6).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6)).padding(8)
                         }
                     }
-                Text(item.cardTitle).font(.system(size: 14, weight: .medium)).lineLimit(1).padding(.top, 9)
+                Text(item.cardTitle).font(Pixon.itemTitle).lineLimit(1).padding(.top, 8)
                 Text(pinned && model.servers.count > 1
                      ? [server?.name, item.productionYear.map(String.init)].compactMap { $0 }.joined(separator: " · ")
                      : subtitle ?? item.posterSubtitle)
-                    .font(.system(size: 13)).foregroundStyle(Pixon.muted).lineLimit(1).padding(.top, 4)
+                    .font(Pixon.itemCaption).foregroundStyle(Pixon.muted).lineLimit(1).padding(.top, 4)
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(ClickablePlainButtonStyle())

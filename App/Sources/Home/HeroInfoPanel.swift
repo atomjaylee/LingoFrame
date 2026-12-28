@@ -49,9 +49,9 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
                 .id(artworkID)
             VStack(alignment: .leading, spacing: 0) {
                 if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
-                    Text(original).font(.system(size: small ? 14 : 16, weight: .medium))
+                    Text(original).font(.system(size: small ? 13 : 15, weight: .medium))
                         .foregroundStyle(Pixon.text.opacity(0.75))
-                        .lineLimit(1).padding(.leading, 1).padding(.bottom, small ? 6 : 8)
+                        .lineLimit(1).padding(.bottom, small ? 4 : 6)
                 }
                 Text(name)
                     .font(Pixon.titleFont(titleSize))
@@ -72,17 +72,17 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
                     }
                     .font(.system(size: small ? 13 : 14))
                     .foregroundStyle(Pixon.text.opacity(0.86))
-                    .padding(.top, small ? 10 : 14)
+                    .padding(.top, small ? 8 : 12)
                 }
                 if let description, !description.isEmpty {
                     Text(description)
                         .font(.system(size: 15)).foregroundStyle(Pixon.text.opacity(0.90))
                         .lineSpacing(6).lineLimit(small ? 2 : 3)
                         .frame(maxWidth: min(layout.content * 0.46, 480), alignment: .leading)
-                        .padding(.top, small ? 12 : 16)
+                        .padding(.top, small ? 10 : 12)
                 }
                 HStack(spacing: 9) { actions() }
-                    .padding(.top, small ? 17 : 22)
+                    .padding(.top, small ? 16 : 20)
             }
             .frame(maxWidth: layout.content * (isDetail ? 0.86 : 0.50), alignment: .leading)
             .padding(.leading, layout.pad)
@@ -153,7 +153,6 @@ struct FeaturedBanner: View {
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         if !choices.isEmpty {
@@ -185,7 +184,7 @@ struct FeaturedBanner: View {
                 Button { browse.detail(source, scoped: server) } label: {
                     Label("影片详情", systemImage: "info.circle")
                 }
-                .buttonStyle(PixonButton(scheme == .light ? .filled : .glass, height: height))
+                .buttonStyle(PixonButton(.plain, height: height, padding: 12))
             } pager: {
                 if choices.count > 1 {
                     if server { dots(i) }

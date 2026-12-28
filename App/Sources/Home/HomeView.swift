@@ -24,9 +24,9 @@ struct HomeView: View {
                 if !choices.isEmpty {
                     FeaturedBanner(choices: choices, server: false, chosen: $featureID)
                 }
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: layout.sectionGap) {
                     if browse.showContinue && !watching.isEmpty {
-                        VStack(spacing: 14) {
+                        VStack(spacing: layout.headingGap) {
                             HStack {
                                 SectionTitle("继续观看")
                                 Spacer()
@@ -41,7 +41,7 @@ struct HomeView: View {
                         ResumeStrip(items: rest, showSource: true) { browse.showContinue = true }
                     }
                     if !followed.isEmpty {
-                        VStack(spacing: 14) {
+                        VStack(spacing: layout.headingGap) {
                             HStack {
                                 SectionTitle("追剧更新")
                                 Spacer()
@@ -98,7 +98,7 @@ struct PosterRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: layout.headingGap) {
             SectionTitle(name, action: action).frame(height: 32)
             LazyVGrid(columns: layout.columns(layout.posterCount), spacing: 22) {
                 ForEach(entries.prefix(layout.posterCount)) { MediaPoster(source: $0) }
@@ -117,15 +117,15 @@ struct ResumeStrip: View {
 
     var body: some View {
         let count = layout.landscapeCount
-        VStack(alignment: .leading, spacing: showSource ? 14 : 13) {
-            HStack {
+        VStack(alignment: .leading, spacing: layout.headingGap) {
+            HStack(spacing: 4) {
                 SectionTitle("继续观看", action: action)
                 Spacer()
                 if items.count > count {
                     IconAction("chevron.left", "上一组续播内容", size: 13) { move(-count) }
                     IconAction("chevron.right", "下一组续播内容", size: 13) { move(count) }
                 }
-            }.frame(height: showSource ? 32 : 30)
+            }.frame(height: 32)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: layout.gap) {
                     ForEach(items) { item in
@@ -217,7 +217,7 @@ struct ResumeTile: View {
             HStack(spacing: 4) {
                 Button(item.cardTitle, action: showDetail)
                     .buttonStyle(ClickablePlainButtonStyle())
-                    .font(.system(size: 14, weight: .medium)).lineLimit(1)
+                    .font(Pixon.itemTitle).lineLimit(1)
                     .accessibilityHidden(true) // 横图已经提供同一部作品的详情入口。
                 Spacer(minLength: 0)
                 if let server, showSource {
@@ -230,9 +230,9 @@ struct ResumeTile: View {
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .foregroundStyle(Pixon.muted).accessibilityLabel(spoken + "，更多操作")
             }
-            .frame(height: 25).padding(.top, 6)
+            .frame(height: 25).padding(.top, 5)
             Text([offline ? "离线" : nil, item.sequenceText, item.remainingLabel].compactMap { $0 }.joined(separator: " · "))
-                .font(.system(size: 13)).foregroundStyle(Pixon.muted).lineLimit(1).padding(.top, 2)
+                .font(Pixon.itemCaption).foregroundStyle(Pixon.muted).lineLimit(1).padding(.top, 1)
         }.contextMenu { MediaMenu(source: source) }
     }
 }
@@ -249,17 +249,17 @@ struct UpdateTile: View {
         let item = source.item
         let show = browse.index.parent(of: source)
         let width = showSource ? max(62, layout.width * 0.052) : layout.height <= 740 ? 50 : max(61, layout.width * 0.0505)
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Button { browse.detail(source) } label: {
-                MediaArtwork(url: show.image(in: model, poster: true, width: 230), ratio: 2 / 3, radius: 7, pixels: 320)
+                MediaArtwork(url: show.image(in: model, poster: true, width: 230), ratio: 2 / 3, pixels: 320)
                     .frame(width: min(98, width))
             }.accessibilityLabel(item.cardTitle + "详情")
             VStack(alignment: .leading, spacing: 6) {
                 Button(item.seriesName ?? show.item.displayName) { browse.detail(source) }
-                    .font(.system(size: 15, weight: .medium)).lineLimit(1)
-                Text(item.updatedText).font(.system(size: 13)).foregroundStyle(Pixon.muted).lineLimit(1).minimumScaleFactor(0.8)
+                    .font(Pixon.itemTitle).lineLimit(1)
+                Text(item.updatedText).font(Pixon.itemCaption).foregroundStyle(Pixon.muted).lineLimit(1).minimumScaleFactor(0.8)
                 if let server = model.server(source.serverID), showSource {
-                    SourceLink(server: server).foregroundStyle(Pixon.muted)
+                    SourceLink(server: server, compact: true)
                 } else if let date = EmbyItem.timestamp(update.created) {
                     Text(date.relativeLabel).font(.system(size: 12)).foregroundStyle(Pixon.muted)
                 }
