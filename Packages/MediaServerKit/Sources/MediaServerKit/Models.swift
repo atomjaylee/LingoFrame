@@ -244,7 +244,7 @@ public struct ResolvedStream: Sendable {
     public var isDisc: Bool { url.pathExtension.lowercased() == "iso" }
 
     /// 8 MB 预读放不下一段 4 秒的视频时，直接解码省去等待切段的时间。
-    /// 杜比视界、HDR 和沉浸声保留原生播放路线。
+    /// 4K 直解跳转会额外解码上一组画面，优先走能从缓存关键帧起播的原生路线。
     public var prefersDirectVideo: Bool {
         guard method == .directPlay, ["mkv", "mp4", "m4v", "mov"].contains(url.pathExtension.lowercased()),
               let video = mediaSource.videoStream, let codec = video.codec?.lowercased(),
@@ -253,7 +253,7 @@ public struct ResolvedStream: Sendable {
               video.videoRange?.uppercased() == "SDR" || video.videoRangeType?.uppercased() == "SDR",
               video.isInterlaced != true else { return false }
         let summary = MediaSummary(source: mediaSource)
-        return summary.dynamicRange == .sdr && !summary.isAtmos && !summary.isDTSX
+        return summary.resolution != "4K" && summary.dynamicRange == .sdr && !summary.isAtmos && !summary.isDTSX
     }
 }
 

@@ -320,6 +320,10 @@ private typealias Response = StubProtocol.Response
     let hevc = MediaStream(type: "Video", codec: "hevc", videoRange: "SDR")
     #expect(try eligible("MKV", avc))
     #expect(try eligible("mp4", hevc))
+    #expect(try eligible("mkv", MediaStream(type: "Video", codec: "hevc", width: 1920, height: 1080, videoRange: "SDR")))
+    #expect(try !eligible("mkv", MediaStream(type: "Video", codec: "hevc", width: 3840, height: 1634,
+                                            averageFrameRate: 60, videoRange: "SDR")))
+    #expect(try !eligible("mp4", MediaStream(type: "Video", codec: "h264", width: 3840, height: 2160, videoRange: "SDR")))
     #expect(try !eligible("mkv", avc, bitrate: nil))
     #expect(try !eligible("mp4", hevc, bitrate: 16 * 1024 * 1024))
     #expect(try eligible("mkv", avc, bitrate: 16 * 1024 * 1024 + 1))
