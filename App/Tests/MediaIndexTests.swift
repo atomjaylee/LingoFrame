@@ -103,6 +103,41 @@ private func sample(_ id: String, _ name: String, _ type: String, tmdb: String? 
     #expect(!updates[0].isNewer(than: updates[0].episode))
 }
 
+@Test func detailFindsTheLastWatchedEpisodeInsteadOfTheNextUnplayedOne() throws {
+    var episodes = (1...20).map { (n: Int) in sample("e\(n)", "单集", "Episode", series: "show", number: n) }
+    episodes[18].userData = try JSONDecoder().decode(UserItemData.self, from: Data(#"{"played":true,"lastPlayedDate":"2026-09-02T08:00:00Z"}"#.utf8))
+    episodes[11].userData = try JSONDecoder().decode(UserItemData.self, from: Data(#"{"played":true,"lastPlayedDate":"2026-09-03T08:00:00Z"}"#.utf8))
+    let watched = DetailEpisodeFocus(episodes: episodes, preferredID: nil, fallbackID: "e13", pageSize: 5)
+    #expect(watched.id == "e12")
+    #expect(watched.firstID == "e10")
+    let active = DetailEpisodeFocus(episodes: episodes, preferredID: "e20", fallbackID: "e13", pageSize: 4)
+    #expect(active.firstID == "e17")
+    #expect(active.id == "e20")
+}
+
+@Test func detailSelectsTheRightSeasonAndBlockEvenWithGaps() throws {
+    let seasons = [sample("s1", "一", "Season", number: 1), sample("s2", "二", "Season", number: 2)]
+    var episodes = (1...95).map { sample("e\($0)", "单集", "Episode", series: "show", number: $0 + 5) }
+    episodes[60].seasonId = "s2"
+    episodes[60].parentIndexNumber = 1
+    #expect(DetailEpisodeFocus.seasonID(for: episodes[60], in: seasons) == "s2")
+    episodes[60].seasonId = nil
+    #expect(DetailEpisodeFocus.seasonID(for: episodes[60], in: seasons) == "s1")
+    episodes[60].userData = try JSONDecoder().decode(UserItemData.self, from: Data(#"{"playbackPositionTicks":800000000}"#.utf8))
+    let position = DetailEpisodeFocus(episodes: episodes, preferredID: "another-season", fallbackID: "e1", pageSize: 4)
+    #expect(position.id == "e61")
+    #expect(position.block == 2)
+    var titleOnly = episodes[60]
+    titleOnly.name = "分集名称"
+    titleOnly.userData = nil
+    let updated = DetailEpisodeFocus.mergingProgress(episodes[60], into: titleOnly)
+    #expect(updated.name == "分集名称")
+    #expect(updated.resumePositionSeconds == 80)
+    #expect(DetailEpisodeFocus.mergingProgress(episodes[60], into: episodes[0]).userData == nil)
+    #expect(DetailEpisodeFocus(episodes: [episodes[0]], preferredID: "other", fallbackID: "other", pageSize: 4).id == nil)
+    #expect(DetailEpisodeFocus(episodes: [], preferredID: nil, fallbackID: nil, pageSize: 4).id == nil)
+}
+
 @Test func savedTitleOmitsAddressesAndMediaData() throws {
     var item = sample("m1", "示例", "Movie", tmdb: "5")
     item.overview = "not needed"

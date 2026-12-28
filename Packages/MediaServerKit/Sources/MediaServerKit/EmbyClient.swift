@@ -265,6 +265,19 @@ public struct EmbyClient: Sendable {
         return applyingDiscProgress(to: page.items).filter { $0.userData?.lastPlayedDate != nil }
     }
 
+    /// 已看完的单集不会出现在续播列表里。详情页只查这部剧最近看过的一集。
+    public func lastWatchedEpisode(of seriesID: String) async throws -> EmbyItem? {
+        let page: ItemsPage = try await transport.get("\(user)/Items", [
+            "ParentId": seriesID, "Recursive": "true", "IncludeItemTypes": "Episode",
+            "SortBy": "DatePlayed", "SortOrder": "Descending", "Limit": "1",
+            "Fields": "UserDataLastPlayedDate,RunTimeTicks", "EnableUserData": "true", "EnableImages": "false",
+        ])
+        return applyingDiscProgress(to: page.items).first {
+            $0.kind == .episode && $0.seriesId == seriesID &&
+                ($0.userData?.lastPlayedDate != nil || $0.resumePositionSeconds != nil || $0.isPlayed)
+        }
+    }
+
     public func search(_ term: String, limit: Int = 40) async throws -> [EmbyItem] {
         let page: ItemsPage = try await transport.get("\(user)/Items", [
             "SearchTerm": term, "Recursive": "true", "IncludeItemTypes": "Movie,Series",

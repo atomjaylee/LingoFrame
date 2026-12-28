@@ -544,6 +544,25 @@ private typealias Response = StubProtocol.Response
     #expect(catalog.last?.originalTitle == "Example")
 }
 
+@Test func seriesHistoryRequestsOnlyTheMostRecentEpisodeOfThatSeries() async throws {
+    let host = "series-history.test"
+    let session = StubProtocol.session(host: host) { request, _ in
+        let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let query = Dictionary(uniqueKeysWithValues: params.map { ($0.name, $0.value ?? "") })
+        #expect(request.httpMethod == "GET")
+        #expect(query["IncludeItemTypes"] == "Episode")
+        #expect(query["SortBy"] == "DatePlayed")
+        #expect(query["SortOrder"] == "Descending")
+        #expect(query["Limit"] == "1")
+        #expect(query["Recursive"] == "true")
+        #expect(query["ParentId"] == "show" || query["ParentId"] == "other")
+        return .json(#"{"Items":[{"Id":"e8","Type":"Episode","SeriesId":"show","SeasonId":"s2","UserData":{"Played":true,"LastPlayedDate":"2026-10-15T10:30:00Z"}}]}"#)
+    }
+    let client = EmbyClient(account: account(host: host), identity: identity, session: session)
+    #expect(try await client.lastWatchedEpisode(of: "show")?.id == "e8")
+    #expect(try await client.lastWatchedEpisode(of: "other") == nil)
+}
+
 @Test func episodeUpdatesUseIngestionRatherThanReleaseDateAndHistoryOnlyReads() async throws {
     let host = "browse-episodes.test"
     let session = StubProtocol.session(host: host) { request, _ in

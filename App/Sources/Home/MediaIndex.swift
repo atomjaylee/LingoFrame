@@ -206,6 +206,48 @@ struct EpisodeUpdate: Identifiable, Sendable {
     }
 }
 
+/// 选集区定位最后看过的单集。续播按钮可能指向下一集，两者不一定相同。
+struct DetailEpisodeFocus {
+    let id: String?
+    let firstID: String?
+    let block: Int
+
+    static func seasonID(for episode: EmbyItem?, in seasons: [EmbyItem]) -> String? {
+        guard let episode else { return nil }
+        if let id = episode.seasonId, seasons.contains(where: { $0.id == id }) { return id }
+        guard let number = episode.parentIndexNumber else { return nil }
+        return seasons.first { $0.indexNumber == number }?.id
+    }
+
+    static func lastWatched(in episodes: [EmbyItem]) -> EmbyItem? {
+        let dated = episodes.compactMap { episode in
+            EmbyItem.timestamp(episode.userData?.lastPlayedDate).map { ($0, episode) }
+        }
+        return dated.max { $0.0 < $1.0 }?.1
+            ?? episodes.last { $0.resumePositionSeconds != nil }
+            ?? episodes.last { $0.isPlayed }
+    }
+
+    /// 分集列表提供标题和剧照，迟到的观看记录只补同一集的进度。
+    static func mergingProgress(_ watched: EmbyItem?, into episode: EmbyItem) -> EmbyItem {
+        guard let watched, watched.id == episode.id, watched.seriesId == episode.seriesId else { return episode }
+        var result = episode
+        result.userData = lastWatched(in: [episode, watched])?.userData ?? episode.userData
+        return result
+    }
+
+    init(episodes: [EmbyItem], preferredID: String?, fallbackID: String?, pageSize: Int) {
+        let focused = episodes.first { $0.id == preferredID }
+            ?? Self.lastWatched(in: episodes)
+            ?? episodes.first { $0.id == fallbackID }
+        let index = episodes.firstIndex { $0.id == focused?.id } ?? 0
+        let first = max(0, min(index - pageSize / 2, episodes.count - pageSize))
+        id = focused?.id
+        firstID = episodes.isEmpty ? nil : episodes[first].id
+        block = index / 30
+    }
+}
+
 /// 每台 Emby 独立建立片目。只并发读取两个库，避免大库的解码和排序挤占主线程。
 struct ServerInventory: Sendable {
     var catalog: [EmbyItem] = []

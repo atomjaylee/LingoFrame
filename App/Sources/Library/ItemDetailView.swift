@@ -34,6 +34,8 @@ private struct EditionDetail: View {
     @State private var full: EmbyItem?
     @State private var seasons: [EmbyItem] = []
     @State private var seasonID: String?
+    @State private var pickedSeason = false
+    @State private var historyEpisode: EmbyItem?
     @State private var episodes: [EmbyItem] = []
     @State private var loadingEpisodes = true
     @State private var selectedBlock: Int?
@@ -53,10 +55,31 @@ private struct EditionDetail: View {
     private var tmdb: TMDBClient? { model.tmdb }
     private var isSeries: Bool { ref?.type == .tv || emby?.kind == .series }
     private var current: LibraryMatch? { match.flatMap { browse.resumed($0) } }
+    private var playingEpisode: EmbyItem? {
+        guard let match, let session = model.activeSession, let item = session.item,
+              item.seriesId == match.item.id, session.isWatching(serverID: match.serverID, itemID: item.id)
+        else { return nil }
+        return item
+    }
+    private var watchedEpisode: EmbyItem? {
+        if let playingEpisode { return playingEpisode }
+        let entry = target.serverID == serverID && target.episode?.seriesId == match?.item.id ? target.episode : nil
+        return DetailEpisodeFocus.lastWatched(in: [current?.item, historyEpisode, entry].compactMap { $0 })
+    }
+    private var watchedSeasonID: String? {
+        DetailEpisodeFocus.seasonID(for: watchedEpisode, in: seasons)
+            ?? DetailEpisodeFocus.seasonID(for: current?.item, in: seasons)
+    }
     private var nextEpisode: EmbyItem? {
+        if let playingEpisode { return playingEpisode }
+        if let watched = watchedEpisode, watched.resumePositionSeconds != nil {
+            guard let episode = episodes.first(where: { $0.id == watched.id }) else { return watched }
+            return DetailEpisodeFocus.mergingProgress(watched, into: episode)
+        }
         if let item = current?.item, item.kind == .episode {
             return episodes.first { $0.id == item.id } ?? item
         }
+        if let unfinished = episodes.last(where: { $0.resumePositionSeconds != nil }) { return unfinished }
         return episodes.first { !$0.isPlayed } ?? episodes.first
     }
     private var preheatItem: EmbyItem? {
@@ -107,6 +130,21 @@ private struct EditionDetail: View {
         .task(id: ref) { await loadTMDB() }
         .task(id: model.watchProgressRevision) { await loadEmby() }
         .task(id: model.watchProgressRevision) { if isSeries { await loadSeasons() } }
+        .task(id: model.watchProgressRevision) {
+            guard isSeries, let client, let match else { return }
+            let watched = try? await client.lastWatchedEpisode(of: match.item.id)
+            guard !Task.isCancelled else { return }
+            historyEpisode = watched
+        }
+        .onChange(of: watchedSeasonID) { _, id in
+            if !pickedSeason, let id { selectSeason(id) }
+        }
+        .onChange(of: playingEpisode?.id) { _, id in
+            guard id != nil else { return }
+            pickedSeason = false
+            selectedBlock = nil
+            if let watchedSeasonID { selectSeason(watchedSeasonID) }
+        }
         .task(id: "\(seasonID ?? "")-\(model.watchProgressRevision)") { await loadEpisodes() }
         .task(id: nextEpisode?.id) { await loadFocusEpisode() }
         .task(id: preheatItem?.id) {
@@ -281,32 +319,25 @@ private struct EditionDetail: View {
     }
 
     @ViewBuilder private var episodeList: some View {
-        let episodeID = nextEpisode?.id
-        let block = selectedBlock ?? (episodes.firstIndex(where: { $0.id == episodeID }) ?? 0) / 30
         let pageSize = layout.compact ? 4 : 5
+        let focus = DetailEpisodeFocus(episodes: episodes, preferredID: watchedEpisode?.id,
+                                       fallbackID: nextEpisode?.id, pageSize: pageSize)
+        let block = selectedBlock ?? focus.block
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 SectionTitle("选集")
-                ScrollView(.horizontal) {
-                    HStack(spacing: 7) {
-                        ForEach(seasons) { season in
-                            Button(season.displayName) {
-                                if seasonID != season.id {
-                                    loadingEpisodes = true
-                                    episodes = []
-                                    seasonID = season.id
-                                    selectedBlock = nil
-                                    firstEpisode = nil
-                                }
-                            }.buttonStyle(PixonButton(season.id == seasonID ? .selected : .filled, height: 30, size: 13))
-                                .accessibilityAddTraits(season.id == seasonID ? .isSelected : [])
-                        }
+                tabs(selected: seasonID) {
+                    ForEach(seasons) { season in
+                        Button(season.displayName) {
+                            pickedSeason = true
+                            selectSeason(season.id)
+                        }.buttonStyle(PixonButton(season.id == seasonID ? .selected : .filled, height: 30, size: 13))
+                            .accessibilityAddTraits(season.id == seasonID ? .isSelected : [])
+                            .id(season.id)
                     }
-                }.scrollIndicators(.never)
-                if let latest, let serverID, latest.id != episodeID, server?.state != .offline {
-                    let sequence = latest.parentIndexNumber == episodes.first?.parentIndexNumber
-                        ? latest.indexNumber.map { "第 \($0) 集" } : latest.sequenceText
-                    Button("播放最新" + (sequence.map { " · " + $0 } ?? "")) {
+                }
+                if let latest, let serverID, latest.id != nextEpisode?.id, server?.state != .offline {
+                    Button("播放最新") {
                         LibraryMatch(serverID: serverID, item: latest).play(in: model, openWindow: openWindow)
                     }.buttonStyle(PixonButton(height: 30, padding: 12, size: 13)).fixedSize()
                 } else if let n = episodes.last?.indexNumber {
@@ -332,20 +363,19 @@ private struct EditionDetail: View {
                 }
                 .overlay { ProgressView("正在读取分集…").controlSize(.small) }
             } else if episodes.count > 30 {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(0..<((episodes.count + 29) / 30), id: \.self) { i in
-                            let lower = episodes[i * 30].indexNumber ?? (i * 30 + 1)
-                            let upper = episodes[min((i + 1) * 30, episodes.count) - 1].indexNumber ?? min((i + 1) * 30, episodes.count)
-                            Button("\(lower)–\(upper)") { selectedBlock = i }
-                                .buttonStyle(PixonButton(i == block ? .selected : .filled, height: 29, padding: 13, size: 13))
-                                .accessibilityAddTraits(i == block ? .isSelected : [])
-                        }
+                tabs(selected: block) {
+                    ForEach(0..<((episodes.count + 29) / 30), id: \.self) { i in
+                        let lower = episodes[i * 30].indexNumber ?? (i * 30 + 1)
+                        let upper = episodes[min((i + 1) * 30, episodes.count) - 1].indexNumber ?? min((i + 1) * 30, episodes.count)
+                        Button("\(lower)–\(upper)") { selectedBlock = i }
+                            .buttonStyle(PixonButton(i == block ? .selected : .filled, height: 29, padding: 13, size: 13))
+                            .accessibilityAddTraits(i == block ? .isSelected : [])
+                            .id(i)
                     }
-                }.scrollIndicators(.never)
+                }
                 LazyVGrid(columns: layout.columns(layout.compact ? 8 : 10), spacing: 11) {
                     ForEach(episodes.dropFirst(block * 30).prefix(30)) { ep in
-                        episodeButton(ep, active: ep.id == episodeID, compact: true)
+                        episodeButton(ep, active: ep.id == focus.id, compact: true)
                     }
                 }
             } else if episodesFailed {
@@ -359,16 +389,39 @@ private struct EditionDetail: View {
             } else if !episodes.isEmpty {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: layout.gap) {
-                        ForEach(episodes) { ep in episodeButton(ep, active: ep.id == episodeID, compact: false).id(ep.id) }
+                        ForEach(episodes) { ep in episodeButton(ep, active: ep.id == focus.id, compact: false).id(ep.id) }
                     }.scrollTargetLayout().padding(2)
                 }
                 .scrollIndicators(.never).fixedSize(horizontal: false, vertical: true)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $firstEpisode, anchor: .leading)
+                .onChange(of: focus.firstID, initial: true) { _, id in firstEpisode = id }
             } else {
                 Text("暂无可播放的分集").foregroundStyle(Pixon.muted)
             }
         }
+    }
+
+    private func tabs<ID: Hashable, Content: View>(selected: ID?, @ViewBuilder content: () -> Content) -> some View {
+        let buttons = content()
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 7) { buttons }
+            }
+            .scrollIndicators(.never)
+            .onChange(of: selected, initial: true) { _, id in
+                if let id { proxy.scrollTo(id, anchor: .center) }
+            }
+        }
+    }
+
+    private func selectSeason(_ id: String) {
+        guard seasonID != id else { return }
+        loadingEpisodes = true
+        episodes = []
+        seasonID = id
+        selectedBlock = nil
+        firstEpisode = nil
     }
 
     private func scrollEpisodes(to index: Int) {
@@ -376,14 +429,15 @@ private struct EditionDetail: View {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { firstEpisode = episodes[index].id }
     }
 
-    private func episodeButton(_ ep: EmbyItem, active: Bool, compact: Bool) -> some View {
-        Button {
+    private func episodeButton(_ episode: EmbyItem, active: Bool, compact: Bool) -> some View {
+        let ep = active ? DetailEpisodeFocus.mergingProgress(watchedEpisode, into: episode) : episode
+        return Button {
             guard let serverID else { return }
             LibraryMatch(serverID: serverID, item: ep).play(in: model, openWindow: openWindow)
         } label: {
             if compact {
                 HStack(spacing: 6) {
-                    if active { Image(systemName: "play.fill").font(.caption) }
+                    if active { Image(systemName: ep.isPlayed ? "checkmark" : "play.fill").font(.caption) }
                     Text(ep.indexNumber.map(String.init) ?? ep.displayName).lineLimit(1)
                     if ep.id == latest?.id { Text("新").font(.caption2).foregroundStyle(Pixon.accent) }
                 }.frame(maxWidth: .infinity).frame(height: 43)
@@ -395,6 +449,7 @@ private struct EditionDetail: View {
                     .frame(width: max(1, layout.itemWidth(layout.compact ? 4 : 5) - 1))
             }
         }.buttonStyle(ClickablePlainButtonStyle())
+            .accessibilityAddTraits(active ? .isSelected : [])
             .contextMenu {
                 Button("从头播放") {
                     if let serverID { LibraryMatch(serverID: serverID, item: ep).play(in: model, openWindow: openWindow, resume: false) }
@@ -498,11 +553,10 @@ private struct EditionDetail: View {
                 return
             }
             if !loaded.contains(where: { $0.id == seasonID }) {
-                selectedBlock = nil
-                firstEpisode = nil
-                let current = match.flatMap { browse.resumed($0)?.item }
-                let lastSeason = loaded.first { $0.id == current?.seasonId || ($0.indexNumber != nil && $0.indexNumber == current?.parentIndexNumber) }
-                seasonID = lastSeason?.id ?? loaded.first { ($0.userData?.unplayedItemCount ?? 0) > 0 }?.id ?? loaded.first?.id
+                pickedSeason = false
+                if let id = watchedSeasonID ?? loaded.first(where: { ($0.userData?.unplayedItemCount ?? 0) > 0 })?.id ?? loaded.first?.id {
+                    selectSeason(id)
+                }
             }
         } catch {
             guard !Task.isCancelled else { return }
@@ -522,12 +576,6 @@ private struct EditionDetail: View {
             guard !Task.isCancelled, self.seasonID == seasonID else { return }
             episodes = loaded
             if let selectedBlock { self.selectedBlock = min(selectedBlock, max(0, loaded.count - 1) / 30) }
-            if loaded.count <= 30, !loaded.contains(where: { $0.id == firstEpisode }) {
-                let pageSize = layout.compact ? 4 : 5
-                let focus = loaded.firstIndex { $0.id == nextEpisode?.id } ?? 0
-                let start = min(max(0, loaded.count - pageSize), max(0, focus - pageSize / 2))
-                firstEpisode = loaded.indices.contains(start) ? loaded[start].id : nil
-            }
             episodesFailed = false
         } catch {
             guard !Task.isCancelled, self.seasonID == seasonID else { return }
