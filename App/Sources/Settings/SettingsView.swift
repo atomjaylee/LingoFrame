@@ -36,20 +36,16 @@ struct SettingsView: View {
                 tabs.padding(.vertical, 16)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 28) {
                     Group {
                         if tab == "播放" { playback }
                         else if tab == "字幕与学习" { learning }
                         else { appearance }
                     }
                     .id(tab)
-                    HStack(spacing: 7) {
-                        Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
-                            .frame(width: 23, height: 23).accessibilityHidden(true)
-                        Text("Pixon").fontWeight(.medium)
-                        Spacer()
-                        Text("版本 \(AppModel.appVersion)")
-                    }.font(.system(size: 12)).foregroundStyle(Pixon.muted)
+                    Text("Pixon  ·  版本 \(AppModel.appVersion)")
+                        .font(.system(size: 12)).foregroundStyle(Pixon.muted)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .padding(.horizontal, embedded ? layout.pad : 24)
                 .padding(.bottom, 24)
@@ -57,7 +53,7 @@ struct SettingsView: View {
         }
         .font(.system(size: 13))
         .foregroundStyle(Pixon.text)
-        .frame(maxWidth: 1224)
+        .frame(maxWidth: 1000)
         .frame(width: embedded ? nil : 760, height: embedded ? nil : 525)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Pixon.base)
@@ -76,24 +72,25 @@ struct SettingsView: View {
                 Spacer()
                 if let note { Text(note).font(.system(size: 12)).foregroundStyle(Pixon.muted) }
             }
-            VStack(spacing: 0) { content() }
-                .padding(.horizontal, 18)
-                .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Pixon.line).allowsHitTesting(false))
+            VStack(spacing: 0) {
+                Divider()
+                content()
+            }
         }
     }
 
     private func row<Control: View>(_ symbol: String, _ title: String, _ note: String,
                                     @ViewBuilder control: () -> Control) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 16)).frame(width: 22).foregroundStyle(Pixon.muted)
+            Image(systemName: symbol).font(.system(size: 16)).frame(width: 22)
+                .foregroundStyle(Pixon.muted).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 14, weight: .medium))
-                Text(note).foregroundStyle(Pixon.muted).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(Pixon.itemTitle)
+                Text(note).foregroundStyle(Pixon.muted).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             control().fixedSize(horizontal: true, vertical: false)
-        }.padding(.vertical, 15)
+        }.padding(.vertical, 16)
     }
 
     @ViewBuilder private var playback: some View {
@@ -101,10 +98,12 @@ struct SettingsView: View {
             row("opticaldisc", "蓝光原盘", "没有可用的蓝光菜单时，直接播放正片。") {
                 PixonSegments(values: [BluRayStart.feature, .menu], selection: $bluRayStart) { $0 == .feature ? "正片" : "蓝光菜单" }
             }
-            Divider()
-            Label("片尾会自动接播下一集，倒计时期间可取消本次接播。", systemImage: "play.rectangle.on.rectangle")
-                .font(.system(size: 12)).foregroundStyle(Pixon.muted)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
+            HStack(spacing: 12) {
+                Image(systemName: "play.rectangle.on.rectangle").frame(width: 22).accessibilityHidden(true)
+                Text("片尾自动接播下一集，可在倒计时内取消。")
+            }
+            .foregroundStyle(Pixon.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         section("音频与缓存", note: "下次播放生效") {
             row("speaker.wave.2", "音频输出", audioOutputMode == .compatible ?
@@ -113,8 +112,8 @@ struct SettingsView: View {
                     $0 == .compatible ? "兼容" : "无损"
                 }
             }
-            Divider()
-            row("internaldrive", "磁盘缓存上限", "视频与原盘共用。灰条显示已缓存的时段，码率越高，能缓存的时间越短。") {
+            Divider().padding(.leading, 34)
+            row("internaldrive", "磁盘缓存上限", "视频与原盘共用。灰色进度条表示缓存范围，码率越高，可缓存的时长越短。") {
                 Picker("磁盘缓存上限", selection: $playbackCacheLimit) {
                     ForEach(PlaybackCacheLimit.allCases, id: \.self) { limit in
                         let size = limit.rawValue < 1024 ? "\(limit.rawValue) MB" : "\(limit.rawValue / 1024) GB"
@@ -140,7 +139,7 @@ struct SettingsView: View {
                     Text("播放时可选").foregroundStyle(Pixon.muted)
                 }
             }
-            Divider()
+            Divider().padding(.leading, 34)
             row("timer", "句末暂停", "每句结束后暂停，方便跟读。单句循环时不可调。") {
                 if let session = model.activeSession {
                     Toggle("句末暂停", isOn: Binding(get: { session.pauseAfterSentence },
@@ -157,7 +156,7 @@ struct SettingsView: View {
             row("circle.lefthalf.filled", "窗口外观", "播放时始终使用深色背景。") {
                 PixonSegments(values: ThemeAppearance.allCases, selection: $store.appearance) { $0.title }
             }
-            Divider()
+            Divider().padding(.leading, 34)
             row("globe", "片名与简介语言", "下次更新影视资料时生效。") {
                 Picker("片名与简介语言", selection: Binding(
                     get: { model.tmdbConfig.language },
@@ -198,7 +197,7 @@ struct SettingsView: View {
     private var connectionRow: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("资料服务").font(.system(size: 14, weight: .medium))
+                Text("资料服务").font(Pixon.itemTitle)
                 Text("TMDB · 提供海报、简介和演员资料")
                     .font(.system(size: 13))
                     .foregroundStyle(theme.colors.inkMuted.color)
