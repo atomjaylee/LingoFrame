@@ -229,7 +229,7 @@ private struct EditionDetail: View {
                 }
                 .buttonStyle(PixonButton(.primary, height: height, padding: 16))
                 if item.resumePositionSeconds != nil || item.isPlayed {
-                    IconAction("arrow.counterclockwise", "从头播放", diameter: height, style: .glass) {
+                    IconAction("arrow.counterclockwise", "从头播放", diameter: height, style: .plain) {
                         source.play(in: model, openWindow: openWindow, resume: false)
                     }
                 }
@@ -270,7 +270,7 @@ private struct EditionDetail: View {
 
     private var lower: some View {
         let waiting = match != nil && isSeries && loadingEpisodes
-        return VStack(alignment: .leading, spacing: 24) {
+        return VStack(alignment: .leading, spacing: layout.sectionGap) {
             if match != nil {
                 if isSeries { episodeList }
                 if !waiting, let item = preheatItem {
@@ -285,7 +285,7 @@ private struct EditionDetail: View {
             }
             if !waiting, let cast = info?.cast, !cast.isEmpty { castRow(cast) }
             if !waiting, let match { related(match) }
-        }.padding(.horizontal, layout.pad).padding(.top, 11).padding(.bottom, 52)
+        }.padding(.horizontal, layout.pad).padding(.top, 6).padding(.bottom, 48)
     }
 
     private func moreActions(_ item: EmbyItem, on id: String, height: CGFloat) -> some View {
@@ -299,7 +299,7 @@ private struct EditionDetail: View {
             Image(systemName: "ellipsis").frame(width: height, height: height)
         }
         .menuStyle(.button).menuIndicator(.hidden)
-        .buttonStyle(PixonButton(.glass, height: height, padding: 0, size: 15))
+        .buttonStyle(PixonButton(.plain, height: height, padding: 0, size: 15))
         .accessibilityLabel("更多操作").help("更多操作")
     }
 
@@ -312,7 +312,7 @@ private struct EditionDetail: View {
         let best = matches.filter { genre != nil && $0.item.genres?.first == genre }
         let others = Array(browse.index.unique(best + matches).prefix(layout.posterCount))
         if !others.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: layout.headingGap) {
                 SectionTitle(target.scoped ? (server?.name ?? "本服") + " 的其他作品" : "更多影片")
                 LazyVGrid(columns: layout.columns(layout.posterCount)) {
                     ForEach(others) { MediaPoster(source: $0) }
@@ -326,7 +326,7 @@ private struct EditionDetail: View {
         let focus = DetailEpisodeFocus(episodes: episodes, preferredID: watchedEpisode?.id,
                                        fallbackID: nextEpisode?.id, pageSize: pageSize)
         let block = selectedBlock ?? focus.block
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: layout.headingGap) {
             HStack(spacing: 12) {
                 SectionTitle("选集")
                 tabs(selected: seasonID) {
@@ -376,7 +376,7 @@ private struct EditionDetail: View {
                             .id(i)
                     }
                 }
-                LazyVGrid(columns: layout.columns(layout.compact ? 8 : 10), spacing: 11) {
+                LazyVGrid(columns: layout.columns(layout.compact ? 8 : 10), spacing: layout.gap * 0.75) {
                     ForEach(episodes.dropFirst(block * 30).prefix(30)) { ep in
                         episodeButton(ep, active: ep.id == focus.id, compact: true)
                     }
@@ -393,7 +393,7 @@ private struct EditionDetail: View {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: layout.gap) {
                         ForEach(episodes) { ep in episodeButton(ep, active: ep.id == focus.id, compact: false).id(ep.id) }
-                    }.scrollTargetLayout().padding(2)
+                    }.scrollTargetLayout()
                 }
                 .scrollIndicators(.never).fixedSize(horizontal: false, vertical: true)
                 .scrollTargetBehavior(.viewAligned)
@@ -434,29 +434,32 @@ private struct EditionDetail: View {
 
     private func episodeButton(_ episode: EmbyItem, active: Bool, compact: Bool) -> some View {
         let ep = active ? DetailEpisodeFocus.mergingProgress(watchedEpisode, into: episode) : episode
-        let selectionFill = active ? (artworkColor?.selectionTint(dark: scheme == .dark) ?? Pixon.selectionFill) : nil
+        let selectionTint = active ? (artworkColor?.selectionTint(dark: scheme == .dark) ?? Pixon.selectionFill) : nil
         return Button {
             guard let serverID else { return }
             LibraryMatch(serverID: serverID, item: ep).play(in: model, openWindow: openWindow)
         } label: {
             if compact {
+                let shape = RoundedRectangle(cornerRadius: 8)
                 HStack(spacing: 4) {
                     if active {
                         Image(systemName: ep.isPlayed ? "checkmark" : "play.fill")
-                            .font(.system(size: 10, weight: .bold)).accessibilityHidden(true)
+                            .font(.system(size: 10, weight: .bold)).foregroundStyle(selectionTint ?? Pixon.text)
+                            .accessibilityHidden(true)
                     }
                     Text(ep.indexNumber.map(String.init) ?? ep.displayName).lineLimit(1)
-                    if ep.id == latest?.id { Text("新").font(.caption2).foregroundStyle(active ? Pixon.onSelection : Pixon.accent) }
+                    if ep.id == latest?.id { Text("新").font(.caption2).foregroundStyle(selectionTint ?? Pixon.accent) }
                 }
-                .font(.system(size: 14, weight: active ? .bold : .regular))
+                .font(.system(size: 14, weight: active ? .semibold : .regular))
                 .minimumScaleFactor(0.8).padding(.horizontal, 4)
                 .frame(maxWidth: .infinity).frame(height: 43)
-                .foregroundStyle(active ? Pixon.onSelection : ep.isPlayed ? Pixon.muted : Pixon.text)
-                .background(selectionFill ?? Pixon.control, in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(ep.isPlayed && !active ? Pixon.muted : Pixon.text)
+                .background(selectionTint?.opacity(0.16) ?? Pixon.control, in: shape)
+                .overlay(shape.strokeBorder(selectionTint?.opacity(0.75) ?? .clear))
             } else {
-                EpisodeTile(episode: ep, selectionFill: selectionFill, isPlaying: active && playingEpisode?.id == ep.id,
+                EpisodeTile(episode: ep, selectionTint: selectionTint, isPlaying: active && playingEpisode?.id == ep.id,
                             latest: ep.id == latest?.id)
-                    .frame(width: max(1, layout.itemWidth(layout.compact ? 4 : 5) - 1))
+                    .frame(width: max(1, layout.itemWidth(layout.compact ? 4 : 5)))
             }
         }.buttonStyle(ClickablePlainButtonStyle())
             .accessibilityAddTraits(active ? .isSelected : [])
@@ -472,7 +475,7 @@ private struct EditionDetail: View {
 
     /// 资源库里没有这部剧时，只列出 TMDB 上的分季信息。
     private func tmdbSeasons(_ seasons: [TMDBSeason]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: layout.headingGap) {
             sectionTitle("分季")
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
@@ -491,7 +494,7 @@ private struct EditionDetail: View {
     }
 
     private func castRow(_ cast: [TMDBCast]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: layout.headingGap) {
             sectionTitle("演员")
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
@@ -688,49 +691,43 @@ struct EpisodeTile: View {
     @Environment(\.embyClient) private var client
     @State private var hovering = false
     let episode: EmbyItem
-    let selectionFill: Color?
+    let selectionTint: Color?
     let isPlaying: Bool
     var latest = false
 
-    private var isSelected: Bool { selectionFill != nil }
+    private var isSelected: Bool { selectionTint != nil }
 
-    private var selectionMark: (symbol: String, title: String) {
-        if isPlaying { return ("waveform", "正在播放") }
-        if episode.isPlayed { return ("checkmark", "上次观看") }
-        return ("play.fill", episode.resumePositionSeconds == nil ? "已选" : "上次观看")
+    private var status: String {
+        if isPlaying { return "正在播放" }
+        if episode.isPlayed { return isSelected ? "上次观看 · 已看完" : "已看完" }
+        if let position = episode.watchPosition { return isSelected ? "上次看到 \(position)" : "已看 \(position)" }
+        return episode.runtimeText ?? "未观看"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 4) {
             MediaArtwork(url: client?.imageURL(for: episode, type: .primary, maxWidth: 480),
                          radius: 8, pixels: 490, hovered: hovering, showPlay: true)
                 .overlay(alignment: .bottom) { WatchBar(item: episode) }
                 .overlay(alignment: .topTrailing) {
-                    if episode.isPlayed ? !isSelected : latest {
-                        Text(episode.isPlayed ? "已看" : "最新").font(.caption2)
+                    if latest && !episode.isPlayed {
+                        Text("最新").font(.caption2)
                             .padding(5).background(.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5))
                             .foregroundStyle(.white).padding(7)
                     }
                 }
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selectionFill ?? .clear, lineWidth: 2.5))
-                .overlay(alignment: .topLeading) {
-                    if let selectionFill {
-                        let mark = selectionMark
-                        HStack(spacing: 4) {
-                            Image(systemName: mark.symbol)
-                                .font(.system(size: 10, weight: .bold)).accessibilityHidden(true)
-                            Text(mark.title).font(.system(size: 12, weight: .semibold))
-                        }
-                        .foregroundStyle(Pixon.onSelection)
-                        .padding(.horizontal, 7).frame(height: 21)
-                        .background(selectionFill, in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomTrailingRadius: 8))
-                    }
-                }
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selectionTint ?? .clear, lineWidth: 2))
+                .padding(.bottom, 4)
             Text([episode.indexNumber.map { String(format: "%02d", $0) }, episode.name].compactMap { $0 }.joined(separator: "  "))
-                .font(.system(size: 14, weight: isSelected ? .semibold : .medium)).lineLimit(1)
+                .font(isSelected ? Pixon.itemTitle.weight(.semibold) : Pixon.itemTitle).lineLimit(1)
                 .foregroundStyle(Pixon.text)
-            Text(episode.isPlayed ? "已看完" : episode.watchPosition.map { "已看 \( $0)" } ?? episode.runtimeText ?? "未观看")
-                .font(.system(size: 13)).foregroundStyle(Pixon.muted)
+            HStack(spacing: 4) {
+                if isPlaying || episode.isPlayed {
+                    Image(systemName: isPlaying ? "waveform" : "checkmark").font(.caption).accessibilityHidden(true)
+                }
+                Text(status).lineLimit(1).monospacedDigit()
+            }
+            .font(Pixon.itemCaption).foregroundStyle(selectionTint ?? Pixon.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle()).onHover { hovering = $0 }
@@ -744,12 +741,13 @@ private struct MediaVersionInfo: View {
     let sources: [MediaSourceInfo]
     let sequence: String?
     let loading: Bool
+    @Environment(\.libraryLayout) private var layout
     @State private var expanded = true
     @State private var sourceID: String?
 
     var body: some View {
         if let selected = sources.first(where: { $0.id == sourceID }) ?? sources.first {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: layout.headingGap) {
                 HStack(spacing: 10) {
                     Button { expanded.toggle() } label: {
                         HStack(spacing: 7) {
@@ -873,7 +871,6 @@ private struct StreamCards: View {
         let audio = StreamText.audioStream(source)
         let subtitle = source.subtitleStreams.first { StreamText.isEnglish($0.language) && $0.isTextSubtitleStream == true }
             ?? source.subtitleStreams.first { StreamText.isEnglish($0.language) } ?? source.subtitleStreams.first
-        let shape = RoundedRectangle(cornerRadius: 10)
         HStack(alignment: .top, spacing: 0) {
             column("视频", icon: "film", rows: [
                 ("标题", video?.displayTitle ?? summary.videoCodec ?? "未知"),
@@ -882,7 +879,7 @@ private struct StreamCards: View {
                 ("文件大小", source.size.map(StreamText.gigabytes) ?? "未知"),
                 ("码率", (source.bitrate ?? video?.bitRate).map(StreamText.megabits) ?? "未知"),
             ])
-            Divider().padding(.vertical, 16)
+            Divider().padding(.top, 16).padding(.horizontal, layout.compact ? 12 : 20)
             column("音频", icon: "waveform", count: source.audioStreams.count, rows: audio.map { a in [
                 ("标题", a.displayTitle ?? a.title ?? a.codec?.uppercased() ?? "未知"),
                 ("语言", StreamText.language(a.language)),
@@ -890,7 +887,7 @@ private struct StreamCards: View {
                 ("声道数", a.channels.map(String.init) ?? "未知"),
                 ("沉浸式音频", summary.isAtmos ? "Dolby Atmos" : summary.isDTSX ? "DTS:X" : "无"),
             ] } ?? [("音轨", source.mediaStreams == nil ? "未知" : "无")])
-            Divider().padding(.vertical, 16)
+            Divider().padding(.top, 16).padding(.horizontal, layout.compact ? 12 : 20)
             column("字幕", icon: "captions.bubble", count: source.subtitleStreams.count, rows: subtitle.map { t in [
                 ("标题", t.displayTitle ?? t.title ?? t.codec?.uppercased() ?? "未知"),
                 ("语言", StreamText.language(t.language)),
@@ -900,8 +897,7 @@ private struct StreamCards: View {
             ] } ?? [("字幕轨", source.mediaStreams == nil ? "未知" : "没有字幕")])
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(Pixon.panel, in: shape)
-        .overlay(shape.strokeBorder(Pixon.line).allowsHitTesting(false))
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func column(_ title: String, icon: String, count: Int = 1, rows: [(String, String)]) -> some View {
@@ -921,7 +917,7 @@ private struct StreamCards: View {
             }
         }
         .font(.system(size: 13))
-        .padding(.horizontal, layout.compact ? 14 : 20).padding(.vertical, 16)
+        .padding(.top, 16)
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
