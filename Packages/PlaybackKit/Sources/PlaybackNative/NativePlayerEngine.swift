@@ -159,6 +159,7 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     // 片源规格独立于屏幕的显示模式和实际输出的声道数。
     public private(set) var sourceVideoFormat: VideoFormat = .sdr
     public private(set) var sourceVideoCodec: String?
+    public private(set) var sourceVideoFrameRate: Double?
     private var sourceAudioTracks: [TrackInfo] = []
     public var selectedAudioTrack: TrackInfo? { sourceAudioTracks.first { $0.id == selectedAudioID } }
     public private(set) var audioOptions: [TrackOption] = []
@@ -1299,6 +1300,9 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
         }.store(in: &cancellables)
         backend.$sourceVideoFormat.removeDuplicates().sink { [weak self] in
             self?.sourceVideoFormat = $0
+        }.store(in: &cancellables)
+        backend.$sourceVideoFrameRate.removeDuplicates().sink { [weak self] in
+            self?.sourceVideoFrameRate = $0
         }.store(in: &cancellables)
         Publishers.CombineLatest3(backend.$sourceVideoWidth, backend.$sourceVideoHeight,
                                   backend.$sourceVideoCodecName)

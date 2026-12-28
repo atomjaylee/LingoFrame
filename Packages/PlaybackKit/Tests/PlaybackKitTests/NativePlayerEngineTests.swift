@@ -718,6 +718,7 @@ struct NativePlayerEngineTests {
         }
         #expect(engine.presentationSize == CGSize(width: 640, height: 360))
         #expect(engine.sourceVideoCodec?.lowercased() == "h264")
+        #expect(engine.sourceVideoFrameRate == 24)
         #expect(engine.sourceVideoFormat == .sdr)
         #expect(engine.diagnostics().startupStage == "首帧已显示")
         #expect(engine.diagnostics().startupMilliseconds ?? 0 > 0)
