@@ -8,7 +8,7 @@ import TMDBKit
 
 enum StudySection: String {
     case courses = "在学", words = "生词", sentences = "台词", calendar = "学习日历", discover = "按难度选片"
-    var isNotebook: Bool { self == .words || self == .sentences }
+    var tab: StudySection { self == .sentences ? .words : self }
 }
 
 extension EmbyItem {
@@ -79,7 +79,7 @@ struct StudyPage: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, layout.pad).padding(.bottom, 48)
-            }.scrollIndicators(.never).id(page)
+            }.scrollIndicators(.never).id(page.tab)
         }
         .background(Pixon.base)
         .buttonStyle(ClickablePlainButtonStyle())
@@ -132,7 +132,7 @@ struct StudyPage: View {
         }
         .overlay {
             PixonSegments(values: [StudySection.courses, .words, .calendar, .discover],
-                          selection: Binding(get: { page.isNotebook ? .words : page }, set: { show($0) })) {
+                          selection: Binding(get: { page.tab }, set: { show($0) })) {
                 $0 == .words ? "笔记" : $0.rawValue
             }
         }
@@ -251,7 +251,7 @@ struct StudyPage: View {
                     }
                 }.frame(width: max(315, layout.content * 0.46), height: max(360, layout.height - 170))
                 noteDetail(note).id(note.id).frame(maxWidth: .infinity, alignment: .leading)
-            }
+            }.id(page)
         } else if notes.isEmpty {
             ContentUnavailableView(page == .words ? "收下第一个生词" : "收藏第一句台词",
                                    systemImage: "bookmark",

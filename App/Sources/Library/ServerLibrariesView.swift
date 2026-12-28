@@ -273,15 +273,6 @@ struct ServerHeader: View {
     var scrollToTop: () -> Void = {}
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
-
-    private struct SelectedTab: PreferenceKey {
-        static let defaultValue: Anchor<CGRect>? = nil
-        static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-            value = nextValue() ?? value
-        }
-    }
 
     var body: some View {
         HStack(spacing: 7) {
@@ -305,24 +296,10 @@ struct ServerHeader: View {
         }
         .overlay {
             if ready {
-                HStack(spacing: 2) {
+                PixonSegmentBar {
                     tab(nil)
                     ForEach(server.lanes, id: \.self) { tab($0) }
                 }
-                .backgroundPreferenceValue(SelectedTab.self) { anchor in
-                    if let anchor {
-                        GeometryReader { geometry in
-                            let rect = geometry[anchor]
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(scheme == .light ? Color.white : Pixon.hover)
-                                .frame(width: rect.width, height: rect.height)
-                                .offset(x: rect.minX, y: rect.minY)
-                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: rect)
-                        }
-                    }
-                }
-                .padding(3)
-                .background(Pixon.control, in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(.horizontal, layout.pad)
@@ -335,16 +312,12 @@ struct ServerHeader: View {
 
     private func tab(_ lane: UpdateLane?) -> some View {
         let selected = !insideLibrary && lane == browse.serverLane && !browse.showContinue
-        return Button {
+        return PixonSegmentButton(title: lane?.rawValue ?? "概览", active: selected) {
             if insideLibrary { browse.back() }
             browse.serverLane = lane
             browse.showContinue = false
             if lane == nil && selected { scrollToTop() }
-        } label: {
-            PixonSegmentLabel(title: lane?.rawValue ?? "概览", active: selected, showsHighlight: false)
-        }.buttonStyle(ClickablePlainButtonStyle())
-            .anchorPreference(key: SelectedTab.self, value: .bounds) { selected ? $0 : nil }
-            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 }
 

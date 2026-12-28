@@ -2,19 +2,63 @@ import DesignSystem
 import MediaServerKit
 import SwiftUI
 
-struct PixonSegmentLabel: View {
-    let title: String
-    let active: Bool
-    var showsHighlight = true
+private struct SelectedSegment: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// 每组只绘制一块选中底色。动效限于底色，切换内容和保存设置都立即生效。
+struct PixonSegmentBar<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        Text(title).font(.system(size: 13, weight: active ? .medium : .regular))
-            .lineLimit(1).foregroundStyle(active ? Pixon.text : Pixon.muted)
-            .padding(.horizontal, 14).frame(height: 26)
-            .background(active && showsHighlight ? (scheme == .light ? Color.white : Pixon.hover) : .clear,
-                        in: RoundedRectangle(cornerRadius: 6))
+        HStack(spacing: 2) { content }
+            .backgroundPreferenceValue(SelectedSegment.self) { anchor in
+                if let anchor {
+                    GeometryReader { geometry in
+                        let rect = geometry[anchor]
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(scheme == .light ? Color.white : Pixon.hover)
+                            .frame(width: rect.width, height: rect.height)
+                            .offset(x: rect.minX, y: rect.minY)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: rect)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .padding(3)
+            .background(Pixon.control, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct PixonSegmentButton: View {
+    let title: String
+    let active: Bool
+    var symbol: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                        .frame(width: 32, height: 32).help(title)
+                } else {
+                    Text(title).font(.system(size: 13, weight: active ? .medium : .regular))
+                        .lineLimit(1).padding(.horizontal, 14).frame(height: 26)
+                }
+            }
+            .foregroundStyle(active ? Pixon.text : Pixon.muted)
             .contentShape(Rectangle())
+        }
+        .buttonStyle(ClickablePlainButtonStyle())
+        .anchorPreference(key: SelectedSegment.self, value: .bounds) { active ? $0 : nil }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -22,18 +66,13 @@ struct PixonSegments<Value: Hashable>: View {
     let values: [Value]
     @Binding var selection: Value
     var name: (Value) -> String
+
     var body: some View {
-        HStack(spacing: 2) {
+        PixonSegmentBar {
             ForEach(values, id: \.self) { value in
-                let active = selection == value
-                Button {
-                    selection = value
-                } label: {
-                    PixonSegmentLabel(title: name(value), active: active)
-                }
-                .buttonStyle(ClickablePlainButtonStyle()).accessibilityAddTraits(active ? .isSelected : [])
+                PixonSegmentButton(title: name(value), active: selection == value) { selection = value }
             }
-        }.padding(3).background(Pixon.control, in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 }
 
@@ -172,14 +211,10 @@ struct LibraryPage: View {
         }
         .buttonStyle(PixonButton(.plain, padding: 8))
         .popover(isPresented: $showFilters, arrowEdge: .bottom) { filterPane }
-        HStack(spacing: 2) {
-            IconAction("square.grid.2x2", "海报视图", style: listView ? .quiet : .plain) { listView = false }
-                .background(listView ? .clear : Pixon.hover, in: RoundedRectangle(cornerRadius: 7))
-                .accessibilityAddTraits(listView ? [] : .isSelected)
-            IconAction("list.bullet", "列表视图", style: listView ? .plain : .quiet) { listView = true }
-                .background(listView ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
-                .accessibilityAddTraits(listView ? .isSelected : [])
-        }.padding(3).background(Pixon.control, in: RoundedRectangle(cornerRadius: 10))
+        PixonSegmentBar {
+            PixonSegmentButton(title: "海报视图", active: !listView, symbol: "square.grid.2x2") { listView = false }
+            PixonSegmentButton(title: "列表视图", active: listView, symbol: "list.bullet") { listView = true }
+        }
     }
 
     private var filterPane: some View {
