@@ -520,7 +520,6 @@ private extension View {
 private struct PlayerTitle: View {
     let session: PlaybackSession
     let compact: Bool
-    @AppStorage(PlayerVideoInfo.Display.key) private var display = PlayerVideoInfo.Display.logo
 
     var body: some View {
         HStack(spacing: 16) {
@@ -540,7 +539,7 @@ private struct PlayerTitle: View {
             .help(session.windowTitle)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if display != .hidden, session.engine.state.isActive || session.engine.state == .ended {
+            if session.engine.state.isActive || session.engine.state == .ended {
                 HStack(spacing: compact ? 10 : 14) {
                     let info = PlayerVideoInfo(session: session)
                     if !info.description.isEmpty {
@@ -559,20 +558,14 @@ private struct PlayerTitle: View {
         .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
     }
 
-    @ViewBuilder private func videoInfo(_ info: PlayerVideoInfo) -> some View {
-        if display == .text {
-            Text(compact ? info.compactDescription : info.description)
-        } else {
-            HStack(spacing: compact ? 7 : 10) {
-                if let resolution = info.resolution {
-                    Text(resolution).font(.system(size: 13, weight: .bold))
-                }
-                if let range = info.range { RangeMark(range: range) }
-                if let detail = info.audio ?? (info.range == nil ? info.codec : nil) {
-                    Text(compact && detail == "Dolby Atmos" ? "Atmos" : detail).fontWeight(.semibold)
-                } else if info.resolution == nil && info.range == nil {
-                    Text(info.kind ?? "")
-                }
+    private func videoInfo(_ info: PlayerVideoInfo) -> some View {
+        HStack(spacing: compact ? 7 : 10) {
+            if let resolution = info.resolution {
+                Text(resolution).font(.system(size: 13, weight: .bold))
+            }
+            if let range = info.range { RangeMark(range: range) }
+            if let detail = info.detailLabel(compact: compact) {
+                Text(detail).fontWeight(.semibold)
             }
         }
     }

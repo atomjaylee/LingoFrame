@@ -26,7 +26,6 @@ struct SettingsView: View {
 
     var embedded = false
     @State private var tab = "播放"
-    @AppStorage(PlayerVideoInfo.Display.key) private var videoInfo = PlayerVideoInfo.Display.logo
     @AppStorage("learning.subtitleMode") private var subtitleMode = SubtitleMode.bilingual
 
     var body: some View {
@@ -98,18 +97,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var playback: some View {
-        let description = switch videoInfo {
-        case .hidden: "只保留片名，隐藏右上角的视频信息。"
-        case .text: "用文字显示画质和音轨，旁边显示网络、时间和电量。"
-        case .logo: "用 4K、杜比等标识显示片源规格，旁边显示网络、时间和电量。"
-        }
-        section("画面与播放") {
-            row("info.circle", "视频信息", description) {
-                PixonSegments(values: PlayerVideoInfo.Display.allCases, selection: $videoInfo) { $0.title }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("播放窗口视频信息")
-            }
-            Divider()
+        section("播放行为") {
             row("opticaldisc", "蓝光原盘", "没有可用的蓝光菜单时，直接播放正片。") {
                 PixonSegments(values: [BluRayStart.feature, .menu], selection: $bluRayStart) { $0 == .feature ? "正片" : "蓝光菜单" }
             }

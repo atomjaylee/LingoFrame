@@ -4,18 +4,6 @@ import PlaybackKit
 
 /// 播放窗口只读取当前版本的元数据，不请求其他片源，也不参与解码或轨道选择。
 struct PlayerVideoInfo {
-    enum Display: String, CaseIterable {
-        case hidden, text, logo
-        static let key = "player.videoInfoDisplay"
-        var title: String {
-            switch self {
-            case .hidden: "隐藏"
-            case .text: "文字"
-            case .logo: "Logo"
-            }
-        }
-    }
-
     let kind: String?
     let resolution: String?
     let codec: String?
@@ -34,11 +22,11 @@ struct PlayerVideoInfo {
             .compactMap { $0 }.joined(separator: " · ")
     }
 
-    var compactDescription: String {
-        let color = range.map { if case .dolbyVision = $0 { "杜比视界" } else { $0.title } }
-        let sound = audio == "Dolby Atmos" ? "杜比全景声" : audio
-        let parts = [resolution, color, sound].compactMap { $0 }
-        return parts.isEmpty ? description : parts.joined(separator: " · ")
+    /// 优先标出当前音轨。没有音轨和画面格式标识时，再补充编码或文件类型。
+    func detailLabel(compact: Bool) -> String? {
+        if let audio { return compact && audio == "Dolby Atmos" ? "Atmos" : audio }
+        guard range == nil else { return nil }
+        return codec ?? (resolution == nil ? kind : nil)
     }
 
     @MainActor init(session: PlaybackSession) {
