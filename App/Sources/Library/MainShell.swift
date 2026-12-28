@@ -14,6 +14,7 @@ extension EnvironmentValues {
 struct MainShell: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var browse = LibraryBrowser()
     @State private var studyState = StudyPageState()
     @State private var window: NSWindow?
@@ -28,8 +29,9 @@ struct MainShell: View {
                     WelcomeView(window: window)
                 } else {
                     HStack(spacing: 0) {
-                        Sidebar(window: window, collapsed: $collapsed)
+                        Sidebar(window: window, collapsed: $collapsed, reduceMotion: reduceMotion)
                             .frame(width: layout.rail)
+                            .clipped()
                         NavigationStack(path: $browse.path) {
                             content
                                 .navigationDestination(for: Route.self) { route in
@@ -41,6 +43,7 @@ struct MainShell: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: collapsed)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -317,6 +320,7 @@ private struct WindowTrafficLights: View {
 private struct Sidebar: View {
     let window: NSWindow?
     @Binding var collapsed: Bool
+    let reduceMotion: Bool
     @Environment(AppModel.self) private var model
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.libraryLayout) private var layout
@@ -324,23 +328,34 @@ private struct Sidebar: View {
     private var rowHeight: CGFloat { condensed ? 32 : 35 }
     private var condensed: Bool { layout.height < 756 }
 
+    // 收窄之前先淡出文字，展开时等图标旁边有足够空间再显示。
+    private var labelTransition: AnyTransition {
+        if reduceMotion { return .identity }
+        return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.10).delay(0.12)),
+                           removal: .opacity.animation(.easeOut(duration: 0.08)))
+    }
+
     var body: some View {
         let servers = browse.sorted(model.servers).filter { !browse.hidden.contains($0.storageID) }
+        let headerHeight: CGFloat = condensed ? 44 : 48
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                WindowTrafficLights(window: window, compact: collapsed)
-                if !collapsed { Spacer(); sidebarToggle }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.leading, collapsed ? 0 : 8)
-            .frame(height: condensed ? 44 : 48)
-            if collapsed { sidebarToggle.frame(maxWidth: .infinity).padding(.bottom, 4) }
+            WindowTrafficLights(window: window, compact: collapsed)
+                .padding(.leading, collapsed ? 0 : 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: headerHeight)
+                .padding(.bottom, collapsed ? 34 : 0)
+                .overlay(alignment: .top) {
+                    sidebarToggle
+                        .frame(maxWidth: .infinity, alignment: collapsed ? .center : .trailing)
+                        .padding(.top, collapsed ? headerHeight : (headerHeight - 30) / 2)
+                }
             Button { browse.select(.home) } label: {
                 HStack(spacing: 7) {
                     Image(nsImage: NSApp.applicationIconImage)
                         .resizable().scaledToFit().frame(width: 32, height: 32)
                     if !collapsed {
                         Text("Pixon").font(.system(size: 18, weight: .semibold)).tracking(-0.35)
+                            .transition(labelTransition)
                     }
                 }
             }.buttonStyle(ClickablePlainButtonStyle())
@@ -356,7 +371,8 @@ private struct Sidebar: View {
                     if !collapsed {
                         Text(searchLabel).font(.system(size: 13)).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Text("⌘K").font(.system(size: 11, weight: .medium))
+                            .transition(labelTransition)
+                        Text("⌘K").font(.system(size: 11, weight: .medium)).transition(labelTransition)
                     }
                 }
                 .foregroundStyle(browse.path.contains(.search) ? Pixon.text : Pixon.muted)
@@ -414,23 +430,25 @@ private struct Sidebar: View {
     }
 
     @ViewBuilder private func group(_ title: String, canAdd: Bool = false) -> some View {
-        if collapsed && canAdd {
-            IconAction("plus", "添加 Emby 服务器", diameter: 30, size: 14) { browse.showAdd = true }
-                .frame(maxWidth: .infinity)
-        } else if collapsed {
+        if collapsed && !canAdd {
             Rectangle().fill(Pixon.line).frame(height: 1).padding(8)
         } else {
             HStack {
-                Text(title).font(.system(size: 12, weight: .medium)).tracking(0.35).foregroundStyle(Pixon.muted)
-                Spacer()
-                if canAdd {
-                    IconAction("plus", "添加 Emby 服务器", diameter: 25, size: 14) { browse.showAdd = true }
+                if !collapsed {
+                    Text(title).font(.system(size: 12, weight: .medium)).tracking(0.35).foregroundStyle(Pixon.muted)
+                        .transition(labelTransition)
                 }
+                Spacer(minLength: 0)
+                if canAdd {
+                    IconAction("plus", "添加 Emby 服务器", diameter: collapsed ? 30 : 25, size: 14) { browse.showAdd = true }
+                }
+                if collapsed { Spacer(minLength: 0) }
             }
-            .padding(.leading, 10).padding(.trailing, 4)
-            .frame(height: condensed ? 19 : 24)
-            .padding(.top, layout.height <= 680 ? 8 : condensed ? 13 : 18)
-            .padding(.bottom, 3)
+            .padding(.leading, collapsed ? 0 : 10).padding(.trailing, collapsed ? 0 : 4)
+            .frame(height: collapsed ? 30 : condensed ? 19 : 24)
+            .padding(.top, collapsed ? 0 : layout.height <= 680 ? 8 : condensed ? 13 : 18)
+            .padding(.bottom, collapsed ? 0 : 3)
+            .transition(labelTransition)
         }
     }
 
@@ -457,30 +475,33 @@ private struct Sidebar: View {
                             server: ServerConnection? = nil) -> some View {
         HStack(spacing: 9) {
             if let server {
-                ServerIcon(server: server, size: collapsed ? 23 : 20)
+                ServerIcon(server: server, size: 20)
                     .overlay(alignment: .bottomTrailing) {
                         if collapsed { connectionMark(server).padding(2).background(Pixon.sidebar, in: Circle()).offset(x: 4, y: 4) }
                     }
+                    .scaleEffect(collapsed ? 1.15 : 1)
             } else {
                 Image(systemName: icon).font(.system(size: collapsed ? 16 : 14)).frame(width: 20)
                     .foregroundStyle(selected ? Pixon.text : Pixon.muted)
             }
             if !collapsed {
-                Text(title).font(.system(size: 14, weight: selected ? .medium : .regular)).lineLimit(1)
-                    .foregroundStyle(Pixon.text.opacity(selected ? 1 : 0.86))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if count > 0 { Text("\(count)").font(.system(size: 12)).foregroundStyle(Pixon.muted) }
-                if let server {
-                    if server.state == .offline {
-                        Text("离线").font(.caption).foregroundStyle(Pixon.muted)
-                    } else {
-                        connectionMark(server)
+                HStack(spacing: 9) {
+                    Text(title).font(.system(size: 14, weight: selected ? .medium : .regular)).lineLimit(1)
+                        .foregroundStyle(Pixon.text.opacity(selected ? 1 : 0.86))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if count > 0 { Text("\(count)").font(.system(size: 12)).foregroundStyle(Pixon.muted) }
+                    if let server {
+                        if server.state == .offline {
+                            Text("离线").font(.caption).foregroundStyle(Pixon.muted)
+                        } else {
+                            connectionMark(server)
+                        }
                     }
-                }
+                }.transition(labelTransition)
             }
         }
-        .padding(.horizontal, collapsed ? 0 : 10)
-        .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
+        .padding(.horizontal, collapsed ? 12 : 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: rowHeight)
         .background(selected ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())

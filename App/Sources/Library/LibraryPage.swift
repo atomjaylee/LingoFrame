@@ -32,6 +32,7 @@ struct PixonSegmentBar<Content: View>: View {
             }
             .padding(3)
             .background(Pixon.control, in: RoundedRectangle(cornerRadius: 8))
+            .geometryGroup()
     }
 }
 
