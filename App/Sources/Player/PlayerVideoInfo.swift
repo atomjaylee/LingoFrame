@@ -22,6 +22,13 @@ struct PlayerVideoInfo {
     let range: MediaSummary.DynamicRange?
     let audio: String?
 
+    static func readSpeed(_ bytesPerSecond: Double?) -> String? {
+        guard let bytesPerSecond else { return nil }
+        if bytesPerSecond == 0 { return "0 MB/s" }
+        if bytesPerSecond < 1_000_000 { return String(format: "%.0f KB/s", bytesPerSecond / 1_000) }
+        return String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
+    }
+
     var description: String {
         [kind, resolution, range?.title, audio == "Dolby Atmos" ? "杜比全景声" : audio, codec]
             .compactMap { $0 }.joined(separator: " · ")

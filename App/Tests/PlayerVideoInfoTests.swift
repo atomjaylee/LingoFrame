@@ -9,6 +9,13 @@ private func videoSource(_ attributes: String, container: String = "mkv") throws
     return try JSONDecoder().decode(MediaSourceInfo.self, from: data)
 }
 
+@Test func playerReadSpeedDistinguishesNoSampleFromAnIdleSource() {
+    #expect(PlayerVideoInfo.readSpeed(nil) == nil)
+    #expect(PlayerVideoInfo.readSpeed(0) == "0 MB/s")
+    #expect(PlayerVideoInfo.readSpeed(128_000) == "128 KB/s")
+    #expect(PlayerVideoInfo.readSpeed(10_600_000) == "10.6 MB/s")
+}
+
 @Test func playerUsesThePlayingVersionForTheVideoLabel() throws {
     let source = try videoSource(#""codec":"hevc","width":3840,"height":1600,"extendedVideoType":"DolbyVision","extendedVideoSubType":"DoviProfile81""#)
     let info = PlayerVideoInfo(kind: .movie, source: source)

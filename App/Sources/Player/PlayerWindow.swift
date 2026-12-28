@@ -1,6 +1,8 @@
 import DesignSystem
+import IOKit.ps
 import LearningCore
 import MediaServerKit
+import Network
 import PlaybackKit
 import SwiftUI
 import Workspace
@@ -390,12 +392,11 @@ private struct PlayerScreen: View {
                 .padding(.bottom, ControlBar.reservedHeight)
                 .allowsHitTesting(false)
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: 8) {
                     CloseButton(window: window)
-                        .onHover { overControls = $0 }
-                    Spacer()
+                        .onHover(perform: hoverControls)
+                    PlayerTitle(session: session, compact: windowWidth < 960)
                 }
-                .overlay { PlayerTitle(session: session) }
                 .animation(fade) { $0.opacity(showControls ? 1 : 0) }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -508,76 +509,126 @@ private extension View {
     }
 }
 
-/// 片名以整个窗口为中心，右上角的格式信息独立布局，加载完成和切换格式都不会挤动片名。
+/// 片名独占左侧余量。片源和设备状态固定靠右，数值变化不会推移片名起点。
 private struct PlayerTitle: View {
     let session: PlaybackSession
+    let compact: Bool
     @AppStorage(PlayerVideoInfo.Display.key) private var display = PlayerVideoInfo.Display.logo
 
     var body: some View {
-        GeometryReader { geo in
-            let width = min(252, geo.size.width * 0.29)
-            let inset = display == .hidden ? 76 : width + 12
-            ZStack(alignment: .trailing) {
-                ViewThatFits(in: .horizontal) {
-                    Text(session.windowTitle).fixedSize(horizontal: true, vertical: false)
-                    if let episode = session.item?.episodeCode {
-                        HStack(spacing: 8) {
-                            Text(session.title).truncationMode(.tail)
-                            Text(episode).monospacedDigit().fixedSize()
-                        }
-                    } else {
-                        Text(session.windowTitle).truncationMode(.middle)
-                    }
-                }
-                .font(.system(size: 14, weight: .medium)).lineLimit(1)
-                .accessibilityLabel(session.windowTitle)
-                .help(session.windowTitle)
-                .padding(.horizontal, inset)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if display != .hidden, session.engine.state.isActive || session.engine.state == .ended {
-                    videoInfo.frame(width: width, alignment: .trailing).allowsHitTesting(false)
-                }
-            }
-            .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
-        }
-    }
-
-    @ViewBuilder private var videoInfo: some View {
-        let info = PlayerVideoInfo(session: session)
-        if !info.description.isEmpty {
+        HStack(spacing: 16) {
             ViewThatFits(in: .horizontal) {
-                label(info, compact: false).fixedSize()
-                label(info, compact: true)
+                Text(session.windowTitle).fixedSize(horizontal: true, vertical: false)
+                if let episode = session.item?.episodeCode {
+                    HStack(spacing: 8) {
+                        Text(session.title).truncationMode(.tail)
+                        Text(episode).monospacedDigit().fixedSize()
+                    }
+                } else {
+                    Text(session.windowTitle).truncationMode(.middle)
+                }
             }
-            .font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
-            .padding(.horizontal, 9).frame(height: 27).playerSurface()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("片源规格，" + info.description)
+            .font(.system(size: 14, weight: .medium)).lineLimit(1)
+            .accessibilityLabel(session.windowTitle)
+            .help(session.windowTitle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if display != .hidden, session.engine.state.isActive || session.engine.state == .ended {
+                HStack(spacing: compact ? 10 : 14) {
+                    let info = PlayerVideoInfo(session: session)
+                    if !info.description.isEmpty {
+                        videoInfo(info)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("片源规格，" + info.description)
+                        Rectangle().fill(.white.opacity(0.35)).frame(width: 1, height: 12)
+                    }
+                    PlayerStatus(session: session)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1).fixedSize()
+                .allowsHitTesting(false)
+            }
         }
+        .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
     }
 
-    @ViewBuilder private func label(_ info: PlayerVideoInfo, compact: Bool) -> some View {
+    @ViewBuilder private func videoInfo(_ info: PlayerVideoInfo) -> some View {
         if display == .text {
             Text(compact ? info.compactDescription : info.description)
         } else {
-            HStack(spacing: compact ? 6 : 9) {
+            HStack(spacing: compact ? 7 : 10) {
                 if let resolution = info.resolution {
-                    Text(resolution).fontWeight(.bold)
-                        .foregroundStyle(Pixon.base)
-                        .padding(.horizontal, 5).frame(height: 17)
-                        .background(Pixon.text, in: RoundedRectangle(cornerRadius: 4))
+                    Text(resolution).font(.system(size: 13, weight: .bold))
                 }
                 if let range = info.range { RangeMark(range: range) }
                 if let detail = info.audio ?? (info.range == nil ? info.codec : nil) {
-                    if info.resolution != nil || info.range != nil {
-                        Rectangle().fill(Pixon.text.opacity(0.25)).frame(width: 1, height: 12)
-                    }
                     Text(compact && detail == "Dolby Atmos" ? "Atmos" : detail).fontWeight(.semibold)
                 } else if info.resolution == nil && info.range == nil {
                     Text(info.kind ?? "")
                 }
             }
         }
+    }
+}
+
+private struct PlayerStatus: View {
+    let session: PlaybackSession
+    @State private var network: String?
+    @State private var battery: Int?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if session.stream != nil {
+                if let speed = PlayerVideoInfo.readSpeed(session.engine.sourceBytesPerSecond) {
+                    Text(speed)
+                        .frame(minWidth: 64, alignment: .trailing)
+                        .foregroundStyle(.white.opacity(0.86))
+                        .accessibilityLabel("片源读取速度，" + speed)
+                }
+                if let network { Text(network).foregroundStyle(.white.opacity(0.86)) }
+            }
+            TimelineView(.everyMinute) { context in
+                Text(context.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+                    .font(.system(size: 13, weight: .semibold))
+                    .onChange(of: context.date, initial: true) { battery = Self.batteryLevel() }
+            }
+            if let battery {
+                HStack(spacing: 1) {
+                    Text("\(battery)")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 23, height: 13)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 3))
+                    Capsule().fill(.white.opacity(0.8)).frame(width: 2, height: 5)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("电量 \(battery)%")
+            }
+        }
+        .monospacedDigit()
+        .task(id: session.stream != nil) {
+            network = nil
+            guard session.stream != nil else { return }
+            for await path in NWPathMonitor() {
+                if path.status != .satisfied { network = "离线" }
+                else if path.usesInterfaceType(.wifi) { network = "Wi-Fi" }
+                else if path.usesInterfaceType(.wiredEthernet) { network = "以太网" }
+                else { network = nil }
+            }
+        }
+    }
+
+    private static func batteryLevel() -> Int? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for source in sources {
+            guard let data = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
+                  data[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
+                  let charge = data[kIOPSCurrentCapacityKey] as? Int,
+                  let maximum = data[kIOPSMaxCapacityKey] as? Int, maximum > 0 else { continue }
+            return Int((Double(charge) * 100 / Double(maximum)).rounded())
+        }
+        return nil
     }
 }
 
@@ -961,21 +1012,19 @@ private struct CloseButton: View {
 
     var body: some View {
         Button { window?.performClose(nil) } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                Text("关闭").font(.system(size: 12, weight: .medium))
-            }
-            .padding(.leading, 8)
-            .padding(.trailing, 10)
-            .frame(height: 27)
-            .background(hovering ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .playerSurface()
-            .contentShape(Rectangle())
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
+                .frame(width: 28, height: 28)
+                .background(.black.opacity(hovering ? 0.5 : 0.16), in: Circle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain).clickablePointer()
         .onHover { hovering = $0 }
         .hoverTransition(value: hovering)
         .keyboardShortcut("w", modifiers: .command)
+        .accessibilityLabel("关闭播放窗口")
         .help("关闭播放窗口（⌘W）")
     }
 }

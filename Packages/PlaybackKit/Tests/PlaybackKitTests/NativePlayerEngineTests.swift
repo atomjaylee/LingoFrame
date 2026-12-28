@@ -82,6 +82,19 @@ private func serveVideo(_ file: URL, requestedHead: @Sendable @escaping (Int) ->
 @MainActor
 @Suite(.serialized)
 struct NativePlayerEngineTests {
+    @Test func sourceReadRateUsesActualIntervalsAndResetsWithTheSource() {
+        var meter = SourceReadMeter()
+        #expect(meter.sample(bytes: 0, now: 1) == nil)
+        #expect(meter.sample(bytes: 0, now: 2) == nil)
+        #expect(meter.sample(bytes: 5_300_000, now: 2.5) == 10_600_000)
+        #expect(meter.sample(bytes: 5_300_000, now: 3.5) == 0)
+        #expect(meter.sample(bytes: 100, now: 4) == nil)
+        #expect(meter.sample(bytes: 300, now: 6) == 100)
+        #expect(meter.sample(bytes: nil, now: 7) == nil)
+        #expect(meter.sample(bytes: 2_000, now: 8) == nil)
+        #expect(meter.sample(bytes: 2_001, now: 8) == nil)
+    }
+
     @Test func audioOutputDefaultsToCompatibilityForMissingOrInvalidSettings() throws {
         let suite = "AudioOutputTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

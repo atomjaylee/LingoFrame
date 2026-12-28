@@ -105,6 +105,17 @@ struct DirectVideoFrames: Sendable {
     }
 }
 
+/// 只统计引擎从片源读入的字节，避免把本机转发给系统播放器的速度当成网速。
+struct SourceReadMeter {
+    private var last: (bytes: Int64, time: Double)?
+
+    mutating func sample(bytes: Int64?, now: Double) -> Double? {
+        defer { last = bytes.map { ($0, now) } }
+        guard let last, let bytes, bytes > 0, bytes >= last.bytes, now > last.time else { return nil }
+        return Double(bytes - last.bytes) / (now - last.time)
+    }
+}
+
 @MainActor
 @Observable
 public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlayer, @unchecked Sendable {
@@ -131,6 +142,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     public private(set) var currentTime: Double = 0
     public private(set) var duration: Double = 0
     public private(set) var bufferedRanges: [BufferedRange] = []
+    public private(set) var sourceBytesPerSecond: Double?
+    @ObservationIgnored private var readMeter = SourceReadMeter()
     private var backendSeeking = false
     /// 直解的时钟到达目标后，暂停画面可能还在等新帧。此时仍向用户显示定位状态。
     public var isSeeking: Bool {
@@ -640,6 +653,8 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     private func invalidatePlaybackTasks() {
+        readMeter = SourceReadMeter()
+        sourceBytesPerSecond = nil
         primaryMapping?.cancel()
         secondaryMapping?.cancel()
         pausedAudioPosition = nil
@@ -1173,6 +1188,11 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     }
 
     private func bindState() {
+        backend.diagnostics.$liveTelemetry.sink { [weak self] snapshot in
+            guard let self, remotePlayback else { return }
+            sourceBytesPerSecond = readMeter.sample(bytes: snapshot?.demuxerBytesFetched, now: CACurrentMediaTime())
+        }.store(in: &cancellables)
+
         backend.$state.sink { [weak self] value in
             guard let self else { return }
             switch value {
