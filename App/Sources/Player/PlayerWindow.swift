@@ -325,8 +325,6 @@ private struct PlayerScreen: View {
         let drawerInset = showsEpisodes ? drawerWidth : 0
         let showControls = controlsVisible && !showsEpisodes
         let showTitle = !showsEpisodes && (controlsVisible || session.adjustment != nil)
-        let showDetails = overHeader || session.engine.state == .paused
-        let twoRows = showDetails || session.adjustment != nil
         let fade: Animation = showControls ? .easeOut(duration: 0.09) : .easeInOut(duration: 0.14)
         return ZStack {
             // 单击只唤出控制栏，双击播放/暂停；按钮自己处理点击。
@@ -373,8 +371,7 @@ private struct PlayerScreen: View {
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .allowsHitTesting(false)
             LinearGradient(colors: [.black.opacity(0.64), .black.opacity(0.36), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: twoRows ? 124 : 88)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: twoRows)
+                .frame(height: 124)
                 .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
@@ -388,8 +385,7 @@ private struct PlayerScreen: View {
                 .padding(.bottom, ControlBar.reservedHeight)
                 .allowsHitTesting(false)
             VStack(spacing: 0) {
-                PlayerInfoBar(session: session, window: window, width: windowWidth,
-                              visible: showTitle, showDetails: showDetails)
+                PlayerInfoBar(session: session, window: window, width: windowWidth, visible: showTitle)
                     .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
                 Spacer(minLength: 0)
                 ControlBar(session: session, isScrubbing: $isScrubbing, showsEpisodes: $showsEpisodes,
@@ -512,7 +508,7 @@ private extension View {
     }
 }
 
-/// 播放中只留一行，停在顶部或暂停时才显示片源规格。
+/// 片源规格随标题一起显隐，快进、调音量等操作提示临时占用第二行。
 private struct PlayerInfoBar: View {
     static let height: CGFloat = 70
 
@@ -520,7 +516,6 @@ private struct PlayerInfoBar: View {
     let window: NSWindow?
     let width: CGFloat
     let visible: Bool
-    let showDetails: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var compact: Bool { width < 960 }
@@ -562,7 +557,7 @@ private struct PlayerInfoBar: View {
                         .padding(.leading, 42)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .transition(transition)
-                } else if showDetails && engine.state.isActive {
+                } else if engine.state.isActive {
                     let info = PlayerVideoInfo(session: session)
                     if !info.description.isEmpty {
                         videoInfo(info)
@@ -575,7 +570,6 @@ private struct PlayerInfoBar: View {
             .frame(maxWidth: .infinity)
             .frame(height: 16).clipped()
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: adjustment)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: showDetails)
         }
         .frame(height: Self.height, alignment: .bottom)
         .padding(.horizontal, compact ? 16 : 22)
