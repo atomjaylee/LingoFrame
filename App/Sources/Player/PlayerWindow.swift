@@ -220,6 +220,7 @@ private struct PlayerScreen: View {
     /// 鼠标在画面上 / 在控制面板上。控制条跟着鼠标出现和消失（像 Infuse 一样）。
     @State private var mouseInside = false
     @State private var overControls = false
+    @State private var barFrame = CGRect.zero
     @State private var overNextEpisode = false
     @State private var menuTracking = false
     @State private var showsEpisodes = false
@@ -405,6 +406,7 @@ private struct PlayerScreen: View {
                            window: window, windowWidth: windowWidth)
                     .animation(fade) { $0.opacity(showControls ? 1 : 0) }
                     .onHover(perform: hoverControls)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
                     .padding(.bottom, 10)
             }
             .allowsHitTesting(showControls)
@@ -443,9 +445,9 @@ private struct PlayerScreen: View {
     }
 
     private func pointerMoved() {
-        guard window?.inLiveResize != true, session.discMenu == nil, !session.openingDiscMenu,
-              !overNextEpisode, !showsEpisodes else { return }
-        mouseInside = true
+        // 离窗后 AppKit 还会送来最后一次移动，不能让它取消收起。
+        guard let window, !window.inLiveResize, mouseInside, session.discMenu == nil,
+              !session.openingDiscMenu, !overNextEpisode, !showsEpisodes else { return }
         poke()
     }
 
@@ -489,6 +491,11 @@ private struct PlayerScreen: View {
             guard !Task.isCancelled, window?.inLiveResize != true, !isScrubbing, !menuTracking, !showsEpisodes else { return }
             if mouseInside {
                 guard session.engine.state == .playing, !overControls, !overNextEpisode else { return }
+                // 直接移到隐藏的按钮上后停住，SwiftUI 不一定再发悬停事件。
+                if let window {
+                    let point = window.mouseLocationOutsideOfEventStream
+                    if barFrame.contains(CGPoint(x: point.x, y: window.frame.height - point.y)) { return }
+                }
                 controlsVisible = false
                 NSCursor.setHiddenUntilMouseMoves(true)
             } else {
