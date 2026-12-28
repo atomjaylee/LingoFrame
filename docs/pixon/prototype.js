@@ -26,7 +26,17 @@ const stack = []
 const positions = {}
 const versions = {}
 const watchOrder = Object.keys(timeline)
-const featured = () => [...new Set([watchOrder[0],'inter','br','ted','sev'])].filter(connected).slice(0,3)
+const finished = id => timeline[id]>=duration(id)
+const inProgress = id => timeline[id]>0 && !finished(id)
+const featured = () => [...new Set([watchOrder[0],'inter','br','ted','sev',...watchOrder,...recent])]
+  .filter(id=>connected(id)&&!finished(id)).slice(0,3)
+const episodeTimes = {}
+const episodeTime = (id,n) => n===currentEp[id] ? timeline[id] : episodeTimes[id+n]||0
+function selectEpisode(id,n) {
+  episodeTimes[id+currentEp[id]]=timeline[id]
+  timeline[id]=episodeTime(id,n)
+  currentEp[id]=n
+}
 let toastTimer
 function notify(text) {
   const target = document.querySelector('#toast')
@@ -37,24 +47,25 @@ function notify(text) {
 }
 const navigation = [
   ['home','house','首页'],['library','layout-grid','媒体库'],['later','bookmark','稍后看'],['history','history','观看记录'],
-  ['study','book-open','学习空间'],['local','folder-open','打开文件'],['sources','hard-drive','媒体来源'],['settings','settings','设置']
+  ['study','message-square-quote','学习空间'],['sources','server','媒体来源'],['settings','settings','设置']
 ]
 function sidebar() {
   const parent = state.page==='detail'?stack.find(item=>item.page!=='detail')?.page||'library':state.page
   const selected = ['notes','calendar','review','discover'].includes(parent)?'study':parent
   return `<aside>
   <div class="window row"><div class="traffic"><b></b><b></b><b></b></div><span class="spacer"></span>${ib('collapse','panel-left','切换侧栏',17)}</div>
-  ${btn('modal:guide',img('brand')+'<strong>Pixon</strong>','brand','设计稿目录 · G')}
+  ${btn('modal:guide',img('brand')+'<strong>映白</strong>','brand','设计稿目录 · G')}
   <nav>${navigation.map(([key,i,txt],n)=>
-    (n===0?'<small>浏览</small>':n===4?'<small>学习</small>':n===5?'<div class="spacer"></div>':'')+
-    btn((key==='local'?'modal:':'go:')+key,icon(i,19)+'<span>'+txt+'</span>'+(key==='sources'&&state.offline?icon('circle-alert',14):''),'nav-item '+(selected===key?'active':''),txt)
+    (n===0?'<small>浏览</small>':n===2?'<small>我的</small>':n===5?'<div class="spacer"></div>':'')+
+    btn('go:'+key,icon(i,19)+'<span>'+txt+'</span>'+(key==='later'&&saved.size?'<span class="quantity">'+saved.size+'</span>':'')+
+      (key==='sources'&&state.offline?icon('circle-alert',14):''),'nav-item '+(selected===key?'active':''),txt)
   ).join('')}</nav></aside>`
 }
 function toolbar() {
   const p=state.page
-  const back=['search','detail','review','system'].includes(p)
+  const back=['search','detail','review','system','brand'].includes(p)
   return `<header class="row ${p==='home'||p==='detail'?'on-art':''}">
-    ${back?ib('back','chevron-left','返回',22,'glass'):''}
+    ${back?ib('back','chevron-left','返回',22,p==='detail'?'glass':''):''}
     ${['home','detail','search'].includes(p)?'':'<h1>'+(['study','calendar','notes','discover'].includes(p)?'学习空间':boards.find(b=>b[0]===p)[1])+'</h1>'}
     ${p==='search'?`<input class="search-field" type="search" placeholder="搜索片名、英文名或台词" aria-label="搜索" value="${escapeText(state.query)}">${btn('back','取消','plain muted')}`:
       '<span class="spacer"></span>'+btn('go:search',icon('search',16)+'<span>搜索</span><kbd>⌘ K</kbd>','quick-search')}
@@ -64,9 +75,9 @@ function bookmark(id) {
   return ib('bookmark:'+id,saved.has(id)?'bookmark-check':'bookmark',saved.has(id)?'移出稍后看':'加入稍后看',20,'glass round '+(saved.has(id)?'accent':''))
 }
 function playButton(id) {
-  let text = timeline[id]?'继续播放':'播放'
-  if (episodes[id]) text+=' · 第 '+currentEp[id]%10+' 集'
-  return btn('play:'+id,icon('play',17)+text+(timeline[id]?'<span>'+time(timeline[id])+'</span>':''),'btn primary play-btn')
+  let text = finished(id)?'重新播放':inProgress(id)?'继续播放':'播放'
+  if (episodes[id]) text+=' · '+epName(currentEp[id])
+  return btn('play:'+id,icon('play',17)+text+(inProgress(id)?'<span>'+time(timeline[id])+'</span>':''),'btn primary play-btn')
 }
 function meta(id) {
   const [,,year,genre,mins]=titles[id]
@@ -97,11 +108,11 @@ function resumeCard(id) {
   const cardArt = id==='inter'?'is3':ep?id+ep:titles[id][5]
   const left=Math.ceil((duration(id)-timeline[id])/60)
   return `<article class="resume">
-    ${btn('play:'+id,img(cardArt)+'<span class="hover-play">'+icon('circle-play',36)+'</span><span class="bar"><b style="width:'+progress(id)+'%"></b></span>','still','继续播放'+title(id))}
+    ${btn('play:'+id,img(cardArt)+'<span class="hover-play">'+icon('circle-play',36)+'</span><span class="bar"><b style="width:'+progress(id)+'%"></b></span>','still',(left?'继续播放':'重新播放')+title(id))}
     <div class="row caption">${btn('detail:'+id,title(id),'plain card-title')}
       <span class="spacer"></span>${ib('menu:'+id,'ellipsis','更多操作',17)}
     </div>
-    <div class="sub">${ep?epName(ep)+'　·　':''}还剩 ${left} 分钟</div>
+    <div class="sub">${ep?epName(ep)+'　·　':''}${left?'还剩 '+left+' 分钟':'已看完'}</div>
   </article>`
 }
 function poster(id) {
@@ -114,23 +125,23 @@ function heading(name,action,extra='') {
 }
 const connected = id => !state.offline || !secondary.includes(id)
 function home() {
-  const current=featured()[state.hero]
-  const playing = watchOrder.filter(id=>timeline[id] && id!==current && connected(id))
-  const i = state.offset % playing.length
+  const current=featured()[state.hero]||featured()[0]||watchOrder[0]
+  const playing = watchOrder.filter(id=>inProgress(id) && id!==current && connected(id))
+  const i = state.offset % (playing.length||1)
   return hero(current)+`<div class="pad home-rows">
-    ${heading('继续观看','go:history',ib('shelf:-1','chevron-left','上一组',18)+ib('shelf:1','chevron-right','下一组',18))}
-    <div class="strip">${playing.slice(i).concat(playing.slice(0,i)).slice(0,4).map(resumeCard).join('')}</div>
+    ${playing.length?heading('继续观看','go:history',ib('shelf:-1','chevron-left','上一组',18)+ib('shelf:1','chevron-right','下一组',18))+
+      '<div class="strip">'+playing.slice(i).concat(playing.slice(0,i)).slice(0,4).map(resumeCard).join('')+'</div>':''}
     ${heading('最近入库','go:library')}<div class="posters line">${recent.filter(connected).slice(0,6).map(poster).join('')}</div>
     ${heading('稍后看','go:later')}<div class="posters line">${[...saved].filter(connected).slice(0,6).map(poster).join('')}</div></div>`
 }
-function source(id) { return versions[id] || +secondary.includes(id) }
-const filterOptions = [['所有来源',...sources],['全部类型','科幻','剧情','动画','喜剧','悬疑'],['全部进度','未开始','观看中']]
+function source(id) { return state.offline?0:versions[id] || +secondary.includes(id) }
+const filterOptions = [['所有来源',...sources],['全部类型','科幻','剧情','动画','喜剧','悬疑'],['全部进度','未开始','观看中','已看完']]
 const sorts=['最近入库','上映年份','片名顺序']
 function results() {
   const [s,g,w]=state.filters
   const matches=recent.filter(id=> connected(id) && (!state.kind||state.kind===(episodes[id]?2:1))
     && (!s||(!state.offline&&alternate.includes(id))||source(id)===s-1)
-    && (!g||titles[id][3].includes(filterOptions[1][g])) && (!w||w===(timeline[id]?2:1)))
+    && (!g||titles[id][3].includes(filterOptions[1][g])) && (!w||w===(finished(id)?3:inProgress(id)?2:1)))
   if(state.sorting===1) matches.sort((a,b)=>titles[b][2]-titles[a][2])
   if(state.sorting===2) matches.sort((a,b)=>title(a).localeCompare(title(b),'zh'))
   return matches
@@ -176,23 +187,24 @@ function detail(id) {
     <div class="row season"><h2>选集</h2>${segment('season',['第 1 季','第 2 季'],state.season-1)}<span class="spacer"></span><span class="muted">本季已入库 5 集</span></div>
     <div class="episodes">${eps[state.season-1].map(([t,len],i)=>{
       const n = state.season*10+i+1
-      const active=n===currentEp[id] && timeline[id]
+      const elapsed=episodeTime(id,n)
+      const active=n===currentEp[id] && elapsed>0
       return btn('episode:'+n,`<div class="still">${img(id+n)}<span class="runtime">${len} 分钟</span>
-      ${active?'<span class="bar"><b style="width:'+progress(id)+'%"></b></span>':''}</div>
-      <div class="card-title ${active?'accent':''}">${i+1}. ${t}</div><div class="sub">${active?'已看至 '+time(timeline[id]):'播放本集'}</div>`,'episode')
+      ${elapsed?'<span class="bar"><b style="width:'+elapsed*100/(60*len)+'%"></b></span>':''}</div>
+      <div class="card-title ${active?'accent':''}">${i+1}. ${t}</div><div class="sub">${elapsed>=len*60?'已看完':elapsed?'已看至 '+time(elapsed):'播放本集'}</div>`,'episode')
     }).join('')}</div>`:`
     <div class="row fact">${icon('film',22)}<div><strong>${sources[source(id)]}</strong><p class="muted">${quality(id)}　·　${id==='untouch'?'法语':'英语'}　·　中文字幕</p></div><span class="spacer"></span>
-    ${id==='inter'&&!versions[id]?btn('disc',icon('disc-3',17)+'原盘菜单','btn quiet'):''}
-    ${timeline[id]?btn('restart','从头播放','btn quiet'):''}</div>`)+
+    ${id==='inter'&&!source(id)?btn('disc',icon('disc-3',17)+'原盘菜单','btn quiet'):''}
+    ${inProgress(id)?btn('restart','从头播放','btn quiet'):''}</div>`)+
     heading('更多影片','go:library')+'<div class="posters line">'+more.map(poster).join('')+'</div></div>'
 }
 function quality(id) {
-  return ['untouch','gump','hunting','nemo'].includes(id)||versions[id]?'1080p · 5.1':'4K HDR · 7.1'
+  return ['untouch','gump','hunting','nemo'].includes(id)||(alternate.includes(id)&&source(id))?'1080p · 5.1':'4K HDR · 7.1'
 }
 
 const trackNames=[['英语 · 7.1','普通话 · 5.1'],['关闭','简体中文','英语'],['关闭','英语','简体中文']]
 const chapterList = [[0,'告别地球','is4'],[2892,'米勒星球','hero'],[4630,'冰封世界','is3'],[7020,'引力弹弓','is9']]
-const isDisc = () => state.local?state.id==='dune1':state.id==='inter'&&!versions.inter
+const isDisc = () => state.id==='inter'&&!source(state.id)
 function panelHeading(text,a) {
   return '<div class="row"><h2>'+text+'</h2><span class="spacer"></span>'+ib(a,'x','关闭')+'</div>'
 }
@@ -207,7 +219,7 @@ function playerPanel() {
     ${tracks?['音轨','主字幕','副字幕'].map((name,i)=>`
       <small>${name}</small>${trackNames[i].map((t,j)=>choice('track:'+i+'-'+j,t,state.tracks[i]===j)).join('')}`).join(''):`
       ${btn('panel:disc',icon('disc-3')+'打开蓝光菜单','btn')}<small>章节</small>
-      ${chapterList.map(([sec,t,k],i)=>btn('seek:'+sec,img(state.id==='inter'?k:'dune1')+'<div>'+(i+1)+'　'+(state.id==='inter'?t:'章节 '+(i+1))+'<div class="sub">'+time(sec)+'</div></div>','row chapter '+(state.time>=sec&&state.time<(chapterList[i+1]?.[0]||Infinity)?'accent':''))).join('')}`}
+      ${chapterList.map(([sec,t,k],i)=>btn('seek:'+sec,img(k)+'<div>'+(i+1)+'　'+t+'<div class="sub">'+time(sec)+'</div></div>','row chapter '+(state.time>=sec&&state.time<(chapterList[i+1]?.[0]||Infinity)?'accent':''))).join('')}`}
     </div>`
 }
 function learningPanel() {
@@ -220,7 +232,7 @@ function learningPanel() {
     <div class="sentences">
       ${dialogue.map(([t,e,c,word],i)=>{
         const active=i===state.line
-        const phrase=state.mode===2&&!state.reveal?'••••••　••••••':active?e.replace(word,btn('word',word,'term')):e
+        const phrase=state.mode===2&&(!active||state.reveal!==i)?'••••••　••••••':active?e.replace(word,btn('word',word,'term')):e
         return `<div class="sentence ${active?'playing':''}">
           <button class="line-hit" data-a="line:${i}" aria-label="听第 ${i+1} 句"></button>
           <div class="stamp">${time(t)}</div><div><strong>${phrase}</strong>${state.mode===0?'<p>'+c+'</p>':''}</div>
@@ -242,16 +254,16 @@ function player() {
   if (id==='inter'&&!learn) pic=t<1800?'is4':t<4630?'hero':t<7020?'is3':'is9'
   let text=dialogue[line].slice(1,3)
   if(id!=='inter') text=['We still have time.','我们还有时间。']
-  const captions = learn ? (state.mode===2&&!state.reveal?['•••••　•••••']:text.slice(0,state.mode===0?2:1)):
+  const captions = learn ? (state.mode===2&&state.reveal!==line?['•••••　•••••']:text.slice(0,state.mode===0?2:1)):
     [tracks[1]?text[2-tracks[1]]:'',tracks[2]?text[tracks[2]-1]:''].filter(Boolean)
   return `<section class="player ${learn?'with-study':''}"><div class="stage">
     <div class="frame">${img(pic)}<button aria-label="${paused?'播放':'暂停'}" class="surface" data-a="pause"></button></div>
-    <div class="row player-title">${ib('back','chevron-left','返回',23,'glass round')}<div><h3>${title(id)}</h3><small>${series?epName(currentEp[id]):(state.local?'本地文件':sources[source(id)])+'　·　'+quality(id)}</small></div>
+    <div class="row player-title">${ib('back','chevron-left','返回',23,'glass round')}<div><h3>${title(id)}</h3><small>${series?epName(currentEp[id]):sources[source(id)]+'　·　'+quality(id)}</small></div>
       <div class="spacer"></div>${id==='inter'?btn('learn',icon('book-open',17)+(learn?'收起学习':'逐句学习'),'btn glass '+(learn?'accent':'')):''}
     </div>
     ${next?`<div class="next row">${img(id+(currentEp[id]+1))}<div><strong>第 ${currentEp[id]%10+1} 集　${epInfo(id,currentEp[id]+1)[0]}</strong>
-      <div class="sub">${Math.ceil(total-t)} 秒后自动播放</div></div>${btn('episode:'+(currentEp[id]+1),'立即播放','btn primary')}${ib('stay','x','看完片尾')}</div>`:
-      `<div class="captions">${captions.map(c=>'<p>'+c+'</p>').join('')}</div>`}
+      <div class="sub">${Math.ceil(total-t)} 秒后自动播放</div></div>${btn('episode:'+(currentEp[id]+1),'立即播放','btn primary')}${ib('stay','x','看完片尾')}</div>`:''}
+    <div class="captions">${captions.map(c=>'<p>'+c+'</p>').join('')}</div>
     <div class="controls">
       <div class="row"><span>${time(t)}</span><input aria-label="播放进度" type="range" min="0" max="${total}" value="${t}" style="--pct:${pct}%"><span>${time(total)}</span></div>
       <div class="transport">
@@ -331,12 +343,12 @@ function closeModal() {
 function modal(key) {
   const id=state.id
   overlay.className=key
-  const titleMap={guide:'Pixon　·　设计稿目录',filter:'筛选媒体库',sort:'排序方式',versions:'选择片源',menu:title(state.menuId||id),episodeList:'选集'}
+  const titleMap={guide:'映白　·　设计稿目录',filter:'筛选媒体库',sort:'排序方式',versions:'选择片源',menu:title(state.menuId||id),episodeList:'选集'}
   let body=''
   if(key==='missing') {
     const [name,level,reason]=picks[state.missing]
     titleMap.missing=name
-    body=img(state.missing)+'<p>'+levels[level]+'　·　'+reason+'</p><p class="muted">这部剧还没入库。有本地文件可以直接打开，也可以连接其他媒体库。</p><div class="row">'+btn('modal:local','打开本地文件','btn primary')+btn('go:sources','媒体来源')+'</div>'
+    body=img(state.missing)+'<p>'+levels[level]+'　·　'+reason+'</p><p class="muted">已连接的媒体库还没有这部剧。可以换一部，或连接收录了它的 Emby 服务器。</p><div class="row">'+btn('close','继续选片','btn primary')+btn('modal:add','连接 Emby')+'</div>'
   }
   if(key==='clip') {
     const [t,en,cn]=dialogue[state.clip]
@@ -365,13 +377,29 @@ function modal(key) {
     const ep=Math.floor(currentEp[id]/10)*10+i+1
     return choice('episode:'+ep,'第 '+(i+1)+' 集　'+t,ep===currentEp[id])
   }).join('')
-  overlay.innerHTML=['local','add'].includes(key)?prefDialog(key):panelHeading(titleMap[key],'close')+'<div class="dialog-body">'+body+'</div>'
+  overlay.innerHTML=['add','failed'].includes(key)?prefDialog(key==='failed'?'fail':''):panelHeading(titleMap[key],'close')+'<div class="dialog-body">'+body+'</div>'
   if(!overlay.open) overlay.showModal()
+}
+function brandBoard() {
+  return `<div class="pad branding">
+    <section class="lockup row">${img('brand')}
+      <div><h1>映白</h1><p>放映一部电影，记住一句对白。</p></div>
+    </section>
+    <div class="identity row">
+      <div><h2>播放键与对白气泡</h2>
+        <p>三角留白指向播放，左下角的折尾让它成为一句对白。</p>
+        <p>图标里的杏橙和珊瑚红，分别用在当前操作和播放进度上。</p>
+      </div>${btn('go:system','查看界面规范'+icon('arrow-right',16),'btn')}
+    </div>
+    <div class="identity-sizes">${['深色','浅色'].map((t,i)=>`<section>
+      <h3>${t}背景</h3><div class="row">${[96,48,32,16].map(n=>`<div><img src="${art.brand}" alt="映白" style="width:${n}px;height:${n}px">${n} px</div>`).join('')}</div>
+    </section>`).join('')}</div>
+  </div>`
 }
 function designSystem() {
   return `<div class="pad specs">
-    <h2>界面颜色</h2>
-    <div class="palette">${[['#101114','画布'],['#1C1D21','浮层'],['#A3A6AF','辅助文字'],['#F6F7F9','正文'],['#68DFCA','选中与进度']].map(([c,n])=>'<div><div style="background:'+c+'"></div>'+n+'<p>'+c+'</p></div>').join('')}</div>
+    <div class="row"><h2>界面颜色</h2><span class="spacer"></span>${btn('go:brand','名称与图标'+icon('arrow-right',16),'plain row muted')}</div>
+    <div class="palette">${[['#110F14','深色背景'],['#FCF9F6','浅色背景'],['#FFBD76','杏橙 · 高亮'],['#FF6755','珊瑚红 · 进度'],['#FF9A72','深色选中文字'],['#AD381E','浅色选中文字']].map(([c,n])=>'<div><div style="background:'+c+'"></div>'+n+'<p>'+c+'</p></div>').join('')}</div>
     <h2>文字与间距</h2>
     <div class="row type-samples"><h1>媒体库 <small>29</small></h1><h2>继续观看 <small>21</small></h2><div class="card-title">星际穿越 <small>15</small></div><span class="sub">还剩 38 分钟　13</span></div>
     <p>苹方与系统英文字体。1440 宽的窗口两侧各留 47，海报间距 20，圆角 11。缩小时先减少列数。</p>
@@ -393,6 +421,7 @@ function pageContent(p) {
   }
   if(['study','notes','calendar','review','discover'].includes(p)) return studyPage(p)
   if(p==='system') return designSystem()
+  if(p==='brand') return brandBoard()
   return preferences(p)
 }
 const scrollYInPage = () => document.querySelector('main')?.scrollTop || 0
@@ -421,14 +450,13 @@ function back() {
     if(state.panel) {state.panel='';return render()}
     if(state.lookup) {state.lookup=false;return render()}
     if(state.learn) {state.learn=false;return render()}
-    if(!state.local&&!state.fromNote) {
+    if(!state.fromNote) {
       timeline[state.id]=Math.floor(state.time)
       const old=watchOrder.indexOf(state.id)
       if(old>=0) watchOrder.splice(old,1)
       watchOrder.unshift(state.id)
       state.hero=state.offset=0
     }
-    state.local=false
   }
   const target=stack.pop()||{page:'home',id:'inter',season:1,scroll:0}
   Object.assign(state,target)
@@ -436,9 +464,9 @@ function back() {
 }
 function startPlayer(id,opts={}) {
   closeModal()
-  if(!connected(id)&&!opts.local) return notify('客厅媒体库暂时离线，请到媒体来源重新连接')
+  if(!connected(id)) return notify('客厅媒体库暂时离线，请到媒体来源重新连接')
   if(state.page!=='player') stack.push({page:state.page,id:state.id,season:state.season,scroll:scrollYInPage()})
-  Object.assign(state,{page:'player',id,paused:!opts.run,local:false,fromNote:false,holding:false,panel:'',learn:false,lookup:false,reveal:false,stay:false,time:timeline[id]||0},opts)
+  Object.assign(state,{page:'player',id,paused:!opts.run,fromNote:false,holding:false,panel:'',learn:false,lookup:false,reveal:false,stay:false,time:inProgress(id)?timeline[id]:0},opts)
   render()
 }
 function seek(t) {
@@ -466,7 +494,7 @@ function dispatch(action,arg) {
     case 'modal': return modal(arg)
     case 'menu': s.menuId=arg;return modal('menu')
     case 'hero': s.hero=n;break
-    case 'slide': s.hero=(s.hero+n+3)%3;break
+    case 'slide': s.hero=(s.hero+n+featured().length)%(featured().length||1);break
     case 'shelf': s.offset+=n;break
     case 'collapse': s.collapsed=!s.collapsed;break
     case 'kind': s.kind=n;break
@@ -492,14 +520,14 @@ function dispatch(action,arg) {
     case 'version': versions[s.id]=n;closeModal();notify('已选择'+sources[n]);break
     case 'season': s.season=n+1;break
     case 'episode':
-      if(currentEp[s.id]!==n) timeline[s.id]=0
-      currentEp[s.id]=n
+      if(s.page==='player') timeline[s.id]=Math.floor(s.time)
+      selectEpisode(s.id,n)
       return startPlayer(s.id,{run:true})
     case 'play': return startPlayer(arg,{run:true})
-    case 'playlocal': return startPlayer(arg,{local:true,time:0,run:true})
     case 'restart': return startPlayer(s.id,{time:0,run:true})
     case 'disc': return startPlayer(s.id,{panel:'disc'})
     case 'pause':
+      if(s.time===duration(s.id)) {s.paused=false;return seek(0)}
       if(s.holding&&s.learn&&s.line<8) s.line++
       s.holding=false;s.paused=!s.paused;break
     case 'mute': s.muted=!s.muted;break
@@ -522,8 +550,8 @@ function dispatch(action,arg) {
     case 'missing': s.missing=arg;return modal('missing')
     case 'jump': return startPlayer('inter',{learn:true,line:n,fromNote:true,time:dialogue[n][0]})
     case 'learn': s.learn=!s.learn;return seek(s.time)
-    case 'line': s.reveal=s.mode===2&&s.line===n&&!s.reveal;return seek(dialogue[n][0])
-    case 'move': return seek(dialogue[Math.max(0,Math.min(8,s.line+n))][0])
+    case 'line': s.reveal=s.mode===2&&s.line===n&&s.reveal!==n?n:false;s.paused=false;return seek(dialogue[n][0])
+    case 'move': s.paused=false;return seek(dialogue[Math.max(0,Math.min(8,s.line+n))][0])
     case 'mode': s.mode=n;s.reveal=false;s.lookup=false;break
     case 'word': s.lookup=!s.lookup;s.paused=true;break
     case 'loop': s.loop=(s.loop+1)%4;s.hold=false;break
@@ -556,12 +584,11 @@ function loadBoard(key) {
   }
   if(['light','filter'].includes(key)) state.page='library'
   if(key==='filter') state.filters=[0,1,0]
-  if(key==='offline'||key==='add') state.page='sources'
-  if(key==='local') state.page='welcome'
+  if(['offline','add','failed'].includes(key)) state.page='sources'
   if(key==='missing') Object.assign(state,{page:'discover',missing:'friends',level:0})
   if(key==='clip') Object.assign(state,{page:'notes',clip:7,notes:1})
   if(key==='answer') state.page='review'
-  if(key==='series'||key==='next') currentEp.sev=13
+  if(key==='series'||key==='next') selectEpisode('sev',13)
   if(key==='compact') state.page='home'
   if(key==='empty'||key==='search') {
     state.page='search'
@@ -574,7 +601,7 @@ function loadBoard(key) {
       time:key==='next'?duration(id)-8:2892})
   }
   render(0)
-  if(['versions','filter','local','add','missing','clip'].includes(key)) modal(key)
+  if(['versions','filter','failed','add','missing','clip'].includes(key)) modal(key)
 }
 document.addEventListener('click',e=>{
   const target=e.target.closest('[data-a]')
@@ -594,7 +621,7 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{if(e.target.type==='range') seek(Number(e.target.value))})
 document.addEventListener('keydown',e=>{
   if(e.isComposing||overlay.open) return
-  if(e.key==='Escape'&&(stack.length||['search','detail','review','player','system'].includes(state.page))) {e.preventDefault();return back()}
+  if(e.key==='Escape'&&(stack.length||['search','detail','review','player','system','brand'].includes(state.page))) {e.preventDefault();return back()}
   if(e.target.matches('input,select')) return
   if(e.key.toLowerCase()==='k'&&(e.metaKey||e.ctrlKey)&&state.page!=='player') {e.preventDefault();go('search')}
   if(e.key.toLowerCase()==='g'&&!e.metaKey&&!e.ctrlKey) modal('guide')
