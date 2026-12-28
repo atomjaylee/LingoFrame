@@ -9,7 +9,19 @@ struct PlayerVideoInfo {
     let codec: String?
     let frameRate: String?
     let range: MediaSummary.DynamicRange?
-    let audio: String?
+    let audio: Audio?
+
+    struct Audio: Equatable {
+        enum Format: String {
+            case atmos = "杜比全景声", digital = "Dolby Digital", digitalPlus = "Dolby Digital+"
+            case trueHD = "Dolby TrueHD", dts = "DTS", dtsX = "DTS:X"
+        }
+
+        let format: Format
+        var channels: String?
+
+        var title: String { [format.rawValue, channels].compactMap { $0 }.joined(separator: " ") }
+    }
 
     static func readSpeed(_ bytesPerSecond: Double?) -> String? {
         guard let bytesPerSecond else { return nil }
@@ -19,7 +31,7 @@ struct PlayerVideoInfo {
     }
 
     var description: String {
-        [kind, resolution, codec, frameRate, range?.title, audio == "Dolby Atmos" ? "杜比全景声" : audio]
+        [kind, resolution, codec, frameRate, range?.title, audio?.title]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -51,7 +63,7 @@ struct PlayerVideoInfo {
 
     init(kind: EmbyItem.Kind?, source: MediaSourceInfo?, disc: Bool = false, bluRay: Bool = false,
          fileExtension: String? = nil, size: CGSize = .zero, audioID: Int? = nil,
-         nativeRange: MediaSummary.DynamicRange? = nil, nativeAudio: String? = nil, nativeCodec: String? = nil,
+         nativeRange: MediaSummary.DynamicRange? = nil, nativeAudio: Audio? = nil, nativeCodec: String? = nil,
          nativeFrameRate: Double? = nil) {
         let format = (source?.container ?? fileExtension)?.uppercased()
         if disc {
@@ -96,24 +108,24 @@ struct PlayerVideoInfo {
         let serverAudio = stream.flatMap {
             Self.audioFormat(codec: $0.codec, channels: $0.channels, labels: [$0.profile, $0.title, $0.displayTitle])
         }
-        if disc || nativeAudio == "Dolby Atmos" || nativeAudio == "DTS:X" { audio = nativeAudio }
+        if disc || nativeAudio?.format == .atmos || nativeAudio?.format == .dtsX { audio = nativeAudio }
         else { audio = serverAudio ?? nativeAudio }
     }
 
     private static func audioFormat(codec: String?, channels: Int?, atmos: Bool = false, dtsX: Bool = false,
-                                    labels: [String?]) -> String? {
+                                    labels: [String?]) -> Audio? {
         let text = labels.compactMap { $0 }.joined(separator: " ").lowercased()
-        if atmos || text.contains("atmos") || text.contains("全景声") { return "Dolby Atmos" }
-        if dtsX || text.contains("dts:x") || text.contains("dts-x") { return "DTS:X" }
-        let name: String
+        if atmos || text.contains("atmos") || text.contains("全景声") { return Audio(format: .atmos) }
+        if dtsX || text.contains("dts:x") || text.contains("dts-x") { return Audio(format: .dtsX) }
+        let format: Audio.Format
         switch codec?.lowercased() {
-        case "truehd": name = "TrueHD"
-        case "ac3": name = "DD"
-        case "eac3": name = "DD+"
-        case "dts", "dca": name = "DTS"
+        case "truehd": format = .trueHD
+        case "ac3": format = .digital
+        case "eac3": format = .digitalPlus
+        case "dts", "dca": format = .dts
         default: return nil
         }
-        return name + (channels == 8 ? " 7.1" : channels == 6 ? " 5.1" : "")
+        return Audio(format: format, channels: channels == 8 ? "7.1" : channels == 6 ? "5.1" : nil)
     }
 }
 
@@ -122,7 +134,8 @@ extension MediaSummary.DynamicRange {
     var logo: (asset: String, size: CGSize)? {
         switch self {
         case .dolbyVision: ("DolbyVision", CGSize(width: 81, height: 12))
-        case .hdr10Plus: ("HDR10Plus", CGSize(width: 63, height: 14))
+        case .hdr10Plus: ("HDR10Plus", CGSize(width: 45, height: 16))
+        case .hdr10: ("HDR10", CGSize(width: 45, height: 16))
         default: nil
         }
     }

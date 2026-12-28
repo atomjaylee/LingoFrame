@@ -589,12 +589,27 @@ private struct PlayerTitle: View {
             let video = info.videoLine
             if !video.isEmpty { Text(video).monospacedDigit() }
             if let range = info.range { RangeMark(range: range) }
-            if let audio = info.audio {
-                Text(compact && audio == "Dolby Atmos" ? "Atmos" : audio).fontWeight(.semibold)
-            }
+            if let audio = info.audio { audioMark(audio) }
         }
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(.white.opacity(0.88))
+    }
+
+    @ViewBuilder private func audioMark(_ audio: PlayerVideoInfo.Audio) -> some View {
+        switch audio.format {
+        case .atmos:
+            Image("DolbyAtmos").renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 85, height: 12)
+        case .digital, .digitalPlus, .trueHD:
+            HStack(spacing: 3) {
+                Image("DolbySymbol").renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 13, height: 9)
+                Text(audio.format.rawValue).font(.system(size: 10.5, weight: .medium))
+            }
+            if let channels = audio.channels { Text(channels).monospacedDigit() }
+        case .dts, .dtsX:
+            Text(audio.title).fontWeight(.semibold)
+        }
     }
 
     @ViewBuilder private func feedback(_ adjustment: PlaybackAdjustment) -> some View {

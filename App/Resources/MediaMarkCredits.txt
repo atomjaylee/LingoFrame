@@ -1,15 +1,19 @@
 Pixon 媒体格式标识
 
-Dolby Vision
+Dolby Vision 与双 D 图形
 来源  Wikimedia Commons, Dolby Vision (logo).svg
 https://commons.wikimedia.org/wiki/File:Dolby_Vision_(logo).svg
+双 D 图形取自同一标识，与 Dolby Digital、Dolby Digital+ 和 Dolby TrueHD 名称横向排列。
+排版参考  https://github.com/skoruppa/player-badges
 
-HDR10+
-作者  Samsung Group
-来源  Wikimedia Commons, HDR10+ Logo.svg
-https://commons.wikimedia.org/wiki/File:HDR10%2B_Logo.svg
-许可  Creative Commons Attribution-ShareAlike 4.0 International
-https://creativecommons.org/licenses/by-sa/4.0/
-标识在界面中以单色显示，单色标识沿用相同许可。
+Dolby Atmos
+来源  Wikimedia Commons, Dolby Atmos (logo).svg
+https://commons.wikimedia.org/wiki/File:Dolby_Atmos_(logo).svg
+
+HDR10 与 HDR10+
+作者  Premeditated
+来源  Wikimedia Commons
+https://commons.wikimedia.org/wiki/File:HDR_10_logo_(black).svg
+https://commons.wikimedia.org/wiki/File:HDR_10_plus_logo_(black).svg
 
 标识用于呈现片源信息。商标归各自所有者。
