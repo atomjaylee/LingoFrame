@@ -5,13 +5,14 @@ import SwiftUI
 struct PixonSegmentLabel: View {
     let title: String
     let active: Bool
+    var showsHighlight = true
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Text(title).font(.system(size: 13, weight: active ? .medium : .regular))
             .lineLimit(1).foregroundStyle(active ? Pixon.text : Pixon.muted)
             .padding(.horizontal, 14).frame(height: 26)
-            .background(active ? (scheme == .light ? Color.white : Pixon.hover) : .clear,
+            .background(active && showsHighlight ? (scheme == .light ? Color.white : Pixon.hover) : .clear,
                         in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
     }
