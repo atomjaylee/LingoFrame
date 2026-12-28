@@ -524,8 +524,8 @@ private struct PlayerInfoBar: View {
         let engine = session.engine
         let adjustment = session.adjustment
         let transition: AnyTransition = reduceMotion ? .opacity : .push(from: .bottom)
-        VStack(spacing: 6) {
-            HStack(spacing: 14) {
+        VStack(spacing: 2) {
+            HStack(spacing: 12) {
                 CloseButton(window: window)
                 PlayerMark(session: session, visible: visible)
                     .id(artworkID)
@@ -543,7 +543,7 @@ private struct PlayerInfoBar: View {
                 // 文件名相对整个窗口居中，不随贴纸或速度的宽度移动。
                 let name = session.windowTitle
                 Text(verbatim: name)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: compact ? 13 : 14, weight: .semibold))
                     .truncationMode(.middle)
                     .help(name)
                     .frame(maxWidth: min(640, width * 0.54))
@@ -571,7 +571,8 @@ private struct PlayerInfoBar: View {
             .frame(height: 16).clipped()
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: adjustment)
         }
-        .frame(height: Self.height, alignment: .bottom)
+        .padding(.top, 12)
+        .frame(height: Self.height, alignment: .top)
         .padding(.horizontal, compact ? 16 : 22)
         .lineLimit(1)
         .shadow(color: .black.opacity(0.72), radius: 3, y: 1)
@@ -591,7 +592,7 @@ private struct PlayerInfoBar: View {
             if let audio = info.audio { audioMark(audio) }
         }
         .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(.white.opacity(0.88))
+        .foregroundStyle(.white.opacity(0.82))
     }
 
     @ViewBuilder private func audioMark(_ audio: PlayerVideoInfo.Audio) -> some View {
@@ -1139,7 +1140,7 @@ private struct ControlBar: View {
                     if session.hasDiscMenu { discControls }
                     Spacer()
                 }
-                HStack(spacing: compact ? 4 : 7) {
+                HStack(spacing: compact ? 4 : 8) {
                     if isEpisode {
                         icon("backward.end.fill", size: 14, label: "上一集") {
                             if let prev = session.previousItem { Task { await session.play(itemID: prev.id, resume: true) } }
@@ -1188,7 +1189,7 @@ private struct ControlBar: View {
         .padding(.top, 1)
         .padding(.bottom, 5)
         .frame(maxWidth: width)
-        .playerSurface(radius: 12)
+        .playerSurface(radius: 14)
         .padding(.horizontal, 16)
     }
 
@@ -1524,6 +1525,7 @@ private struct TimeText: View {
         Text(TimeFormat.clock(showsDuration ? engine.duration : engine.currentTime))
             .font(.system(size: 12, weight: .medium))
             .monospacedDigit()
+            .foregroundStyle(showsDuration ? Pixon.muted : Pixon.text)
             .frame(width: 56, alignment: showsDuration ? .trailing : .leading)
     }
 }
