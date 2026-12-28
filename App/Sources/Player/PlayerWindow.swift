@@ -256,7 +256,8 @@ private struct PlayerScreen: View {
             window.isMovableByWindowBackground = false
             // 标题栏跟播放画面一样用深色。
             window.appearance = NSAppearance(named: .darkAqua)
-            keyMonitor.start(window: window) { chord in
+            window.acceptsMouseMovedEvents = true
+            keyMonitor.start(window: window, mouseMoved: pointerMoved) { chord in
                 if let menu = session.discMenu {
                     switch chord {
                     case KeyChord("escape"): menu.dismiss()
@@ -293,7 +294,7 @@ private struct PlayerScreen: View {
         }
         .onChange(of: showsEpisodes) { _, _ in poke() }
         .onChange(of: isScrubbing) { _, dragging in
-            if !dragging && !mouseInside { scheduleHide(after: session.engine.state == .paused ? 3.5 : 0.24) }
+            if !dragging { scheduleHide(after: mouseInside ? 1.1 : 0.04) }
         }
         .onChange(of: session.item?.kind == .episode) { _, isEpisode in
             if !isEpisode { showsEpisodes = false }
@@ -324,7 +325,7 @@ private struct PlayerScreen: View {
         let drawerWidth = min(360, windowWidth / 2)
         let drawerInset = showsEpisodes ? drawerWidth : 0
         let showControls = controlsVisible && !showsEpisodes
-        let fade: Animation = showControls ? .easeOut(duration: 0.24) : .easeInOut(duration: 0.36)
+        let fade: Animation = showControls ? .easeOut(duration: 0.09) : .easeInOut(duration: 0.14)
         return ZStack {
             // 单击只唤出控制栏，双击播放/暂停；按钮自己处理点击。
             Color.clear
@@ -401,14 +402,8 @@ private struct PlayerScreen: View {
                 Spacer(minLength: 0)
                 ControlBar(session: session, isScrubbing: $isScrubbing, showsEpisodes: $showsEpisodes,
                            window: window, windowWidth: windowWidth)
-                    // 位移和淡化共用同一条曲线，悬停区域和字幕留在原位。
-                    .offset(y: showControls || reduceMotion ? 0 : 8)
-                    .opacity(showControls ? 1 : 0)
-                    .animation(fade, value: showControls)
-                    .onHover {
-                        overControls = $0
-                        if $0 { hideTask?.cancel() } else { scheduleHide(after: 0.7) }
-                    }
+                    .animation(fade) { $0.opacity(showControls ? 1 : 0) }
+                    .onHover(perform: hoverControls)
                     .padding(.bottom, 10)
             }
             .allowsHitTesting(showControls)
@@ -419,7 +414,7 @@ private struct PlayerScreen: View {
                     .id(next.id)
                     .onHover { inside in
                         overNextEpisode = inside
-                        if inside { hideTask?.cancel() } else { scheduleHide(after: 0.7) }
+                        if inside { hideTask?.cancel() } else if mouseInside { scheduleHide(after: 0.45) }
                     }
                     .onDisappear { overNextEpisode = false }
                     // 避开底部字幕和时间预览，取消后留下的手动接播按钮也在同一位置。
@@ -432,19 +427,25 @@ private struct PlayerScreen: View {
         .animation(.easeOut(duration: 0.15), value: session.hud)
         .animation(.easeOut(duration: 0.15), value: session.seekFeedback)
         .contentShape(Rectangle())
-        .onContinuousHover { phase in
+        .onHover { inside in
             // 拖动边缘时鼠标反复跨过窗口边界，保持控制栏和上下渐变的可见状态。
             guard window?.inLiveResize != true else { return }
-            switch phase {
-            case .active:
-                mouseInside = true
-                if !overNextEpisode { poke() }
-            case .ended:
+            mouseInside = inside
+            if inside {
+                pointerMoved()
+            } else {
                 // 鼠标移出画面：控制条淡出（正在拖进度条时保留）。
-                mouseInside = false
-                scheduleHide(after: 0.24)
+                overControls = false
+                scheduleHide(after: 0.04)
             }
         }
+    }
+
+    private func pointerMoved() {
+        guard window?.inLiveResize != true, session.discMenu == nil, !session.openingDiscMenu,
+              !overNextEpisode, !showsEpisodes else { return }
+        mouseInside = true
+        poke()
     }
 
     private func episodesDrawer(width: CGFloat) -> some View {
@@ -468,11 +469,16 @@ private struct PlayerScreen: View {
         .allowsHitTesting(showsEpisodes && session.item?.kind == .episode)
     }
 
-    /// 暂停时多留一点时间核对落点，播放中鼠标停稳后再淡出。
-    /// 鼠标停在控制面板上时不隐藏；暂停时只要鼠标还在画面上也不隐藏。字幕一直显示。
+    private func hoverControls(_ inside: Bool) {
+        overControls = inside
+        if inside { hideTask?.cancel() }
+        else if mouseInside { scheduleHide(after: 0.45) }
+    }
+
     private func poke() {
         if !controlsVisible { controlsVisible = true }
-        scheduleHide(after: session.engine.state == .paused ? 3.5 : 1.6)
+        guard !overControls, !menuTracking, !isScrubbing, !showsEpisodes else { return }
+        scheduleHide(after: session.engine.state == .paused ? 2.5 : 1.1)
     }
 
     private func scheduleHide(after seconds: Double) {
@@ -481,7 +487,7 @@ private struct PlayerScreen: View {
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, window?.inLiveResize != true, !isScrubbing, !menuTracking, !showsEpisodes else { return }
             if mouseInside {
-                guard session.engine.state == .playing, !overControls else { return }
+                guard session.engine.state == .playing, !overControls, !overNextEpisode else { return }
                 controlsVisible = false
                 NSCursor.setHiddenUntilMouseMoves(true)
             } else {
@@ -979,7 +985,7 @@ private struct CloseButton: View {
 /// 经典双行控制器：上排进度，下排音量、居中播放和右侧设置。
 private struct ControlBar: View {
     // 两排控件、时间气泡和留白都不参与拖窗，控制栏淡入淡出时边界保持不变。
-    static let reservedHeight: CGFloat = 114
+    static let reservedHeight: CGFloat = 96
 
     let session: PlaybackSession
     @Binding var isScrubbing: Bool
@@ -987,101 +993,91 @@ private struct ControlBar: View {
     let window: NSWindow?
     let windowWidth: CGFloat
     @Environment(\.openWindow) private var openWindow
-    @State private var speedHovered = false
 
     private var engine: NativePlayerEngine { session.engine }
 
     var body: some View {
         let isEpisode = session.item?.kind == .episode
-        // 剧集和原盘要额外容纳上下集、章节和菜单，缩到最小窗口也不挤占居中的播放键。
-        let extraControls = isEpisode || session.hasDiscMenu
-        let minimum: CGFloat = extraControls ? 688 : 576
-        let width = min(780, max(minimum, (windowWidth * 0.70).rounded()))
-        VStack(spacing: 2) {
-            HStack(spacing: 14) {
+        let width = min(664, max(isEpisode ? 600 : 528, (windowWidth * 0.62).rounded()))
+        let compact = width < 640
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
                 TimeText(engine: engine, showsDuration: false)
                 Scrubber(session: session, isScrubbing: $isScrubbing)
                 TimeText(engine: engine, showsDuration: true)
             }
-            GeometryReader { geometry in
-                let compact = geometry.size.width < 720
-                let leadingDiscControls = isEpisode && session.hasDiscMenu
-                ZStack {
-                    HStack(spacing: 6) {
-                        PlayerControlButton(image: Image(systemName: engine.isMuted ? "speaker.slash.fill" : engine.volume == 0 ? "speaker.fill" : "speaker.wave.2.fill"),
-                                            size: 16, label: engine.isMuted ? "取消静音" : "静音") {
-                            session.toggleMute()
-                        }
-                        ThinSlider(value: Binding(get: { engine.isMuted ? 0 : Double(engine.volume) },
-                                                  set: { session.setVolume(Float($0)) }))
-                            .frame(width: compact ? 70 : 120)
-                            .accessibilityElement()
-                            .accessibilityLabel("音量")
-                            .accessibilityValue(engine.isMuted ? "已静音" : "\(Int((engine.volume * 100).rounded()))%")
-                            .accessibilityAdjustableAction { direction in
-                                let volume = engine.isMuted ? 0 : engine.volume
-                                switch direction {
-                                case .increment: session.setVolume(volume + 0.05)
-                                case .decrement: session.setVolume(volume - 0.05)
-                                @unknown default: break
-                                }
-                            }
-                        if leadingDiscControls { discControls }
-                        Spacer()
+            ZStack {
+                HStack(spacing: 7) {
+                    PlayerControlButton(image: Image(systemName: engine.isMuted ? "speaker.slash.fill" : engine.volume == 0 ? "speaker.fill" : "speaker.wave.2.fill"),
+                                        size: 14, label: engine.isMuted ? "取消静音" : "静音") {
+                        session.toggleMute()
                     }
-                    HStack(spacing: compact ? 4 : 10) {
-                        if isEpisode {
-                            icon("backward.end.fill", size: 17, label: "上一集") {
-                                if let prev = session.previousItem { Task { await session.play(itemID: prev.id, resume: true) } }
+                    ThinSlider(value: Binding(get: { engine.isMuted ? 0 : Double(engine.volume) },
+                                              set: { session.setVolume(Float($0)) }))
+                        .frame(width: compact || session.hasDiscMenu ? 60 : 84)
+                        .accessibilityElement()
+                        .accessibilityLabel("音量")
+                        .accessibilityValue(engine.isMuted ? "已静音" : "\(Int((engine.volume * 100).rounded()))%")
+                        .accessibilityAdjustableAction { direction in
+                            let volume = engine.isMuted ? 0 : engine.volume
+                            switch direction {
+                            case .increment: session.setVolume(volume + 0.05)
+                            case .decrement: session.setVolume(volume - 0.05)
+                            @unknown default: break
                             }
-                            .disabled(session.previousItem == nil)
-                            .opacity(session.previousItem == nil ? 0.35 : 1)
                         }
-                        icon("gobackward.10", size: 20, label: "后退 10 秒（⇧←）") { session.seek(by: -10) }
-                        PlayerControlButton(image: Image(systemName: engine.state == .playing ? "pause.fill" : "play.fill"), size: 17,
-                                            label: engine.state == .playing ? "暂停（空格）" : "播放（空格）",
-                                            prominent: true) { session.togglePlay() }
-                        icon("goforward.10", size: 20, label: "前进 10 秒（⇧→）") { session.seek(by: 10) }
-                        if isEpisode {
-                            icon("forward.end.fill", size: 17, label: "下一集") {
-                                if let next = session.nextItem { Task { await session.play(itemID: next.id, resume: true) } }
-                            }
-                            .disabled(session.nextItem == nil)
-                            .opacity(session.nextItem == nil ? 0.35 : 1)
+                    speedMenu.padding(.leading, 3)
+                    if session.hasDiscMenu { discControls }
+                    Spacer()
+                }
+                HStack(spacing: compact ? 4 : 7) {
+                    if isEpisode {
+                        icon("backward.end.fill", size: 14, label: "上一集") {
+                            if let prev = session.previousItem { Task { await session.play(itemID: prev.id, resume: true) } }
                         }
+                        .disabled(session.previousItem == nil)
+                        .opacity(session.previousItem == nil ? 0.35 : 1)
                     }
-                    HStack(spacing: compact ? 2 : 4) {
-                        Spacer()
-                        if !leadingDiscControls { discControls }
-                        speedMenu(compact: compact || extraControls)
-                        if !compact { separator }
-                        if !engine.audioOptions.isEmpty { audioTrackMenu }
-                        if !engine.subtitleOptions.isEmpty { subtitleTrackMenu }
-                        if !compact { separator }
-                        let fullScreen = window?.styleMask.contains(.fullScreen) == true
-                        icon(fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", size: 16,
-                             label: fullScreen ? "退出全屏（回车）" : "全屏（回车）") {
-                            window?.toggleFullScreen(nil)
+                    icon("gobackward.10", size: 17, label: "后退 10 秒（⇧←）") { session.seek(by: -10) }
+                    PlayerControlButton(image: Image(systemName: engine.state == .playing ? "pause.fill" : "play.fill"), size: 14,
+                                        label: engine.state == .playing ? "暂停（空格）" : "播放（空格）",
+                                        prominent: true) { session.togglePlay() }
+                    icon("goforward.10", size: 17, label: "前进 10 秒（⇧→）") { session.seek(by: 10) }
+                    if isEpisode {
+                        icon("forward.end.fill", size: 14, label: "下一集") {
+                            if let next = session.nextItem { Task { await session.play(itemID: next.id, resume: true) } }
                         }
-                        if session.hasEnglishSubtitle {
-                            PlayerControlButton(image: Image(systemName: "translate"), size: 15, label: "打开字幕与学习") {
-                                openWindow(id: WorkspaceWindows.floatingPanel, value: PanelIDs.transcript)
-                            }
-                        }
-                        if isEpisode, !session.siblings.isEmpty {
-                            PlayerControlButton(image: Image("EpisodePlaylist"), size: 17, label: "选集") {
-                                showsEpisodes.toggle()
-                            }
-                        }
+                        .disabled(session.nextItem == nil)
+                        .opacity(session.nextItem == nil ? 0.35 : 1)
                     }
                 }
-                .frame(height: 44)
+                HStack(spacing: compact ? 2 : 4) {
+                    Spacer()
+                    if !engine.audioOptions.isEmpty { audioTrackMenu }
+                    if !engine.subtitleOptions.isEmpty { subtitleTrackMenu }
+                    if session.hasEnglishSubtitle {
+                        Button { openWindow(id: WorkspaceWindows.floatingPanel, value: PanelIDs.transcript) } label: {
+                            ControlLabel(title: "学习")
+                        }
+                        .buttonStyle(ClickablePlainButtonStyle())
+                        .help("打开字幕与学习")
+                    }
+                    if isEpisode, !session.siblings.isEmpty {
+                        Button { showsEpisodes.toggle() } label: { ControlLabel(title: "选集") }
+                            .buttonStyle(ClickablePlainButtonStyle())
+                    }
+                    let fullScreen = window?.styleMask.contains(.fullScreen) == true
+                    icon(fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", size: 14,
+                         label: fullScreen ? "退出全屏（回车）" : "全屏（回车）") {
+                        window?.toggleFullScreen(nil)
+                    }
+                }
             }
-            .frame(height: 44)
+            .frame(height: 36)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 7)
+        .padding(.horizontal, 14)
+        .padding(.top, 1)
+        .padding(.bottom, 5)
         .frame(maxWidth: width)
         .playerSurface(radius: 12)
         .padding(.horizontal, 16)
@@ -1091,26 +1087,11 @@ private struct ControlBar: View {
         PlayerControlButton(image: Image(systemName: name), size: size, label: label, action: action)
     }
 
-    private var separator: some View {
-        Rectangle().fill(Pixon.line).frame(width: 1, height: 16)
-    }
-
-    private func speedMenu(compact: Bool) -> some View {
+    private var speedMenu: some View {
         Menu { rateOptions } label: {
-            HStack(spacing: 5) {
-                Text(engine.rate == engine.rate.rounded() ? String(format: "%.1f×", engine.rate)
-                     : String(format: "%g×", engine.rate))
-                    .monospacedDigit()
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-            }
-            .font(.system(size: 12, weight: .medium))
-            .frame(width: compact ? 46 : 64, height: 34)
-            .background(speedHovered ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+            ControlLabel(title: String(format: "%g×", engine.rate), width: 44)
         }
         .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden).fixedSize()
-        .onHover { speedHovered = $0 }
-        .hoverTransition(value: speedHovered)
         .help("播放速度（[ 和 ] 调速度）")
         .accessibilityLabel("播放速度")
     }
@@ -1125,16 +1106,10 @@ private struct ControlBar: View {
     }
 
     @ViewBuilder private var discControls: some View {
-        if session.hasDiscMenu {
-            if engine.discTitles.count > 1 || engine.discChapters.count > 1 { discTitleMenu }
-            icon("opticaldisc", size: 18, label: "原盘菜单") { session.openDiscMenu() }
-                .disabled(!engine.state.isActive)
-        }
-    }
-
-    private var discTitleMenu: some View {
-        Menu {
-            if engine.discTitles.count > 1 {
+        if engine.discTitles.count > 1 {
+            Menu {
+                Button("打开原盘菜单") { session.openDiscMenu() }
+                Divider()
                 Picker("标题", selection: Binding<Int?>(
                     get: { engine.selectedDiscTitleID },
                     set: { if let id = $0 { session.selectDiscTitle(id) } }
@@ -1146,23 +1121,18 @@ private struct ControlBar: View {
                     }
                 }
                 .pickerStyle(.inline)
+            } label: {
+                ControlLabel(title: "原盘")
             }
-            if engine.discChapters.count > 1 {
-                Menu("章节") {
-                    ForEach(engine.discChapters) { chapter in
-                        Button("第 \(chapter.id + 1) 章  \(Self.clock(chapter.start))") {
-                            engine.selectDiscChapter(chapter.id)
-                        }
-                    }
-                }
-            }
-        } label: {
-            HoverControlIcon(systemName: "list.and.film", size: 16)
+            .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden).fixedSize()
+            .disabled(!engine.state.isActive)
+            .help("原盘菜单与标题")
+        } else {
+            Button { session.openDiscMenu() } label: { ControlLabel(title: "原盘") }
+                .buttonStyle(ClickablePlainButtonStyle())
+                .disabled(!engine.state.isActive)
+                .help("打开原盘菜单")
         }
-        .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden).fixedSize()
-        .disabled(!engine.state.isActive)
-        .help("原盘标题与章节")
-        .accessibilityLabel("原盘标题与章节")
     }
 
     private static func clock(_ seconds: Double) -> String {
@@ -1184,7 +1154,7 @@ private struct ControlBar: View {
 
     private var audioTrackMenu: some View {
         Menu { audioOptions } label: {
-            HoverControlIcon(systemName: "waveform", size: 16)
+            ControlLabel(title: "音轨")
         }
         .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden).fixedSize()
         .help("当前音轨：" + (engine.audioOptions.first { $0.id == engine.selectedAudioID }?.title ?? "未选择"))
@@ -1223,7 +1193,7 @@ private struct ControlBar: View {
                 .pickerStyle(.inline)
             }
         } label: {
-            HoverControlIcon(systemName: "captions.bubble", size: 16)
+            ControlLabel(title: "字幕")
         }
         .menuStyle(.button).buttonStyle(.plain).clickablePointer().menuIndicator(.hidden).fixedSize()
         .help("当前字幕：" + (engine.subtitleOptions.first { $0.id == currentSubtitleID }?.title ?? "关闭"))
@@ -1246,7 +1216,7 @@ private struct PlayerControlButton: View {
             image
                 .font(.system(size: size, weight: .medium))
                 .foregroundStyle(prominent ? Pixon.onPrimaryButton : Pixon.text)
-                .frame(width: prominent ? 42 : 34, height: prominent ? 42 : 34)
+                .frame(width: prominent ? 36 : 30, height: prominent ? 36 : 30)
                 .background {
                     if prominent {
                         Circle().fill(Pixon.primaryButton.opacity(hovering ? 0.85 : 1)).padding(2)
@@ -1265,15 +1235,16 @@ private struct PlayerControlButton: View {
     }
 }
 
-private struct HoverControlIcon: View {
-    let systemName: String
-    let size: Double
+private struct ControlLabel: View {
+    let title: String
+    var width: CGFloat = 34
     @State private var hovering = false
 
     var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: size, weight: .medium))
-            .frame(width: 34, height: 34)
+        Text(title)
+            .font(.system(size: 12, weight: .medium)).monospacedDigit()
+            .lineLimit(1)
+            .frame(width: width, height: 30)
             .foregroundStyle(Pixon.text)
             .background(hovering ? Pixon.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
@@ -1292,8 +1263,8 @@ private struct ThinSlider: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.22)).frame(height: 3)
                 Capsule().fill(Pixon.text).frame(width: max(3, geo.size.width * v), height: 3)
-                Circle().fill(Pixon.text).frame(width: 12, height: 12)
-                    .offset(x: geo.size.width * v - 6)
+                Circle().fill(Pixon.text).frame(width: 10, height: 10)
+                    .offset(x: geo.size.width * v - 5)
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -1344,7 +1315,7 @@ private struct Scrubber: View {
             let playhead = width * CGFloat(played)
             let expanded = hoverPosition != nil || isScrubbing
             let trackHeight: CGFloat = expanded ? 5 : 3
-            let thumbRadius: CGFloat = expanded ? 7 : 5.5
+            let thumbRadius: CGFloat = expanded ? 6 : 4.5
             ZStack(alignment: .leading) {
                 // 不透出影片底色，亮场和暗场都能区分已播放、已缓存和未读区域。
                 Capsule().fill(Color(white: 0.30)).frame(height: trackHeight)
@@ -1410,7 +1381,7 @@ private struct Scrubber: View {
                     }
                 })
         }
-        .frame(height: 30)
+        .frame(height: 26)
         .allowsWindowActivationEvents()
         .onDisappear {
             seekTask?.cancel()
@@ -1444,6 +1415,6 @@ private struct TimeText: View {
         Text(TimeFormat.clock(showsDuration ? engine.duration : engine.currentTime))
             .font(.system(size: 12, weight: .medium))
             .monospacedDigit()
-            .frame(width: 60, alignment: showsDuration ? .trailing : .leading)
+            .frame(width: 56, alignment: showsDuration ? .trailing : .leading)
     }
 }

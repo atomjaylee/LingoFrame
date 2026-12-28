@@ -92,20 +92,25 @@ extension KeyChord {
     }
 }
 
-/// 监听某个窗口的按键。用 AppKit 的本地事件监听而不是 SwiftUI 的 keyboardShortcut，
-/// 因为快捷键要能在运行时由用户修改。
+/// 只监听指定窗口的输入，支持运行时修改快捷键和唤醒隐藏的播放控制条。
 @MainActor
 final class KeyMonitor {
     private var token: Any?
 
-    func start(window: NSWindow, handler: @escaping @MainActor (KeyChord) -> Bool) {
+    func start(window: NSWindow, mouseMoved: (@MainActor () -> Void)? = nil,
+               handler: @escaping @MainActor (KeyChord) -> Bool) {
         stop()
-        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak window] event in
+        let events: NSEvent.EventTypeMask = mouseMoved == nil ? .keyDown : [.keyDown, .mouseMoved]
+        token = NSEvent.addLocalMonitorForEvents(matching: events) { [weak window] event in
             // 本地事件监听总是在主线程回调；NSEvent 不是 Sendable，只在这个回调里使用。
             nonisolated(unsafe) let event = event
             let handled = MainActor.assumeIsolated {
-                // 只处理本窗口的按键；正在输入文字时不拦截。
-                guard let window, event.window === window, !(window.firstResponder is NSText) else { return false }
+                guard let window, event.window === window else { return false }
+                if event.type == .mouseMoved {
+                    mouseMoved?()
+                    return false
+                }
+                guard !(window.firstResponder is NSText) else { return false }
                 return handler(KeyChord(event: event))
             }
             return handled ? nil : event
