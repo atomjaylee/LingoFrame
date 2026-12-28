@@ -23,6 +23,20 @@ struct PlayerVideoInfo {
         var title: String { [format.rawValue, channels].compactMap { $0 }.joined(separator: " ") }
     }
 
+    /// 播放接口可能省略路径。只用同一版本补全，绝不从播放直链拼标题。
+    static func fileName(for item: EmbyItem, source: MediaSourceInfo) -> String? {
+        let detail = item.mediaSources?.first { $0.id == source.id }
+        for value in [source.path, detail?.path, source.name, detail?.name] {
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { continue }
+            let path = value.contains("://") ? URLComponents(string: value)?.path : value.components(separatedBy: "?").first
+            guard let name = path?.components(separatedBy: CharacterSet(charactersIn: "/\\")).last else { continue }
+            // Emby 也会把「4K HEVC · DD+ 5.1」用作版本名。
+            let ext = (name as NSString).pathExtension
+            if ext.contains(where: \.isLetter), ext.allSatisfy({ $0.isLetter || $0.isNumber }) { return name }
+        }
+        return nil
+    }
+
     static func readSpeed(_ bytesPerSecond: Double?) -> String? {
         guard let bytesPerSecond else { return nil }
         if bytesPerSecond == 0 { return "0 MB/s" }

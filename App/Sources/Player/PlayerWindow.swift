@@ -146,14 +146,10 @@ extension PlaybackSession {
         item?.cardTitle ?? localURL?.deletingPathExtension().lastPathComponent ?? ""
     }
 
-    /// 窗口标题，照 Infuse：「黄石 - 第 1 季 · 第 1 集 - 拂晓」，电影就是片名。
     var windowTitle: String {
-        guard let item, item.kind == .episode else { return title }
-        var parts = [item.seriesName ?? title]
-        let numbers = [item.parentIndexNumber.map { "第 \($0) 季" }, item.indexNumber.map { "第 \($0) 集" }].compactMap { $0 }
-        if !numbers.isEmpty { parts.append(numbers.joined(separator: " · ")) }
-        if let name = item.name, !name.isEmpty { parts.append(name) }
-        return parts.joined(separator: " - ")
+        guard let item else { return title }
+        if let stream, let name = PlayerVideoInfo.fileName(for: item, source: stream.mediaSource) { return name }
+        return item.displayName
     }
 
     var subtitle: String? {
@@ -388,15 +384,28 @@ private struct PlayerScreen: View {
                 .padding(.bottom, ControlBar.reservedHeight)
                 .allowsHitTesting(false)
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
                     CloseButton(window: window)
                         .onHover(perform: hoverControls)
+                        .frame(height: 38)
                         .animation(fade) { $0.opacity(showControls ? 1 : 0) }
-                    PlayerTitle(session: session, compact: windowWidth < 960, visible: showTitle)
+                    PlayerInfoBar(session: session, compact: windowWidth < 960, visible: showTitle)
+                        .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
+                }
+                .overlay(alignment: .top) {
+                    // 以整个窗口为中心，两边都留出关闭按钮和最宽贴纸的位置。
+                    let name = session.windowTitle
+                    Text(verbatim: name)
+                        .font(.system(size: 14, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle)
+                        .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
+                        .help(name)
+                        .frame(height: 38)
+                        .padding(.horizontal, 140)
                         .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.top, 10)
                 Spacer(minLength: 0)
                 ControlBar(session: session, isScrubbing: $isScrubbing, showsEpisodes: $showsEpisodes,
                            window: window, windowWidth: windowWidth)
@@ -511,8 +520,8 @@ private extension View {
     }
 }
 
-/// 桌面窗口保留片名。操作时只替换第二行，不挡住画面和字幕。
-private struct PlayerTitle: View {
+/// 左侧贴纸和媒体信息、右侧加载速度都不参与标题定位。
+private struct PlayerInfoBar: View {
     let session: PlaybackSession
     let compact: Bool
     let visible: Bool
@@ -522,40 +531,39 @@ private struct PlayerTitle: View {
         let engine = session.engine
         let adjustment = session.adjustment
         let transition: AnyTransition = reduceMotion ? .identity : .push(from: .bottom)
-        HStack(spacing: 10) {
-            PlayerMark(session: session, visible: visible)
-                .id(artworkID)
-            VStack(alignment: .leading, spacing: 3) {
-                title
-                ZStack(alignment: .leading) {
-                    if let adjustment {
-                        feedback(adjustment)
-                            .foregroundStyle(Pixon.progress)
-                            .font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                            .contentTransition(reduceMotion ? .identity : .numericText())
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                PlayerMark(session: session, visible: visible)
+                    .id(artworkID)
+                Spacer(minLength: 0)
+                if session.stream != nil, let speed = PlayerVideoInfo.readSpeed(engine.sourceBytesPerSecond) {
+                    Text(speed).monospacedDigit()
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .fixedSize()
+                        .accessibilityLabel("片源读取速度，" + speed)
+                }
+            }
+            ZStack(alignment: .leading) {
+                if let adjustment {
+                    feedback(adjustment)
+                        .foregroundStyle(Pixon.progress)
+                        .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .transition(transition)
+                } else if engine.state.isActive || engine.state == .ended {
+                    let info = PlayerVideoInfo(session: session)
+                    if !info.description.isEmpty {
+                        videoInfo(info)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("片源规格，" + info.description)
                             .transition(transition)
-                    } else if engine.state.isActive || engine.state == .ended {
-                        let info = PlayerVideoInfo(session: session)
-                        if !info.description.isEmpty {
-                            videoInfo(info)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("片源规格，" + info.description)
-                                .transition(transition)
-                        }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 16).clipped()
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: adjustment)
             }
-
-            if session.stream != nil, let speed = PlayerVideoInfo.readSpeed(engine.sourceBytesPerSecond) {
-                Text(speed).monospacedDigit()
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .fixedSize()
-                    .accessibilityLabel("片源读取速度，" + speed)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 16).clipped()
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: adjustment)
         }
         .lineLimit(1)
         .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
@@ -565,23 +573,6 @@ private struct PlayerTitle: View {
     private var artworkID: String? {
         guard session.stream != nil, let server = session.serverID, let item = session.item else { return nil }
         return LibraryMatch.location(server, item.id)
-    }
-
-    private var title: some View {
-        ViewThatFits(in: .horizontal) {
-            Text(session.windowTitle).fixedSize()
-            if let episode = session.item?.episodeCode {
-                HStack(spacing: 8) {
-                    Text(session.title).truncationMode(.tail)
-                    Text(episode).monospacedDigit().fixedSize()
-                }
-            } else {
-                Text(session.windowTitle).truncationMode(.middle)
-            }
-        }
-        .font(.system(size: 15, weight: .semibold))
-        .accessibilityLabel(session.windowTitle)
-        .help(session.windowTitle)
     }
 
     private func videoInfo(_ info: PlayerVideoInfo) -> some View {

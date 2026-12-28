@@ -9,6 +9,37 @@ private func videoSource(_ attributes: String, container: String = "mkv") throws
     return try JSONDecoder().decode(MediaSourceInfo.self, from: data)
 }
 
+@Test func playingTitleUsesOnlyTheSelectedEmbyFileName() throws {
+    var episode = EmbyItem(id: "e", name: "单集标题", type: "Episode")
+    episode.seriesName = "剧名"
+    episode.indexNumber = 4
+    var other = try videoSource(#""codec":"h264""#)
+    other.path = "/Movies/其他版本.mkv"
+    var selected = other
+    selected.id = "selected"
+    selected.path = #"D:\剧集\繁星旅店.S02E04.4K WEB-DL.mkv"#
+    episode.mediaSources = [other, selected]
+    var source = selected
+    source.name = "4K HEVC"
+    source.path = nil
+    #expect(PlayerVideoInfo.fileName(for: episode, source: source) == "繁星旅店.S02E04.4K WEB-DL.mkv")
+    source.path = "/Volumes/Media/繁星旅店.S02E04.#1.mkv"
+    #expect(PlayerVideoInfo.fileName(for: episode, source: source) == "繁星旅店.S02E04.#1.mkv")
+    source.path = "https://media.example/Shows/Test%20Show.S02E04.mkv?part=1#preview"
+    #expect(PlayerVideoInfo.fileName(for: episode, source: source) == "Test Show.S02E04.mkv")
+    source.path = "/media/Show.S02E04.mkv?version=2"
+    #expect(PlayerVideoInfo.fileName(for: episode, source: source) == "Show.S02E04.mkv")
+    source.id = "unknown"
+    source.path = nil
+    source.name = "4K HEVC · DD+ 5.1"
+    #expect(PlayerVideoInfo.fileName(for: episode, source: source) == nil)
+    source.name = "Episode 04.mkv"
+    #expect(PlayerVideoInfo.fileName(for: episode, source: source) == "Episode 04.mkv")
+    source.name = nil
+    source.path = "https://media.example/play/123?part=1"
+    #expect(PlayerVideoInfo.fileName(for: episode, source: source) == nil)
+}
+
 @Test func playerReadSpeedDistinguishesNoSampleFromAnIdleSource() {
     #expect(PlayerVideoInfo.readSpeed(nil) == nil)
     #expect(PlayerVideoInfo.readSpeed(0) == "0 MB/s")
