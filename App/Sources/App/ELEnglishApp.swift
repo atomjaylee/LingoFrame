@@ -81,17 +81,11 @@ struct AppEnvironment: ViewModifier {
             .tint(theme.colors.ink.color)
             .foregroundStyle(theme.colors.ink.color)
             .preferredColorScheme(theme.colorScheme)
-            .modifier(ForcedColorScheme(scheme: theme.colorScheme))
+            // 始终保留同一棵视图，切回自动外观时沿用系统配色，不重置当前页。
+            .transformEnvironment(\.colorScheme) { scheme in
+                if let forced = theme.colorScheme { scheme = forced }
+            }
             .onChange(of: theme.id, initial: true) { model.applyAppearance() }
-    }
-}
-
-/// 主题指定了深色或浅色时，直接写进环境，保证令牌按主题的外观取值，不受窗口外观同步时机的影响。
-private struct ForcedColorScheme: ViewModifier {
-    let scheme: ColorScheme?
-
-    func body(content: Content) -> some View {
-        if let scheme { content.environment(\.colorScheme, scheme) } else { content }
     }
 }
 
