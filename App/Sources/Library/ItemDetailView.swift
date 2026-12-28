@@ -179,10 +179,17 @@ private struct EditionDetail: View {
                 Button("重新连接") { if let server { Task { await server.refresh() } } }
                     .buttonStyle(PixonButton(.primary, height: height))
             } else if let item = preheatItem {
-                HeroPlayButton(source: LibraryMatch(serverID: match.serverID, item: item), height: height)
+                let source = LibraryMatch(serverID: match.serverID, item: item)
+                let continuing = item.resumePositionSeconds != nil ||
+                    (item.kind == .episode && current?.item.id == item.id && !item.isPlayed) ||
+                    model.activeSession?.isWatching(serverID: match.serverID, itemID: item.id) == true
+                Button { source.play(in: model, openWindow: openWindow) } label: {
+                    Label(continuing ? "继续播放" : "播放", systemImage: "play.fill")
+                }
+                .buttonStyle(PixonButton(.primary, height: height, padding: 16))
                 if item.resumePositionSeconds != nil || item.isPlayed {
                     IconAction("arrow.counterclockwise", "从头播放", diameter: height, style: .glass) {
-                        LibraryMatch(serverID: match.serverID, item: item).play(in: model, openWindow: openWindow, resume: false)
+                        source.play(in: model, openWindow: openWindow, resume: false)
                     }
                 }
             } else if episodesFailed || errorMessage != nil {
