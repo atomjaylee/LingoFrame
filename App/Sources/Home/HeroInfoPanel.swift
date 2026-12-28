@@ -16,6 +16,7 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
     var nextURL: URL?
     var server: ServerConnection?
     var quality: MediaSummary?
+    var artworkColor: Binding<ArtworkColor?>?
     @ViewBuilder var actions: () -> Actions
     @ViewBuilder var pager: () -> Pager
     @Environment(\.libraryLayout) private var layout
@@ -43,7 +44,8 @@ struct HeroInfoPanel<Actions: View, Pager: View>: View {
         let small = style == .server || layout.height <= 720
         let isDetail = style == .detail
         ZStack(alignment: .bottomLeading) {
-            HeroBackdrop(urls: imageURLs, nextURL: nextURL, detail: isDetail, server: style == .server)
+            HeroBackdrop(urls: imageURLs, nextURL: nextURL, detail: isDetail, server: style == .server,
+                         artworkColor: artworkColor)
                 .id(artworkID)
             VStack(alignment: .leading, spacing: 0) {
                 if let original, !original.isEmpty, original.localizedCaseInsensitiveCompare(name) != .orderedSame {
@@ -254,6 +256,7 @@ struct HeroBackdrop: View {
     let nextURL: URL?
     let detail: Bool
     let server: Bool
+    var artworkColor: Binding<ArtworkColor?>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.libraryLayout) private var layout
@@ -329,9 +332,12 @@ struct HeroBackdrop: View {
                 if artwork?.url != candidate {
                     let focus = server ? await BackdropFocus.server.point(for: loaded.cgImage, url: candidate)
                                        : detail ? BackdropFocus.shared.cachedPoint(for: candidate) : nil
+                    // 直接从最终展示的图片取色，首选图失效时也能跟随备用图。
+                    let color = artworkColor == nil ? nil : await ImagePipeline.shared.dominantColor(in: loaded)
                     guard !Task.isCancelled else { return }
                     withAnimation(reduceMotion || artwork == nil ? nil : .easeInOut(duration: 0.18)) {
                         artwork = Artwork(url: candidate, image: loaded.cgImage, focus: focus)
+                        artworkColor?.wrappedValue = color
                     }
                 }
                 if server, let nextURL, let next = ImagePipeline.shared.cachedBackdrop(for: nextURL) {
@@ -342,6 +348,7 @@ struct HeroBackdrop: View {
                 return
             }
             artwork = nil
+            artworkColor?.wrappedValue = nil
         }
     }
 

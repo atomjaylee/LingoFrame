@@ -22,6 +22,13 @@ public struct ArtworkColor: Hashable, Sendable {
         self.blue = blue
     }
 
+    /// 保留海报的色相，限制饱和度和明度，让选中项沿用主题的反白文字。
+    public func selectionTint(dark: Bool) -> Color {
+        let sample = NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+        return Color(hue: sample.hueComponent, saturation: min(sample.saturationComponent, dark ? 0.45 : 0.76),
+                     brightness: dark ? 0.95 : 0.45)
+    }
+
     /// 页面底色：深色主题压暗到不抢内容，浅色主题提亮成同色相的淡色。
     public func pageTint(dark: Bool) -> Color {
         let ns = NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)

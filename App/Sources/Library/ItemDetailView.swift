@@ -29,6 +29,8 @@ private struct EditionDetail: View {
     @Environment(LibraryBrowser.self) private var browse
     @Environment(\.openWindow) private var openWindow
     @Environment(\.libraryLayout) private var layout
+    @Environment(\.colorScheme) private var scheme
+    @State private var artworkColor: ArtworkColor?
     @State private var info: TMDBTitle?
     @State private var metadataFinished = false
     @State private var full: EmbyItem?
@@ -205,7 +207,8 @@ private struct EditionDetail: View {
                              summary: metadata, description: info?.overview ?? emby?.overview,
                              artworkID: match?.id ?? title, imageURLs: images,
                              server: target.scoped || editions.count > 1 ? nil : server,
-                             quality: MediaSummary(source: mediaSources.first)) {
+                             quality: MediaSummary(source: mediaSources.first),
+                             artworkColor: isSeries ? $artworkColor : nil) {
             heroActions
         } pager: { EmptyView() }
     }
@@ -431,6 +434,7 @@ private struct EditionDetail: View {
 
     private func episodeButton(_ episode: EmbyItem, active: Bool, compact: Bool) -> some View {
         let ep = active ? DetailEpisodeFocus.mergingProgress(watchedEpisode, into: episode) : episode
+        let selectionFill = active ? (artworkColor?.selectionTint(dark: scheme == .dark) ?? Pixon.selectionFill) : nil
         return Button {
             guard let serverID else { return }
             LibraryMatch(serverID: serverID, item: ep).play(in: model, openWindow: openWindow)
@@ -448,9 +452,9 @@ private struct EditionDetail: View {
                 .minimumScaleFactor(0.8).padding(.horizontal, 4)
                 .frame(maxWidth: .infinity).frame(height: 43)
                 .foregroundStyle(active ? Pixon.onSelection : ep.isPlayed ? Pixon.muted : Pixon.text)
-                .background(active ? Pixon.selectionFill : Pixon.control, in: RoundedRectangle(cornerRadius: 8))
+                .background(selectionFill ?? Pixon.control, in: RoundedRectangle(cornerRadius: 8))
             } else {
-                EpisodeTile(episode: ep, isSelected: active, isPlaying: active && playingEpisode?.id == ep.id,
+                EpisodeTile(episode: ep, selectionFill: selectionFill, isPlaying: active && playingEpisode?.id == ep.id,
                             latest: ep.id == latest?.id)
                     .frame(width: max(1, layout.itemWidth(layout.compact ? 4 : 5) - 1))
             }
@@ -684,9 +688,11 @@ struct EpisodeTile: View {
     @Environment(\.embyClient) private var client
     @State private var hovering = false
     let episode: EmbyItem
-    let isSelected: Bool
+    let selectionFill: Color?
     let isPlaying: Bool
     var latest = false
+
+    private var isSelected: Bool { selectionFill != nil }
 
     private var selectionMark: (symbol: String, title: String) {
         if isPlaying { return ("waveform", "正在播放") }
@@ -706,9 +712,9 @@ struct EpisodeTile: View {
                             .foregroundStyle(.white).padding(7)
                     }
                 }
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isSelected ? Pixon.selectionFill : .clear, lineWidth: 2.5))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selectionFill ?? .clear, lineWidth: 2.5))
                 .overlay(alignment: .topLeading) {
-                    if isSelected {
+                    if let selectionFill {
                         let mark = selectionMark
                         HStack(spacing: 4) {
                             Image(systemName: mark.symbol)
@@ -717,7 +723,7 @@ struct EpisodeTile: View {
                         }
                         .foregroundStyle(Pixon.onSelection)
                         .padding(.horizontal, 7).frame(height: 21)
-                        .background(Pixon.selectionFill, in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomTrailingRadius: 8))
+                        .background(selectionFill, in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomTrailingRadius: 8))
                     }
                 }
             Text([episode.indexNumber.map { String(format: "%02d", $0) }, episode.name].compactMap { $0 }.joined(separator: "  "))
