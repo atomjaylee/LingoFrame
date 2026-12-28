@@ -66,7 +66,7 @@ struct PlayerVideoInfo {
         let summary = MediaSummary(source: source)
         // 使用片源标称帧率，倍速和掉帧都不改变这里的数值。
         frameRate = [nativeFrameRate, source?.videoStream?.averageFrameRate].compactMap { $0 }
-            .first { $0.isFinite && $0 > 0 }.map { String(format: "%.5g 帧/秒", $0) }
+            .first { $0.isFinite && $0 > 0 }.map { String(format: "%.5g 帧", $0) }
         let width = source?.videoStream?.width.map { CGFloat($0) } ?? size.width
         if width.isFinite && width >= 7200 {
             resolution = "8K"
