@@ -215,6 +215,7 @@ private struct PlayerScreen: View {
     /// 鼠标在画面上 / 在控制面板上。控制条跟着鼠标出现和消失（像 Infuse 一样）。
     @State private var mouseInside = false
     @State private var overControls = false
+    @State private var overHeader = false
     @State private var barFrame = CGRect.zero
     @State private var overNextEpisode = false
     @State private var menuTracking = false
@@ -324,6 +325,8 @@ private struct PlayerScreen: View {
         let drawerInset = showsEpisodes ? drawerWidth : 0
         let showControls = controlsVisible && !showsEpisodes
         let showTitle = !showsEpisodes && (controlsVisible || session.adjustment != nil)
+        let showDetails = overHeader || session.engine.state == .paused
+        let twoRows = showDetails || session.adjustment != nil
         let fade: Animation = showControls ? .easeOut(duration: 0.09) : .easeInOut(duration: 0.14)
         return ZStack {
             // 单击只唤出控制栏，双击播放/暂停；按钮自己处理点击。
@@ -359,7 +362,7 @@ private struct PlayerScreen: View {
                     .playerSurface()
                     .frame(maxHeight: .infinity, alignment: .top)
                     .padding(.trailing, drawerInset)
-                    .padding(.top, 64)
+                    .padding(.top, PlayerInfoBar.height + 8)
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
@@ -369,8 +372,9 @@ private struct PlayerScreen: View {
                 .animation(fade) { $0.opacity(showControls ? 1 : 0) }
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .allowsHitTesting(false)
-            LinearGradient(colors: [.black.opacity(0.62), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 102)
+            LinearGradient(colors: [.black.opacity(0.64), .black.opacity(0.36), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: twoRows ? 124 : 88)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: twoRows)
                 .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
@@ -384,28 +388,9 @@ private struct PlayerScreen: View {
                 .padding(.bottom, ControlBar.reservedHeight)
                 .allowsHitTesting(false)
             VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 8) {
-                    CloseButton(window: window)
-                        .onHover(perform: hoverControls)
-                        .frame(height: 38)
-                        .animation(fade) { $0.opacity(showControls ? 1 : 0) }
-                    PlayerInfoBar(session: session, compact: windowWidth < 960, visible: showTitle)
-                        .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
-                }
-                .overlay(alignment: .top) {
-                    // 以整个窗口为中心，两边都留出关闭按钮和最宽贴纸的位置。
-                    let name = session.windowTitle
-                    Text(verbatim: name)
-                        .font(.system(size: 14, weight: .medium))
-                        .lineLimit(1).truncationMode(.middle)
-                        .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
-                        .help(name)
-                        .frame(height: 38)
-                        .padding(.horizontal, 140)
-                        .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 10)
+                PlayerInfoBar(session: session, window: window, width: windowWidth,
+                              visible: showTitle, showDetails: showDetails)
+                    .animation(fade) { $0.opacity(showTitle ? 1 : 0) }
                 Spacer(minLength: 0)
                 ControlBar(session: session, isScrubbing: $isScrubbing, showsEpisodes: $showsEpisodes,
                            window: window, windowWidth: windowWidth)
@@ -427,7 +412,7 @@ private struct PlayerScreen: View {
                     .onDisappear { overNextEpisode = false }
                     // 避开底部字幕和时间预览，取消后留下的手动接播按钮也在同一位置。
                     .padding(.trailing, drawerInset + 24)
-                    .padding(.top, 58)
+                    .padding(.top, PlayerInfoBar.height + 8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
         }
@@ -443,6 +428,7 @@ private struct PlayerScreen: View {
             } else {
                 // 鼠标移出画面：控制条淡出（正在拖进度条时保留）。
                 overControls = false
+                overHeader = false
                 scheduleHide(after: 0.04)
             }
         }
@@ -483,8 +469,14 @@ private struct PlayerScreen: View {
     }
 
     private func poke() {
+        if let window, mouseInside, !showsEpisodes {
+            let y = window.frame.height - window.mouseLocationOutsideOfEventStream.y
+            overHeader = (0..<PlayerInfoBar.height).contains(y)
+        } else {
+            overHeader = false
+        }
         if !controlsVisible { controlsVisible = true }
-        guard !overControls, !menuTracking, !isScrubbing, !showsEpisodes else { return }
+        guard !overControls, !overHeader, !menuTracking, !isScrubbing, !showsEpisodes else { return }
         scheduleHide(after: session.engine.state == .paused ? 2.5 : 1.1)
     }
 
@@ -494,7 +486,7 @@ private struct PlayerScreen: View {
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, window?.inLiveResize != true, !isScrubbing, !menuTracking, !showsEpisodes else { return }
             if mouseInside {
-                guard session.engine.state == .playing, !overControls, !overNextEpisode else { return }
+                guard session.engine.state == .playing, !overControls, !overHeader, !overNextEpisode else { return }
                 // 直接移到隐藏的按钮上后停住，SwiftUI 不一定再发悬停事件。
                 if let window {
                     let point = window.mouseLocationOutsideOfEventStream
@@ -520,38 +512,57 @@ private extension View {
     }
 }
 
-/// 左侧贴纸和媒体信息、右侧加载速度都不参与标题定位。
+/// 播放中只留一行，停在顶部或暂停时才显示片源规格。
 private struct PlayerInfoBar: View {
+    static let height: CGFloat = 70
+
     let session: PlaybackSession
-    let compact: Bool
+    let window: NSWindow?
+    let width: CGFloat
     let visible: Bool
+    let showDetails: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var compact: Bool { width < 960 }
 
     var body: some View {
         let engine = session.engine
         let adjustment = session.adjustment
-        let transition: AnyTransition = reduceMotion ? .identity : .push(from: .bottom)
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
+        let transition: AnyTransition = reduceMotion ? .opacity : .push(from: .bottom)
+        VStack(spacing: 6) {
+            HStack(spacing: 14) {
+                CloseButton(window: window)
                 PlayerMark(session: session, visible: visible)
                     .id(artworkID)
                 Spacer(minLength: 0)
                 if session.stream != nil, let speed = PlayerVideoInfo.readSpeed(engine.sourceBytesPerSecond) {
                     Text(speed).monospacedDigit()
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(.white.opacity(0.8))
                         .fixedSize()
                         .accessibilityLabel("片源读取速度，" + speed)
                 }
             }
-            ZStack(alignment: .leading) {
+            .frame(height: 34)
+            .overlay {
+                // 文件名相对整个窗口居中，不随贴纸或速度的宽度移动。
+                let name = session.windowTitle
+                Text(verbatim: name)
+                    .font(.system(size: 13, weight: .medium))
+                    .truncationMode(.middle)
+                    .help(name)
+                    .frame(maxWidth: min(640, width * 0.54))
+            }
+            ZStack {
                 if let adjustment {
                     feedback(adjustment)
                         .foregroundStyle(Pixon.progress)
                         .font(.system(size: 13, weight: .semibold)).monospacedDigit()
                         .contentTransition(reduceMotion ? .identity : .numericText())
+                        .padding(.leading, 42)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .transition(transition)
-                } else if engine.state.isActive || engine.state == .ended {
+                } else if showDetails && engine.state.isActive {
                     let info = PlayerVideoInfo(session: session)
                     if !info.description.isEmpty {
                         videoInfo(info)
@@ -561,12 +572,15 @@ private struct PlayerInfoBar: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .frame(height: 16).clipped()
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: adjustment)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: showDetails)
         }
+        .frame(height: Self.height, alignment: .bottom)
+        .padding(.horizontal, compact ? 16 : 22)
         .lineLimit(1)
-        .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
+        .shadow(color: .black.opacity(0.72), radius: 3, y: 1)
     }
 
     // 连播会先放入精简的分集记录，等本集片源就绪后再取标识。换片、切服立即丢弃旧图。
@@ -639,11 +653,10 @@ private struct PlayerMark: View {
     var body: some View {
         Group {
             if let logo {
-                let width = min(92, max(38, 34 * CGFloat(logo.width) / CGFloat(logo.height)))
+                let width = min(78, max(32, 28 * CGFloat(logo.width) / CGFloat(logo.height)))
                 Image(decorative: logo, scale: 1).resizable().scaledToFit()
-                    .frame(width: width, height: 34)
-                    .shadow(color: .white.opacity(0.45), radius: 0.7)
-                    .frame(height: 38)
+                    .frame(width: width, height: 28)
+                    .shadow(color: .white.opacity(0.35), radius: 0.7)
             } else {
                 pixonMark
             }
@@ -658,7 +671,7 @@ private struct PlayerMark: View {
     private var pixonMark: some View {
         let motion: Animation? = reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12)
         return Color.white
-            .frame(width: 38, height: 38)
+            .frame(width: 32, height: 32)
             .mask {
                 Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
                     .scaleEffect(1.45).luminanceToAlpha()
