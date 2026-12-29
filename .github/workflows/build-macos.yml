@@ -132,8 +132,10 @@ jobs:
             Packages/*/.build/*-apple-macosx
             Packages/*/.build/build.db
             Packages/*/.build/debug.yaml
-          key: compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**') }}-${{ hashFiles('App/Sources/**', 'App/Resources/**', 'Packages/*/Sources/**', 'Tools/DiscMenu/*') }}
+          # 依赖快照切换时，即使应用源码不变，也要让本次编译结果能写入新缓存。
+          key: compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**') }}-${{ steps.packages.outputs.cache-matched-key || 'full' }}-${{ hashFiles('App/Sources/**', 'App/Resources/**', 'Packages/*/Sources/**', 'Tools/DiscMenu/*') }}
           restore-keys: |
+            compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**') }}-${{ steps.packages.outputs.cache-matched-key || 'full' }}-
             compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**') }}-
             compile-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-
 
