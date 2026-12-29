@@ -179,7 +179,7 @@ jobs:
           COMPILE: ${{ steps.incremental.outputs.cache-hit == 'true' && '完全匹配' || steps.incremental.outputs.cache-hit == 'false' && '复用上次构建' || '未命中' }}
         run: |
           python3 .github/scripts/build-times.py save
-          echo "缓存：依赖 $PACKAGES，编译 $COMPILE，菜单 ${{ steps.menu.outputs.cache-hit }}，字幕 ${{ steps.subtitles.outputs.cache-hit }}。" >> "$GITHUB_STEP_SUMMARY"
+          echo "缓存：依赖 ${PACKAGES}，编译 ${COMPILE}，菜单 ${{ steps.menu.outputs.cache-hit }}，字幕 ${{ steps.subtitles.outputs.cache-hit }}。" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Package and verify DMG
         id: package
