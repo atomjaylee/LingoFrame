@@ -38,7 +38,7 @@ struct ServerManager: View {
                     }
                     .background(Pixon.panel, in: RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Pixon.line))
-                    Text("调整顺序会同步到侧栏。隐藏只收起入口，影片仍可在全部媒体库中找到。")
+                    Text("调整顺序会同步到侧栏。隐藏服务器后，仍可在「全部媒体库」中找到影片。")
                         .font(.system(size: 13)).foregroundStyle(Pixon.muted)
                 }
                 .frame(maxWidth: 1038).padding(.horizontal, layout.pad).padding(.top, 24)
