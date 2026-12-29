@@ -18,9 +18,11 @@ def inputs():
         if name:
             yield Path(os.fsdecode(name))
     yield Path("ELEnglish.xcodeproj/project.pbxproj")
-    for checkout in Path("build/DerivedData/SourcePackages/checkouts").glob("*/Sources"):
-        for ext in ("*.swift", "*.h", "*.modulemap"):
-            yield from checkout.rglob(ext)
+    for checkout in Path("build/DerivedData/SourcePackages/checkouts").glob("*/"):
+        # LibDovi 的头文件在包根目录的框架内，时间变化也会触发播放引擎重编。
+        for root in (checkout / "Sources", *checkout.glob("*.xcframework")):
+            for ext in ("*.swift", "*.h", "*.modulemap"):
+                yield from root.rglob(ext)
 
 
 def main(command):

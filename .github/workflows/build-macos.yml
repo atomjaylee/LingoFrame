@@ -32,6 +32,10 @@ jobs:
           - { name: Apple Silicon, target: arm64 }
     env:
       TARGET: ${{ matrix.target }}
+      SWIFT_CACHE_PATHS: |
+        build/SwiftCache
+        ELEnglish.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+        Packages/PlaybackKit/Package.resolved
     outputs:
       version: ${{ steps.version.outputs.APP_VERSION }}
       tag: ${{ steps.version.outputs.RELEASE_TAG }}
@@ -95,7 +99,16 @@ jobs:
 
       - name: Restore Swift dependencies
         id: packages
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.SWIFT_CACHE_PATHS }}
+          key: packages-v2-${{ env.TOOLCHAIN }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**', '.github/scripts/cache-packages.sh') }}
+
+      # 迁移时仅复用同一份依赖定义的旧缓存，避免重新下载全部历史。
+      - name: Restore previous Swift dependencies
+        if: steps.packages.outputs.cache-hit != 'true'
+        id: previous
+        uses: actions/cache/restore@v6
         with:
           path: |
             build/DerivedData/SourcePackages
@@ -105,7 +118,6 @@ jobs:
             Packages/PlaybackKit/.build/repositories
             Packages/PlaybackKit/.build/workspace-state.json
           key: packages-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-${{ hashFiles('Packages/*/Package.swift', 'project.yml', 'Tools/Subtitles/**') }}
-          restore-keys: packages-v1-${{ env.TOOLCHAIN }}-${{ matrix.target }}-
 
       - name: Restore incremental build
         id: incremental
@@ -130,6 +142,11 @@ jobs:
         run: |
           set -euo pipefail
           test -x build/DiscMenu/Contents/Helpers/PixonDisc
+          if [[ "${{ steps.packages.outputs.cache-hit }}" == true ]]; then
+            mkdir -p build/DerivedData
+            test ! -e build/DerivedData/SourcePackages
+            mv build/SwiftCache build/DerivedData/SourcePackages
+          fi
           Tools/generate-project.sh
           BASE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' App/Info.plist)"
           bash .github/scripts/version.sh "$BASE_VERSION" > build-version.env
@@ -144,17 +161,30 @@ jobs:
       - name: Build Release app
         run: |
           set -euo pipefail
+          log="$RUNNER_TEMP/build.log"
           xcodebuild -project ELEnglish.xcodeproj -scheme ELEnglish -configuration Release \
             -destination "generic/platform=macOS" -derivedDataPath build/DerivedData \
             -skipPackageUpdates -showBuildTimingSummary ARCHS="$TARGET" ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO build
+            CODE_SIGNING_ALLOWED=NO build | tee "$log"
+          echo "$TARGET: Release ${SECONDS}s  " >> "$GITHUB_STEP_SUMMARY"
+          awk '
+            /^SwiftCompile normal / && $4 ~ /\/App\/Sources\/.*\.swift$/ && !seen[$4]++ {files++}
+            /^SwiftDriver [^ ]+ normal / && $2 != "ELEnglish" {deps = deps " " $2}
+            END {print "主应用编译文件数：" files+0 "，参与编译的依赖：" (deps ? deps : "无")}
+          ' "$log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save input times and summarize cache reuse
+        env:
+          PACKAGES: ${{ steps.packages.outputs.cache-hit == 'true' && '精简版' || steps.previous.outputs.cache-hit == 'true' && '旧版' || '未命中' }}
+          COMPILE: ${{ steps.incremental.outputs.cache-hit == 'true' && '完全匹配' || steps.incremental.outputs.cache-hit == 'false' && '复用上次构建' || '未命中' }}
         run: |
           python3 .github/scripts/build-times.py save
-          echo "$TARGET: menu=${{ steps.menu.outputs.cache-hit }}, subtitles=${{ steps.subtitles.outputs.cache-hit }}, packages=${{ steps.packages.outputs.cache-hit }}, build=${{ steps.incremental.outputs.cache-hit }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "缓存：依赖 $PACKAGES，编译 $COMPILE，菜单 ${{ steps.menu.outputs.cache-hit }}，字幕 ${{ steps.subtitles.outputs.cache-hit }}。" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Package and verify DMG
+        id: package
+        env:
+          SAVE_PACKAGES: ${{ matrix.target == 'x86_64' && steps.packages.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           app=build/DerivedData/Build/Products/Release/Pixon.app
@@ -162,8 +192,19 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = "$BUILD_VERSION"
           test "$(lipo -archs "$app/Contents/MacOS/Pixon")" = "$TARGET"
           if [[ "$TARGET" == arm64 ]]; then dmg="$DMG_APPLE_SILICON"; else dmg="$DMG_INTEL"; fi
+          if [[ "$SAVE_PACKAGES" == true ]]; then
+            bash .github/scripts/cache-packages.sh &
+            cache_pid=$!
+          fi
           bash Tools/package-macos.sh "$app" "$TARGET" "build/$dmg"
           echo "DMG_NAME=$dmg" >> "$GITHUB_ENV"
+          if [[ "$SAVE_PACKAGES" == true ]]; then
+            if wait "$cache_pid"; then
+              echo "save_packages=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::跳过保存 Swift 依赖缓存，已校验的安装包不受影响"
+            fi
+          fi
 
       - name: Upload verified DMG
         uses: actions/upload-artifact@v7
@@ -173,6 +214,14 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+
+      - name: Save shared Swift dependencies
+        if: steps.package.outputs.save_packages == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.SWIFT_CACHE_PATHS }}
+          key: ${{ steps.packages.outputs.cache-primary-key }}
 
   publish:
     name: Publish both DMGs
