@@ -36,9 +36,10 @@ cmp "$work/before" "$work/after"
 # 从原构建枚举，避免静默漏掉某个只提供单架构的依赖。
 find "$app/Contents" -path "$app/Contents/Resources/DiscMenu/jre-$other" -prune -o \
     -type f \( -perm +111 -o -name '*.dylib' \) -print0 > "$work/binaries"
+lipo_tool="$(xcrun --find lipo)"
 while IFS= read -r -d '' src; do
     dst="$contents/${src#"$app/Contents/"}"
-    if [[ "$(lipo -archs "$dst")" != "$arch" ]]; then
+    if [[ "$("$lipo_tool" -archs "$dst")" != "$arch" ]]; then
         echo "缺少 $arch 组件或架构不符：$dst" >&2
         exit 1
     fi
@@ -78,7 +79,7 @@ SWIFT
     exit 0
 fi
 
-# ULMO 只压缩磁盘映像，复制到应用程序目录后无需在播放时解压。
-hdiutil create -volname Pixon -srcfolder "$stage" -format ULMO -ov "$dmg"
+# ULFO 用 LZFSE 快速压缩磁盘映像，不改变安装后的应用。
+hdiutil create -volname Pixon -srcfolder "$stage" -format ULFO -ov "$dmg"
 hdiutil verify "$dmg"
 stat -f '%N (%z bytes)' "$dmg"
