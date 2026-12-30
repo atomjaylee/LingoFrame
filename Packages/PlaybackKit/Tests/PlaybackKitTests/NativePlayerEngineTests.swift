@@ -1,6 +1,7 @@
 import AetherEngine
 import AppKit
 import AVFoundation
+import IOKit.pwr_mgt
 import Network
 import SwiftUI
 import Synchronization
@@ -82,6 +83,44 @@ private func serveVideo(_ file: URL, requestedHead: @Sendable @escaping (Int) ->
 @MainActor
 @Suite(.serialized)
 struct NativePlayerEngineTests {
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: ffmpeg)), arguments: [true, false])
+    func preventsIdleSleepOnlyWhilePlaying(direct: Bool) async throws {
+        // 只检查当前进程为播放申请的保护，避免其他应用或系统播放器影响结果。
+        func sleepAssertions() throws -> [String] {
+            var raw: Unmanaged<CFDictionary>?
+            try #require(IOPMCopyAssertionsByProcess(&raw) == kIOReturnSuccess)
+            let processes = try #require(raw?.takeRetainedValue() as? [Int32: [[String: Any]]])
+            return (processes[getpid()] ?? []).compactMap { entry in
+                guard entry[kIOPMAssertionNameKey] as? String == "Pixon playback" else { return nil }
+                return entry[kIOPMAssertionTypeKey] as? String
+            }.sorted()
+        }
+
+        let awake = [kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionTypePreventUserIdleSystemSleep]
+        let video = try makeTestMKV()
+        defer { try? FileManager.default.removeItem(at: video) }
+        let engine = try NativePlayerEngine()
+        defer { engine.stop() }
+        engine.isMuted = true
+        try await engine.load(url: video, preferDirectVideo: direct)
+        try await waitUntil { engine.state == .playing && engine.currentTime > 0.1 }
+        #expect(try sleepAssertions() == awake)
+        engine.pause()
+        try await waitUntil { engine.state == .paused }
+        #expect(try sleepAssertions().isEmpty)
+        engine.play()
+        try await waitUntil { engine.state == .playing }
+        #expect(try sleepAssertions() == awake)
+        engine.stop()
+        #expect(try sleepAssertions().isEmpty)
+
+        try await engine.load(url: video, preferDirectVideo: direct)
+        try await waitUntil { engine.state == .playing }
+        #expect(try sleepAssertions() == awake)
+        try await waitUntil { engine.state == .ended }
+        #expect(try sleepAssertions().isEmpty)
+    }
+
     @Test func cachedClicksLandOnKeyframesOnlyWhenExactDecodingIsSlow() {
         var frames = KeyframeLanding()
         for time in [250.0, 234.12, 243.2, 243.202, 226] { frames.record(time, epoch: 1) }

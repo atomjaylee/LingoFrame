@@ -133,7 +133,19 @@ public final class NativePlayerEngine: PlaybackCore.PlaybackEngine, SegmentPlaye
     // 在加载时读取一次，换轨、跳转和原盘菜单都沿用本次选择。
     @ObservationIgnored private(set) var audioOutputMode = AudioOutputMode.compatible
 
-    public private(set) var state: PlaybackCore.PlaybackState = .idle
+    @ObservationIgnored private var playbackActivity: NSObjectProtocol?
+    public private(set) var state: PlaybackCore.PlaybackState = .idle {
+        didSet {
+            guard state != oldValue else { return }
+            if state == .playing {
+                playbackActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: "Pixon playback")
+            } else if let playbackActivity {
+                ProcessInfo.processInfo.endActivity(playbackActivity)
+                self.playbackActivity = nil
+            }
+        }
+    }
     public var failureReason: PlaybackFailureReason? {
         guard state.isFailed, let info = backend.errorInfo else { return nil }
         if info.kind == .vodSourceFailed && remotePlayback { return .network }
